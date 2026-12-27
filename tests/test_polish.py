@@ -195,7 +195,7 @@ def test_tooltips_name_the_shortcut_in_brackets(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
     tips = [w.toolTip() for w in window.findChildren(QAbstractButton) if w.toolTip()]
-    assert "Open patches or a ZIP (Ctrl+O)" in tips
+    assert "History (Ctrl+H)" in tips
     assert [tip for tip in tips if " · " in tip] == []
     named = [w.accessibleName() for w in window.findChildren(QAbstractButton)]
     assert [name for name in named if "Ctrl+" in name] == []

@@ -148,6 +148,7 @@ class MainWindow(QMainWindow):
         self.store = store
         self.engine: Engine | None = None
         self.git_version = ""
+        self._result = "", ""
         self._git_searched = False
         self.writer = Writer(self)
         self._job: Job | None = None
@@ -304,15 +305,6 @@ class MainWindow(QMainWindow):
         row.addWidget(self.apply_all_button)
         row.addWidget(self.commit_all_button)
         row.addWidget(self.push_all_button)
-        self.open_button = self._tool(
-            "folder-open",
-            f"Open patches or a ZIP ({KEYS['open']})",
-            self.open_dialog,
-            "dim",
-            "Open patch",
-            "",
-        )
-        row.addWidget(self.open_button)
         self.history_button = self._tool(
             "history",
             f"History ({KEYS['history']})",
@@ -322,22 +314,8 @@ class MainWindow(QMainWindow):
             "",
         )
         row.addWidget(self.history_button)
-        self.settings_button = self._tool(
-            "sliders",
-            f"Settings ({KEYS['settings']})",
-            lambda: self.settings(),
-            "dim",
-            "Settings",
-            "",
-        )
-        row.addWidget(self.settings_button)
         self.menu_button = self._tool("menu", "Menu", None, "dim", "Menu", "")
-        self.header_buttons = (
-            self.open_button,
-            self.history_button,
-            self.settings_button,
-            self.menu_button,
-        )
+        self.header_buttons = (self.history_button, self.menu_button)
         self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         row.addWidget(self.menu_button)
         header.setFixedHeight(48)
@@ -386,9 +364,9 @@ class MainWindow(QMainWindow):
         )
         self._action(menu, "Close patch", KEYS["close_tab"], self.close_current, "x")
         menu.addSeparator()
-        self._action(menu, "Scan saved repositories", KEYS["scan"], self._on_tab("detect"), "scan")
-        self._action(menu, "Check again", KEYS["check"], self._on_tab("check"), "shield-check")
         self._action(menu, "Add repository…", None, self.add_repo, "folder-plus")
+        self._action(menu, "Check again", KEYS["check"], self._on_tab("check"), "shield-check")
+        self._action(menu, "Scan saved repositories", KEYS["scan"], self._on_tab("detect"), "scan")
         menu.addSeparator()
         self._action(
             menu,
@@ -590,6 +568,9 @@ class MainWindow(QMainWindow):
             f"{tab.source.name}\n{words[:1].upper()}{words[1:]}\n{tab.source.location}"
             + (f"\nRepository: {target}" if target else ""),
         )
+        for other in self.tabs():
+            if other is not tab:
+                other.refresh_waiting()
         if tab is self.current_tab():
             self._update_chrome()
         else:
@@ -608,15 +589,15 @@ class MainWindow(QMainWindow):
         loading = self._job is not None or self._loader is not None
         self.empty.status.set_background("Loading…" if loading else "")
         for tab in self.tabs():
+            tab.status.set_result(*(("", "") if tab._applied else self._result))
             asking = tab.shows_updates() and self.update_running(tab.target())
             tab.status.set_background(
                 "Loading…" if loading else "Checking for updates…" if asking else ""
             )
         if not loading and self.empty.status.working:
             self.empty.show_status(READY)
-        for control in (self.open_button, self.empty.open_button, self.empty.folder_button):
+        for control in (self.empty.open_button, self.empty.folder_button):
             control.setEnabled(self._job is None)
-        self.settings_button.setEnabled(self._job is None)
         self.empty.add_button.setEnabled(self._job is None and self.engine is not None)
         self._update_batch_buttons()
 
@@ -679,14 +660,31 @@ class MainWindow(QMainWindow):
             self._batch["active"] = None
         index = self._index_of(tab)
         if index >= 0:
+            if tab is self.current_tab() and tab._applied and self._batch is None:
+                self._continue_after(index)
             self.tab_bar.removeTab(index)
         self.stack.removeWidget(tab)
         tab.deleteLater()
+        for other in self.tabs():
+            other.refresh_waiting()
         self.job_finished()
         if done and not self.tab_bar.count() and not self._loads and self._loader is None:
             self._closing_done = True
             QTimer.singleShot(0, self.close)
         return True
+
+    def _continue_after(self, index: int):
+        """Go on with a patch that fits, not just with the neighbor of the closed tab."""
+        tabs = self.tabs()
+        for tab in tabs[index + 1 :] + tabs[:index]:
+            if tab.review is not None and not tab._applied:
+                self.select_tab(tab)
+                return
+
+    def show_result(self, text: str, tip: str = ""):
+        if (text, tip) != self._result:
+            self._result = text, tip
+            self._update_chrome()
 
     def finish(self, tab=None):
         """The Close button: done with this patch, and with the window if it was the last one."""
@@ -1109,7 +1107,11 @@ class MainWindow(QMainWindow):
 
     def repos_changed(self, source=None):
         for tab in self.tabs():
-            if tab is not source:
+            if tab is source:
+                continue
+            if tab._needs_target and tab.review is None and not tab.busy():
+                tab.detect()
+            else:
                 tab.refresh_repos()
         self._update_empty_state()
 
@@ -1232,7 +1234,13 @@ class MainWindow(QMainWindow):
         for other in self.tabs():
             if other is tab:
                 return ""
-            if not other._applied:
+            if (
+                not other._applied
+                and _same_root(other.target(), tab.target())
+                and other.patch
+                and tab.patch
+                and not set(other.patch.paths).isdisjoint(tab.patch.paths)
+            ):
                 return other.title()
         return ""
 
@@ -1494,6 +1502,7 @@ class MainWindow(QMainWindow):
     def _close_finished(self, tabs):
         if not self.option("close_after_apply"):
             return
+        closed = []
         for tab in tabs:
             if (
                 tab in self.tabs()
@@ -1502,7 +1511,14 @@ class MainWindow(QMainWindow):
                 and tab.status.tone in ("ok", "info")
                 and not self._holds_reminder(tab)
             ):
-                self.close_tab(tab, done=True)
+                line = tab.title(), tab.stage, tab.status.label.toolTip()
+                if self.close_tab(tab, done=True):
+                    closed.append(line)
+        if closed:
+            stage = "pushed" if all(line[1] == "pushed" for line in closed) else "committed"
+            name = short_name(closed[0][0]) if len(closed) == 1 else f"{len(closed)} patches"
+            tip = "\n".join(f"{title}: {message}" for title, _, message in closed[:10])
+            self.show_result(f"{name} {stage}", tip)
 
     def _show_left_to_do(self, tabs):
         """Show what is left to do without a click, once no patch of the report is open."""
@@ -1928,8 +1944,8 @@ class MainWindow(QMainWindow):
             ("x", "Close patch", KEYS["close_tab"]),
         )
         app = (
-            ("scan", "Scan saved repositories", KEYS["scan"]),
             ("shield-check", "Check again", KEYS["check"]),
+            ("scan", "Scan saved repositories", KEYS["scan"]),
             ("history", "History", KEYS["history"]),
             ("sliders", "Settings", KEYS["settings"]),
             ("columns", "Switch view", "Ctrl+1…5"),

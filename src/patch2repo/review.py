@@ -75,6 +75,7 @@ from .engine import (
     Pushed,
     commit_message,
     history_mark,
+    named_after,
     read_recovery,
     still_reviewed,
 )
@@ -210,6 +211,7 @@ class ReviewTab(QWidget):
         self._failed = ""
         self._switching = False
         self._through = False
+        self._unmatched = self._unmatched_shown = ""
         self._misfit = ""
         self._history_id = 0
         self._pending_line: tuple[int, bool, int, int] | None = None
@@ -293,23 +295,23 @@ class ReviewTab(QWidget):
         self.update_button.clicked.connect(self._update_clicked)
         self.update_button.hide()
         row.addWidget(self.update_button)
-        self.detect_button = self._tool(
-            "scan", f"Scan saved repositories ({keys['scan']})", self.detect, "dim", "Scan", ""
-        )
-        self.check_button = self._tool(
-            "shield-check", f"Check again ({keys['check']})", self.check, "dim", "Check", ""
-        )
         self.add_button = self._tool(
             "folder-plus", "Add a repository", self.add_repo, "dim", "Add", ""
         )
         self.folder_button = self._tool(
             "folder", "Open the repository folder", self._open_repo, "dim", "Open", ""
         )
+        self.check_button = self._tool(
+            "shield-check", f"Check again ({keys['check']})", self.check, "dim", "Check", ""
+        )
+        self.detect_button = self._tool(
+            "scan", f"Scan saved repositories ({keys['scan']})", self.detect, "dim", "Scan", ""
+        )
         self.repo_buttons = (
-            self.detect_button,
-            self.check_button,
             self.add_button,
             self.folder_button,
+            self.check_button,
+            self.detect_button,
         )
         for button in self.repo_buttons:
             row.addWidget(button)
@@ -1203,6 +1205,8 @@ class ReviewTab(QWidget):
         if self._job or self._pending:
             return False
         vital = vital or kind == "write"
+        if kind == "write":
+            self.host.show_result("")
         files = files and kind == "write"
         request = (message, work, success, failure, kind, str(root) if root else "", vital, files)
         if not self.host.may_start(self, kind, request[5]):
@@ -1444,8 +1448,10 @@ class ReviewTab(QWidget):
             )
             selected = matches[0].root if len(matches) == 1 else None
             # an unsuccessful path match is a hint, never a ready selection
-            if not matches and candidates and candidates[0].score > 0:
-                selected = candidates[0].root
+            best = candidates[0] if candidates and not matches else None
+            named = best is not None and named_after(patch, best.root)
+            if best is not None and (named or best.score > 0):
+                selected = best.root
             self._refresh_repos(selected, candidates)
             self.scan_strip.set_results(
                 [
@@ -1476,11 +1482,14 @@ class ReviewTab(QWidget):
                         "warn",
                     )
                 else:
-                    waiting = self.host.earlier_open_patch(self)
+                    text = (
+                        f"Does not match {Path(best.root).name}"
+                        if named
+                        else "No matching repository"
+                    )
+                    self._unmatched = text
                     self._mismatch(
-                        f"No matching repository, waiting for {waiting}"
-                        if waiting
-                        else "No matching repository",
+                        self._unmatched_text(),
                         candidates[0].reason if candidates else "",
                     )
                     return
@@ -1744,6 +1753,22 @@ class ReviewTab(QWidget):
         self._status(text, tone)
         self._offer_agent(problem)
         self.tabs.setCurrentIndex(TAB_LOG)
+
+    def _unmatched_text(self) -> str:
+        waiting = self.host.earlier_open_patch(self)
+        self._unmatched_shown = self._unmatched + (f", waiting for {waiting}" if waiting else "")
+        return self._unmatched_shown
+
+    def refresh_waiting(self):
+        """An earlier patch found its repository or closed, so this one may not wait for it."""
+        shown = self._unmatched_shown
+        if not shown or self.busy():
+            return
+        if self._awaiting and self._awaiting[0] == shown:
+            self._awaiting = self._unmatched_text(), self._awaiting[1]
+        elif self.status.label.toolTip() == shown and self._unmatched_text() != shown:
+            self._status(self._unmatched_shown, self.status.tone)
+            self._offer_agent(self._misfit)
 
     def update_check_ended(self):
         """The server had nothing new, could not be asked, or is not asked any more."""

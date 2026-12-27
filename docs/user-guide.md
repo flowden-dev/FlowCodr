@@ -43,7 +43,9 @@ The first row of a patch has the repository and its buttons. The row below shows
 
 A single fit is selected and checked automatically. When several repositories fit, the selector gets an amber border and you pick one. Hover a square for details, or click it to select that repository. **Scan** (<kbd>F6</kbd>) repeats the search and **Check** (<kbd>F5</kbd>) rebuilds the preview for the selected repository.
 
-If no repository fits and an earlier tab is not applied yet, the status bar names that patch. Numbered parts often build on each other: after each apply, patches that did not fit are scanned again, so `02-…` becomes ready once `01-…` is applied.
+A repository you add in one tab is also checked for the other patches that have none yet.
+
+If no repository fits and an earlier tab changes the same files and is not applied yet, the status bar names that patch. Numbered parts often build on each other: after each apply, patches that did not fit are scanned again, so `02-…` becomes ready once `01-…` is applied.
 
 ## Review
 

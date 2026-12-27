@@ -476,6 +476,12 @@ def validate_boundaries(repo: RepoState, paths: tuple[str, ...]) -> None:
                 )
 
 
+def named_after(patch: Patch, root) -> bool:
+    """Whether a patch like 01-app.patch carries the name of the repository folder."""
+    stem, folder = Path(patch.name).stem.casefold(), Path(root).name.casefold()
+    return folder in (stem, re.sub(r"^\d+[-_. ]+", "", stem))
+
+
 class Engine:
     def __init__(self, git: Git, data_dir: Path):
         self.git = git
@@ -668,7 +674,17 @@ class Engine:
             jobs = [pool.submit(copy_context().run, self.probe, Path(f), patch) for f in unique]
             for future in as_completed(jobs):
                 result.append(future.result())
-        return tuple(sorted(result, key=lambda c: (c.status != "ready", -c.score, str(c.root))))
+        return tuple(
+            sorted(
+                result,
+                key=lambda c: (
+                    c.status != "ready",
+                    not named_after(patch, c.root),
+                    -c.score,
+                    str(c.root),
+                ),
+            )
+        )
 
     def review(self, folder: Path, patch: Patch) -> Review:
         repo = self.repo_state(folder)

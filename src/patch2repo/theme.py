@@ -145,6 +145,7 @@ QFrame#status[tone="error"] {{ border-color: #6b2033; background: #1c0b11; }}
 QFrame#status QLabel {{ background: transparent; }}
 QLabel#statusTime {{ font-family: {m}; font-size: 9pt; color: {C.SIGNAL}; }}
 QLabel#statusActivity {{ color: {C.DIM}; }}
+QLabel#statusResult {{ color: {C.ADDED}; }}
 
 QPushButton, QToolButton {{ background: {C.RAISED}; color: {C.TEXT}; border: 1px solid {C.LINE}; border-radius: 4px; padding: 5px 11px; min-height: 18px; }}
 QToolButton {{ padding: 5px 7px; }}

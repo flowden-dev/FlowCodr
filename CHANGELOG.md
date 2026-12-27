@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 1.10.2 (2026-12-27)
+
+### Added
+
+- When a patch closes by itself after the push, the status bar of the next one shows its name with **pushed** in green
+- A repository added in one tab is also checked for the other patches that still have none
+
+### Changed
+
+- After a patch closes, the next patch that fits is shown. Before, it was the neighboring tab, even one that did not fit
+- A patch named after a repository, such as `app.patch` or `01-app.patch`, says **Does not match app** when it does not fit there
+- The repository buttons are ordered **Add**, **Open**, **Check**, **Scan**
+- The top right has **History** and **Menu**. Opening patches and the settings are in the menu
+
+### Fixed
+
+- After a push, the warning of the next patch looked like the result of the push
+- A patch no longer waits for an earlier one that belongs to another repository or changes other files
+
 ## 1.10.1 (2026-12-26)
 
 ### Added

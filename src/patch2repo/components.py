@@ -399,6 +399,13 @@ class StatusBanner(QFrame):
         self.label.setTextFormat(Qt.TextFormat.PlainText)
         self.activity = QLabel()
         self.activity.setObjectName("statusActivity")
+        self.result_icon = QLabel()
+        self.result_icon.setFixedSize(16, 16)
+        self.result_icon.hide()
+        self.result = ElidedLabel()
+        self.result.setObjectName("statusResult")
+        self.result.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
+        self.result.hide()
         self.elapsed = QLabel()
         self.elapsed.setObjectName("statusTime")
         self.track = StepTrack()
@@ -414,6 +421,8 @@ class StatusBanner(QFrame):
         row.addWidget(self.icon)
         row.addWidget(self.label, 1)
         row.addWidget(self.action)
+        row.addWidget(self.result_icon)
+        row.addWidget(self.result)
         row.addWidget(self.track)
         row.addWidget(self.activity)
         row.addWidget(self.elapsed)
@@ -475,6 +484,16 @@ class StatusBanner(QFrame):
         if text != self.background:
             self.background = text
             self._animate()
+
+    def set_result(self, text: str, tip: str = ""):
+        """What was finished in a tab that closed by itself, beside the message of this one."""
+        self.result.setToolTip(tip)
+        if text == self.result.text():
+            return
+        self.result.setText(text)
+        for widget in (self.result, self.result_icon):
+            widget.setVisible(bool(text))
+        self.result_icon.setPixmap(icons.pixmap("check-circle", "ok", 16, self.devicePixelRatioF()))
 
     def _end_note(self):
         self._show(self._message, self.tone)

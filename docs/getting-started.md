@@ -15,7 +15,7 @@ Click **Add** and choose a repository folder. Repeat this for each repository yo
 
 ### Choose what one click does
 
-Open **Settings** (the sliders icon at the top right) and go to **Commit**. Everything that changes your Git history is off at first. For the shortest route, turn on the first four switches and save.
+Click **Menu** at the top right, then **Settings**, and go to **Commit**. Everything that changes your Git history is off at first. For the shortest route, turn on the first four switches and save.
 
 ![The Commit page in Settings with all switches on](images/settings.png)
 
@@ -85,7 +85,7 @@ The bar at the bottom of the window shows what is running. While the circle at t
 
 ![A push is running: the main button and the bar at the bottom show it](images/push.png)
 
-With **Close the tab when the patch is committed and pushed** on, the patch closes after the push. It stays open if something went wrong or if its report has a required to-do, such as a database script to run. The to-do list then opens by itself. Read it and click **Close** right beside the main button, or press <kbd>Ctrl</kbd>+<kbd>Q</kbd>.
+With **Close the tab when the patch is committed and pushed** on, the patch closes after the push and the next one that fits comes to the front. A green note at the bottom right names the patch that was pushed. The patch stays open if something went wrong or if its report has a required to-do, such as a database script to run. The to-do list then opens by itself. Read it and click **Close** right beside the main button, or press <kbd>Ctrl</kbd>+<kbd>Q</kbd>.
 
 ![After the last step the to-do list is in front and the Close button is green](images/todo.png)
 

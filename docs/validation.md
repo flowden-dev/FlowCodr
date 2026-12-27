@@ -1,13 +1,13 @@
 # Validation
 
-This record describes local checks for version **1.10.1** on **2026-12-26**.
+This record describes local checks for version **1.10.2** on **2026-12-27**.
 It does not represent a hosted CI run or native Windows acceptance.
 
 | Check | Result |
 | --- | --- |
 | Environment | Python 3.13 and 3.11, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
-| Regression suite | 822 passed; 2 skipped, on both Python versions |
-| Random use of the window | 5,900 random clicks and keys on patches for two repositories, while files and commits changed outside and helper processes were ended: no error, no hang, no damaged repository |
+| Regression suite | 836 passed; 2 skipped, on both Python versions |
+| Random use of the window | 6,300 random clicks and keys on patches for two repositories, while files and commits changed outside and helper processes were ended: no error, no hang, no damaged repository |
 | Longest pause of the window during apply, commit and push | 0.04 seconds |
 | Apply, commit and push of 14 large files | 4 seconds |
 | Second repository during a push of 4 seconds | Pushed after 1.4 seconds |
@@ -29,8 +29,8 @@ what starting a program costs on Windows.
 The skipped cases need the native Windows registry, Start menu shortcuts and
 `CommandLineToArgvW`, so they only run on Windows.
 
-The rows for the 14 large files, the second repository, the history with 250 recovery copies and the
-PyInstaller build were measured with 1.10.0. The rows for scopes, name search, broken source text and
+The longest pause and the rows for the 14 large files, the second repository, the history with 250 recovery copies and the
+PyInstaller build were measured with 1.10.0 and 1.10.1. The rows for scopes, name search, broken source text and
 comment removal are from 1.9.0. That code only changed names, texts and buttons since.
 
 The suite covers real Git application, index and history preservation, repository
@@ -39,6 +39,7 @@ patches, recovery failures, draft editing, scroll synchronization, change naviga
 across files and patches, review progress, opt-in confirmation, the one-click apply,
 commit and push run, formatted Markdown and its raw text switch, the status bar during a slow and a failed push,
 a patch that does not fit while the server is still being asked, row order, button groups and tooltips,
+the confirmation after a push and the patch that comes next,
 patch tabs, ZIP bundles and folders, undo and its refusals, the history, declarations and references with their window,
 the settings window, helper processes that end or never start, work in one repository during a push to another, review comments, comment removal, messages for an agent,
 delivery report parsing and order, commits that leave other staged work alone,
