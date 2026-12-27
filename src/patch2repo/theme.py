@@ -38,6 +38,7 @@ class C:
     SIGNAL_SOFT = "#0f2a36"
     SIGNAL_LINE = "#1f6478"
     AMBER = "#ffb547"
+    YELLOW = "#ffd84a"
     AMBER_SOFT = "#2b2110"
     REMOVED = "#ff5f7e"
     REMOVED_SOFT = "#2a0f18"
@@ -178,6 +179,10 @@ QPushButton#primary[state="applied"]:disabled, QPushButton#primary[state="done"]
 QToolButton#options {{ background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; padding: 8px 6px; }}
 QWidget#dock QPushButton {{ padding-top: 8px; padding-bottom: 8px; }}
 QToolButton#options:hover {{ border-color: {C.SIGNAL_LINE}; }}
+QPushButton#patchAll {{ color: {C.VOID}; background: {C.YELLOW}; border-color: #ffe88a; font-weight: 600; }}
+QPushButton#patchAll:hover {{ background: #ffe27a; }}
+QPushButton#patchAll:focus {{ border-color: {C.TEXT}; }}
+QPushButton#patchAll:disabled {{ color: {C.FAINT}; background: {C.PANEL}; border-color: {C.LINE}; }}
 QPushButton#batch {{ color: {C.SIGNAL}; border-color: {C.SIGNAL_LINE}; background: {C.SIGNAL_SOFT}; font-weight: 600; }}
 QPushButton#batch:hover {{ background: #133746; }}
 QPushButton#batch:disabled {{ color: {C.FAINT}; background: {C.PANEL}; border-color: {C.LINE}; }}

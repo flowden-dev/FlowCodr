@@ -40,7 +40,7 @@ If you commit and push some repositories in Visual Studio or another Git program
 
 - In these repositories the main button reads **Apply patch** and only changes the files. The commit message is copied, and **Copy** in the **Commit** tab copies it again.
 - For a small change you don't want to open Visual Studio for, click **Apply, commit, push** beside it or press <kbd>Alt</kbd>+<kbd>Enter</kbd>. This patch then goes all the way with its commit message. The setting does not change.
-- All other repositories follow the switches above. One ZIP can contain both kinds, and **Apply all** treats each one correctly.
+- All other repositories follow the switches above. One ZIP can contain both kinds, and **Apply all reviewed patches** in the menu treats each one correctly.
 - Leave the window open while you commit. Patch2Repo notices your commit and push, and with the **Close the tab** switch on, the tab closes by itself.
 
 ![The bottom bar with Apply patch, Apply, commit, push and Close](images/once.png)
@@ -93,9 +93,11 @@ A patch with a single change counts as reviewed as soon as it is shown, so the m
 
 ### Several patches in one ZIP
 
-Each patch gets a tab. **Next change** continues into the next tab, so you can review the whole ZIP without touching the tabs. Then click **Apply all** at the top. It follows the same switches: with commit and push on, every patch is applied, committed and pushed in order. It stops at the first problem.
+Each patch gets a tab. **Next change** continues into the next tab, so you can review the whole ZIP without touching the tabs. Then click the main button in each tab, or choose **Apply all reviewed patches** in the menu.
 
-You can also go through the tabs one by one and click the main button in each. Every patch then gets its own commit and push. You don't have to wait in between, even if the patches are for the same repository: the next one starts when the one before is done.
+If you want to be quick and trust the ZIP, click the yellow **Patch all** at the top and press <kbd>Enter</kbd>. Every patch is applied, committed and pushed without a review, and the app closes when it is done.
+
+When you click through the tabs one by one, every patch gets its own commit and push. You don't have to wait in between, even if the patches are for the same repository: the next one starts when the one before is done.
 
 ### Applied but not committed
 
@@ -147,7 +149,7 @@ These five cover a whole patch. Hover any button to see its shortcut, or press <
 | <kbd>F8</kbd> / <kbd>Shift</kbd>+<kbd>F8</kbd> | **Next change** / **Previous** |
 | <kbd>Alt</kbd>+<kbd>R</kbd> | The review box |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | The main button |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | **Apply all**, then **Commit all** |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | **Patch all**, later **Commit all** and **Push all** |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | **Close** |
 
 The [user guide](user-guide.md) describes everything else.

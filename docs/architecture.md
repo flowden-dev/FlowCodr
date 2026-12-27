@@ -121,7 +121,7 @@ and confirmation stay; otherwise the review starts over. An Apply that was click
 earlier waits in the tab and runs the same comparison inside the engine, so it needs no
 second click. Tabs that found no fitting
 repository scan again, which is how a numbered part becomes ready after the part
-before it is applied. Batch apply and batch commit call the same tab methods one
+before it is applied. Batch apply, batch commit and Patch all call the same tab methods one
 after another and wait for each tab's whole apply, commit and push chain.
 
 ## Updates from the server

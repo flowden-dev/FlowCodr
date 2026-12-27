@@ -1,13 +1,13 @@
 # Validation
 
-This record describes local checks for version **1.10.3** on **2026-12-27**.
+This record describes local checks for version **1.10.4** on **2026-12-27**.
 It does not represent a hosted CI run or native Windows acceptance.
 
 | Check | Result |
 | --- | --- |
 | Environment | Python 3.13 and 3.11, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
-| Regression suite | 858 passed; 2 skipped, on both Python versions |
-| Random use of the window | 6,000 random clicks and keys on patches for two repositories, while files and commits changed outside and helper processes were ended: no error, no hang, no damaged repository |
+| Regression suite | 871 passed; 2 skipped, on both Python versions |
+| Random use of the window | 5,700 random clicks and keys on patches for two repositories, while files and commits changed outside and helper processes were ended: no error, no hang, no damaged repository |
 | Longest pause of the window during apply, commit and push | 0.04 seconds |
 | Apply, commit and push of 14 large files | 4 seconds |
 | Second repository during a push of 4 seconds | Pushed after 1.4 seconds |

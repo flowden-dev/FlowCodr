@@ -300,16 +300,16 @@ class MainWindow(QMainWindow):
         row.addWidget(self.tab_bar, 1, Qt.AlignmentFlag.AlignBottom)
         self.no_tabs = QLabel("")
         row.addWidget(self.no_tabs, 1)
-        self.apply_all_button = QPushButton(icons.icon("bolt", "signal"), " Apply all")
-        self.apply_all_button.setObjectName("batch")
-        self.apply_all_button.clicked.connect(self.apply_all)
+        self.patch_all_button = QPushButton(icons.icon("bolt", "void", None), " Patch all")
+        self.patch_all_button.setObjectName("patchAll")
+        self.patch_all_button.clicked.connect(self.patch_all)
         self.commit_all_button = QPushButton(icons.icon("commit", "signal"), " Commit all")
         self.commit_all_button.setObjectName("batch")
         self.commit_all_button.clicked.connect(self.commit_all)
         self.push_all_button = QPushButton(icons.icon("upload", "signal"), " Push all")
         self.push_all_button.setObjectName("batch")
         self.push_all_button.clicked.connect(self.push_all)
-        row.addWidget(self.apply_all_button)
+        row.addWidget(self.patch_all_button)
         row.addWidget(self.commit_all_button)
         row.addWidget(self.push_all_button)
         self.history_button = self._tool(
@@ -481,6 +481,7 @@ class MainWindow(QMainWindow):
             "upload",
         )
         self._action(menu, "Undo apply", KEYS["undo"], self._on_tab("undo_apply"), "undo")
+        self._action(menu, "Patch all…", None, self.patch_all, "bolt")
         self._action(menu, "Apply all reviewed patches", None, self.apply_all, "layers")
         self._action(menu, "Commit all applied patches", None, self.commit_all, "commit")
         self._action(menu, "Push all committed patches", None, self.push_all, "upload")
@@ -611,11 +612,15 @@ class MainWindow(QMainWindow):
     def _update_batch_buttons(self):
         tabs = self.tabs()
         several = len(tabs) > 1
-        ready = sum(t.ready_to_apply() for t in tabs)
         commits = sum(t.offers_commit() for t in tabs)
         pushes = [t.title() for t in tabs if t.can_push()]
         running = self._batch is not None or self._job is not None
-        self.apply_all_button.setVisible(several and any(t.stage == "review" for t in tabs))
+        self.patch_all_button.setVisible(several and any(t.stage == "review" for t in tabs))
+        busy = running or self._loader is not None or any(t.busy() for t in tabs)
+        self.patch_all_button.setEnabled(not busy and bool(self._patchable()))
+        self.patch_all_button.setToolTip(
+            f"Apply, commit and push every open patch ({key_name('apply_all')})"
+        )
         self.commit_all_button.setVisible(several and bool(commits))
         self.push_all_button.setVisible(several and bool(pushes))
         self.push_all_button.setText(f" Push all  {len(pushes)}")
@@ -623,26 +628,8 @@ class MainWindow(QMainWindow):
         self.push_all_button.setToolTip(
             f"Push every committed patch ({key_name('apply_all')})\n" + "\n".join(pushes[:10])
         )
-        self.apply_all_button.setText(f" Apply all  {ready}" if ready else " Apply all")
         self.commit_all_button.setText(f" Commit all  {commits}" if commits else " Commit all")
-        self.apply_all_button.setEnabled(bool(ready) and not running)
         self.commit_all_button.setEnabled(bool(commits) and not running)
-        ready_names = [t.title() for t in tabs if t.ready_to_apply()]
-        steps = "Apply"
-        if self.option("commit_after_apply"):
-            steps = (
-                "Apply, commit and push" if self.option("push_after_commit") else "Apply and commit"
-            )
-        only = [t.title() for t in tabs if t.ready_to_apply() and t.commits_elsewhere()]
-        self.apply_all_button.setToolTip(
-            f"{steps} every reviewed patch in tab order ({key_name('apply_all')})"
-            + (
-                "\nOnly applied: " + ", ".join(only[:10])
-                if only and self.option("commit_after_apply")
-                else ""
-            )
-            + ("\n" + "\n".join(ready_names[:10]) if ready_names else "")
-        )
         self.commit_all_button.setToolTip(
             f"Commit every applied patch with its message ({key_name('apply_all')})"
         )
@@ -1284,17 +1271,48 @@ class MainWindow(QMainWindow):
 
     def next_batch_step(self):
         tabs = self.tabs()
-        if any(t.ready_to_apply() for t in tabs):
-            self.apply_all()
+        if any(t.stage == "review" and not t.nothing_left() for t in tabs):
+            self.patch_all()
         elif any(t.offers_commit() for t in tabs):
             self.commit_all()
         elif any(t.can_push() for t in tabs):
             self.push_all()
         else:
             self._status(
-                "No reviewed patch",
+                "No open patch",
                 "warn",
             )
+
+    def _patchable(self) -> list:
+        return [t for t in self.tabs() if not t.nothing_left() and not t.patch_all_problem()]
+
+    def patch_all(self):
+        """Apply, commit and push everything that is open after one question."""
+        from .dialogs import PatchAllDialog
+
+        if self._batch is not None or self._job is not None or self.asking:
+            return
+        if self._loader is not None or any(tab.busy() for tab in self.tabs()):
+            self._status("Not available during a check", "warn")
+            return
+        tabs = self._patchable()
+        if not tabs:
+            self._status("No patch to apply", "warn")
+            return
+        left_out = [
+            (tab.title(), tab.patch_all_problem())
+            for tab in self.tabs()
+            if tab not in tabs and not tab.nothing_left()
+        ]
+        dialog = PatchAllDialog(self, tabs, left_out)
+        self.asking = True
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            self.asking = False
+        dialog.deleteLater()
+        if accepted:
+            self._check_batch("patch", [tab for tab in tabs if tab in self.tabs()])
 
     def apply_all(self):
         self._check_batch("apply", [t for t in self.tabs() if t.ready_to_apply()])
@@ -1311,8 +1329,8 @@ class MainWindow(QMainWindow):
             return
         roots = {}
         for tab in tabs:
-            root = tab.review.repo.root
-            if self.checks_updates(root):
+            root = tab.patch_root()
+            if root and self.checks_updates(root):
                 roots[path_key(root)] = root
         due = [root for root in roots.values() if self.recent_update_state(root) is None]
         if not due:
@@ -1323,7 +1341,7 @@ class MainWindow(QMainWindow):
         def work():
             with ThreadPoolExecutor(max_workers=4) as pool:
                 jobs = [
-                    pool.submit(copy_context().run, check_updates, engine, root, True)
+                    pool.submit(copy_context().run, check_updates, engine, Path(root), True)
                     for root in due
                 ]
                 return [job.result() for job in jobs]
@@ -1343,6 +1361,11 @@ class MainWindow(QMainWindow):
     def _decide_batch(self, kind: str, tabs: list, states: list):
         if self.asking:
             QTimer.singleShot(100, lambda: self._decide_batch(kind, tabs, states))
+            return
+        if kind == "patch":
+            decisions = {path_key(s.root): "update" for s in states if s.status == "behind"}
+            tabs = [tab for tab in tabs if tab in self.tabs()]
+            self._start_batch(kind, tabs, decisions, checked=True)
             return
         asked = ("behind",) if kind == "commit" else ("behind", "diverged", "failed")
         open_questions = [
@@ -1394,6 +1417,7 @@ class MainWindow(QMainWindow):
             "skipped": [],
             "failed": [],
             "total": len(tabs),
+            "tries": {},
         }
         self._update_batch_buttons()
         self._batch_next()
@@ -1422,8 +1446,18 @@ class MainWindow(QMainWindow):
                 if tab.stage == "pushed":
                     batch["done"].append(tab)
                 continue
+            if batch["kind"] == "patch":
+                if tab.nothing_left():
+                    batch["done"].append(tab)
+                    continue
+                if self._prepare_patch(batch, tab):
+                    return
+                if not self._can_be_pushed(tab) or tab.patch_all_problem():
+                    batch["skipped"].append(tab.title())
+                    continue
             batch["active"] = tab
-            started = getattr(tab, batch["kind"])()
+            step = tab.patch_now if batch["kind"] == "patch" else getattr(tab, batch["kind"])
+            started = step()
             if self._batch is not batch or batch["active"] is not tab:
                 return
             if not started:
@@ -1433,11 +1467,48 @@ class MainWindow(QMainWindow):
             return
         self._finish_batch()
 
+    def _try_again(self, batch: dict, tab) -> bool:
+        """Put a patch back in front, for example after an update changed its files."""
+        tries = batch["tries"].get(tab, 0)
+        if tries >= 3:
+            return False
+        batch["tries"][tab] = tries + 1
+        batch["queue"].appendleft(tab)
+        return True
+
+    def _prepare_patch(self, batch: dict, tab) -> bool:
+        """A patch that only fits the newer version gets the update first."""
+        root = tab.patch_root()
+        state = self.update_state(root)
+        if tab.review or not state or state.status != "behind" or not self.checks_updates(root):
+            return False
+        if not self._try_again(batch, tab):
+            return False
+        tab.update_repository(state)
+        if not tab.busy():
+            batch["queue"].remove(tab)
+            return False
+        return True
+
+    def _can_be_pushed(self, tab) -> bool:
+        """Without its server or with other commits there, a patch would be left half done."""
+        root = tab.patch_root()
+        state = self.update_state(root)
+        if not state or not self.checks_updates(root) or state.status not in ("diverged", "failed"):
+            return True
+        reason = "server not reachable" if state.status == "failed" else "not in sync"
+        tab._status(f"Not applied: {state.name} {reason}", "warn")
+        return False
+
     def _finish_batch(self, stopped=None, reason: str = ""):
         batch, self._batch = self._batch, None
         if batch is None:
             return
-        verb = {"apply": "Applied", "commit": "Committed", "push": "Pushed"}[batch["kind"]]
+        everything = batch["kind"] == "patch"
+        if everything:
+            verb = "Pushed" if all(t.stage == "pushed" for t in batch["done"]) else "Committed"
+        else:
+            verb = {"apply": "Applied", "commit": "Committed", "push": "Pushed"}[batch["kind"]]
         done = len(batch["done"])
         noun = "patch" if done == 1 else "patches"
         message = f"{verb} {done} {noun}"
@@ -1465,13 +1536,28 @@ class MainWindow(QMainWindow):
         tab = stopped or self.current_tab()
         if tab is not None and tab in self.tabs():
             self.select_tab(tab)
-            if stopped is None:
+            if stopped is None and not (everything and batch["skipped"]):
                 tab._status(tab._with_todo(message), tone)
             else:
                 tab.diagnostics.appendPlainText(message)
         self._update_batch_buttons()
+        if everything and stopped is None:
+            self._close_everything(batch)
+            return
         self._close_finished(batch["done"])
         if stopped is None and not batch["skipped"]:
+            self._show_left_to_do(batch["done"])
+
+    def _close_everything(self, batch: dict):
+        """Another patch may be scanned once more after the last write, so wait for it."""
+        if self._batch is not None or self._closing_done:
+            return
+        if any(tab.busy() for tab in self.tabs()):
+            QTimer.singleShot(100, lambda: self._close_everything(batch))
+            return
+        settled = [t for t in self.tabs() if t.nothing_left() and t not in batch["done"]]
+        self._close_finished([*settled, *batch["done"]], always=True)
+        if not batch["skipped"]:
             self._show_left_to_do(batch["done"])
 
     def _chain_finished(self, tab, success: bool):
@@ -1482,7 +1568,9 @@ class MainWindow(QMainWindow):
             if success or batch["kind"] == "push":
                 batch["done" if success else "failed"].append(tab)
                 QTimer.singleShot(0, self._batch_next)
-            elif batch["kind"] == "apply" and tab.needs_new_review:
+            elif batch["kind"] == "patch" and tab.needs_new_review and self._try_again(batch, tab):
+                QTimer.singleShot(0, self._batch_next)
+            elif batch["kind"] in ("apply", "patch") and tab.needs_new_review:
                 batch["skipped"].append(tab.title())
                 QTimer.singleShot(0, self._batch_next)
             else:
@@ -1505,14 +1593,14 @@ class MainWindow(QMainWindow):
             for tab in self.tabs():
                 tab.look_outside(force)
 
-    def _close_finished(self, tabs):
-        if not self.option("close_after_apply"):
+    def _close_finished(self, tabs, always: bool = False):
+        if not always and not self.option("close_after_apply"):
             return
         closed = []
         for tab in tabs:
             if (
                 tab in self.tabs()
-                and tab.finished()
+                and (tab.nothing_left() if always else tab.finished())
                 and not tab.busy()
                 and tab.status.tone in ("ok", "info")
                 and not self._holds_reminder(tab)
@@ -1958,7 +2046,7 @@ class MainWindow(QMainWindow):
             ("upload", "Apply, commit and push now", KEYS["through"]),
             ("undo", "Undo apply", KEYS["undo"]),
             ("commit", "Copy commit message", KEYS["copy_commit"]),
-            ("layers", "Apply, commit or push all", KEYS["apply_all"]),
+            ("bolt", "Patch all", KEYS["apply_all"]),
             ("power", "Close patch or window", KEYS["finish"]),
         )
         patches = (

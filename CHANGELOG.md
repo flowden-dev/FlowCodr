@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 1.10.4 (2026-12-27)
+
+### Added
+
+- **Patch all** in yellow at the top applies, commits and pushes every open patch after one question, and then closes the app. It needs no review and ignores the switches for commit, push and **Only apply**. <kbd>Enter</kbd> confirms
+- Patches that cannot go through are named in the question and stay open. Outdated repositories are updated first
+
+### Changed
+
+- **Patch all** replaces **Apply all** at the top. **Apply all reviewed patches** is still in the menu and follows the switches
+- <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> starts **Patch all** while a patch is not applied yet
+
 ## 1.10.3 (2026-12-27)
 
 ### Added

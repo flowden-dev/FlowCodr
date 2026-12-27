@@ -107,7 +107,7 @@ def test_new_explorer_request_opens_a_tab_without_replacing_review(qtbot, tmp_pa
     assert tab.review is active
     assert tab.ack.isChecked()
     assert window.current_tab().title() == "another.patch"
-    assert window.apply_all_button.isVisible()
+    assert window.patch_all_button.isVisible()
 
 
 def test_recheck_failed_after_file_edit_clears_apply(qtbot, tmp_path, repo, patch):

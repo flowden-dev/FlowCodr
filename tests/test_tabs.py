@@ -116,7 +116,7 @@ def test_zip_bundle_opens_one_tab_per_patch_in_report_order(qtbot, two):
     assert [t.review.repo.root for t in tabs] == [two.beta, two.alpha]
     assert tabs[0].commit_panel.message() == "Return two in beta"
     assert tabs[0].origin.text() == "bundle.zip"
-    assert window.apply_all_button.isVisible() and not window.apply_all_button.isEnabled()
+    assert window.patch_all_button.isVisible() and window.patch_all_button.isEnabled()
 
 
 def test_apply_then_commit_with_ctrl_enter(qtbot, tmp_path, repo, patch):
@@ -180,9 +180,7 @@ def test_apply_all_then_commit_all_across_repositories(qtbot, two):
     tabs = all_ready(qtbot, window, 2)
     for tab in tabs:
         tab.ack.setChecked(True)
-    assert window.apply_all_button.isEnabled()
-    assert "2" in window.apply_all_button.text()
-    window.next_batch_step()
+    window.apply_all()
     qtbot.waitUntil(lambda: all(t._applied for t in tabs) and window.idle(), timeout=15000)
     assert window._batch is None
     assert "not committed" in window.current_tab().status_label.text()

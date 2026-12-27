@@ -718,6 +718,73 @@ class UpdateDialog(QDialog):
         return self.stop.isVisibleTo(self) and self.stop.isChecked()
 
 
+class PatchAllDialog(QDialog):
+    """The one question before every open patch is applied, committed and pushed."""
+
+    ROWS = 12
+
+    def __init__(self, window, tabs: list, left_out: list[tuple[str, str]]):
+        super().__init__(window)
+        self.setWindowTitle("Patch all")
+        self.setMinimumWidth(460)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        noun = "1 patch" if len(tabs) == 1 else f"{len(tabs)} patches"
+        heading = QLabel(f"Apply, commit and push {noun}?")
+        heading.setObjectName("bigTitle")
+        layout.addWidget(heading)
+        rows = [(tab.title(), Path(tab.patch_root()).name, "") for tab in tabs]
+        rows += [(title, problem, "left out") for title, problem in left_out]
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(10)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(2, 1)
+        for i, (title, place, out) in enumerate(rows[: self.ROWS]):
+            grid.addWidget(
+                icon_label("alert" if out else "patch", "warn" if out else "dim", 14), i, 0
+            )
+            grid.addWidget(self._line(_cut(title, 44), "dim" if out else "text", title), i, 1)
+            text = f"Left out, {place}" if out else place
+            grid.addWidget(self._line(text, "warnNote" if out else "dim", text), i, 2)
+        layout.addLayout(grid)
+        if len(rows) > self.ROWS:
+            layout.addWidget(_note(f"and {len(rows) - self.ROWS} more", "dim"))
+        files = sum(len(tab.patch.files) for tab in tabs if tab.stage == "review")
+        seen = sum(len(tab._reviewed) for tab in tabs if tab.stage == "review")
+        facts = []
+        if seen < files:
+            facts.append(f"{files - seen} of {files} files not reviewed")
+        if any(tab.stage == "review" for tab in tabs):
+            facts.append("outdated repositories are updated first")
+        text = ", ".join(facts)
+        if text:
+            layout.addWidget(_note(text[0].upper() + text[1:], "dim"))
+        layout.addSpacing(4)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addStretch()
+        self.accept_button = QPushButton(icons.icon("bolt", "void", None), " Patch all")
+        self.accept_button.setObjectName("patchAll")
+        self.accept_button.clicked.connect(self.accept)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setAutoDefault(False)
+        self.cancel_button.clicked.connect(self.reject)
+        row.addWidget(self.accept_button)
+        row.addWidget(self.cancel_button)
+        layout.addLayout(row)
+        self.accept_button.setDefault(True)
+        self.accept_button.setFocus()
+
+    @staticmethod
+    def _line(text: str, name: str, tip: str) -> QLabel:
+        label = QLabel(text)
+        label.setObjectName(name)
+        label.setTextFormat(Qt.TextFormat.PlainText)
+        label.setToolTip(tip)
+        return label
+
+
 def _chip(icon_name: str, text: str) -> QToolButton:
     chip = QToolButton()
     chip.setObjectName("chip")

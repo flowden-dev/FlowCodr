@@ -937,6 +937,45 @@ class ReviewTab(QWidget):
             return self.can_push()
         return self.ready_to_apply()
 
+    def patch_root(self) -> str:
+        """The repository of this patch, even if the patch does not fit there yet."""
+        if self.review:
+            return str(self.review.repo.root)
+        root = self.target()
+        sure = root and self.patch and (not self._needs_target or named_after(self.patch, root))
+        return root if sure else ""
+
+    def nothing_left(self) -> bool:
+        return self.finished() or (self._settled and not self._applied)
+
+    def patch_all_problem(self) -> str:
+        """Why Patch all has to leave this patch out, or nothing."""
+        if self._editing is not None or self._draft_dirty:
+            return "edit not saved"
+        if self._stage == "committed":
+            return ""
+        if not self.has_message():
+            return "commit message missing"
+        if self.review:
+            return "" if self._applied or self._review_target_matches() else "check required"
+        if self.host.earlier_open_patch(self):
+            return ""
+        root = self.patch_root()
+        if not root:
+            return "no matching repository"
+        state = self.host.update_state(root)
+        if self.host.update_running(root) or (state and state.status == "behind"):
+            return ""
+        return f"does not match {Path(root).name}"
+
+    def patch_now(self) -> bool:
+        """One step of Patch all. The user confirmed it for every open patch at once."""
+        if self._stage == "review":
+            if not self.review:
+                return False
+            self.ack.setChecked(True)
+        return self.go_through()
+
     def current_change(self):
         """The file of the patch that is on screen."""
         if not self.patch or not 0 <= self._current < len(self.patch.files):
