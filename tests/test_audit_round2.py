@@ -309,6 +309,7 @@ def test_failed_transaction_closes_connection(tmp_path, monkeypatch):
 def test_settings_commit_updates_ui_only_after_success(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
+    review = tab.review
 
     def change_settings():
         dialog = QApplication.activeModalWidget()
@@ -321,8 +322,7 @@ def test_settings_commit_updates_ui_only_after_success(qtbot, tmp_path, repo, pa
     assert window.store.get("font_size") == 16
     assert tab.diff.left.font().pointSize() == 16
     assert "Settings saved" in tab.status_label.text()
-    assert tab.review is None
-    assert not tab.apply_button.isEnabled()
+    assert tab.review is review
 
 
 def test_failed_repository_save_keeps_selection_and_error(

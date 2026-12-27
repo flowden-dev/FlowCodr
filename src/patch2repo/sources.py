@@ -48,6 +48,8 @@ class Source:
     file: Path | None = None
     archive: Path | None = None
     member: str = ""
+    # what the patch says about itself, for when reports are switched off
+    plain: Notes | None = None
 
     @property
     def name(self) -> str:
@@ -100,6 +102,7 @@ def read_patch_file(path: Path) -> Source:
         path_key(path),
         str(path),
         file=path,
+        plain=patch_notes.parse_email(patch.data),
     )
 
 
@@ -111,7 +114,7 @@ def _limit(names: list[str], warnings: list[str], origin: str) -> list[str]:
     return names[:MAX_SOURCES]
 
 
-def _from_folder(folder: Path) -> Expanded:
+def _from_folder(folder: Path, reports: bool) -> Expanded:
     found: dict[Path, list[Path]] = {}
     warnings: list[str] = []
     queue = deque([(folder, 0)])
@@ -163,13 +166,11 @@ def _from_folder(folder: Path) -> Expanded:
     if not groups:
         raise PatchError(f"No .patch, .diff or .mpatch files were found in {folder}.")
     paths: list[str] = []
-    reports: dict[Path, bytes | None] = {}
     for group in groups:
         directory = group[0].parent
-        report, warning = patch_notes.read_report(directory)
+        report, warning = patch_notes.read_report(directory) if reports else (None, "")
         if warning:
             warnings.append(warning)
-        reports[directory] = report
         paths.extend(_ordered([str(p) for p in group], report))
     sources = []
     for path in _limit(paths, warnings, str(folder)):
@@ -208,7 +209,7 @@ def _read_member(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) ->
     return data
 
 
-def _from_archive(path: Path) -> Expanded:
+def _from_archive(path: Path, reports: bool) -> Expanded:
     warnings: list[str] = []
     try:
         archive = zipfile.ZipFile(path)
@@ -257,8 +258,10 @@ def _from_archive(path: Path) -> Expanded:
                     report = _read_member(archive, info, MAX_REPORT_BYTES)
                     total += len(report)
                 except (PatchError, zipfile.BadZipFile, OSError, EOFError) as exc:
-                    warnings.append(f"{REPORT_NAME} was skipped because {exc}.")
-            ordered.extend((name, report) for name in _ordered(names, report))
+                    if reports:
+                        warnings.append(f"{REPORT_NAME} was skipped because {exc}.")
+            order = _ordered(names, report if reports else None)
+            ordered.extend((name, report) for name in order)
         sources = []
         names = _limit([name for name, _ in ordered], warnings, path.name)
         for name, report in ordered:
@@ -287,6 +290,7 @@ def _from_archive(path: Path) -> Expanded:
                     f"{path} › {name}",
                     archive=path,
                     member=name,
+                    plain=patch_notes.parse_email(data),
                 )
             )
     if not sources:
@@ -294,15 +298,16 @@ def _from_archive(path: Path) -> Expanded:
     return Expanded(tuple(sources), tuple(warnings))
 
 
-def expand(path: Path) -> Expanded:
-    """Read every patch behind a path. Nothing is extracted or written."""
+def expand(path: Path, reports: bool = True) -> Expanded:
+    """Read every patch behind a path. Nothing is extracted or written. With `reports` off a
+    delivery report does not decide the order."""
     try:
         if path.is_dir():
-            return _from_folder(path)
+            return _from_folder(path, reports)
     except OSError as exc:
         raise PatchError(f"{path} could not be opened: {exc}") from exc
     if path.suffix.casefold() in ARCHIVE_SUFFIXES:
-        return _from_archive(path)
+        return _from_archive(path, reports)
     return Expanded((read_patch_file(path),))
 
 

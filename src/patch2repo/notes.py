@@ -39,6 +39,10 @@ class Notes:
     warnings: tuple[str, ...] = field(default=())
 
     @property
+    def from_report(self) -> bool:
+        return self.source == REPORT_NAME
+
+    @property
     def required(self) -> int:
         return sum(item.level == "required" for item in self.todo)
 

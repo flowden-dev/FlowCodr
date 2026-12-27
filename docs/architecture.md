@@ -234,7 +234,8 @@ is written before the user clicks Apply or presses its shortcut.
 
 Notes are read once when a patch file is opened. A `__README.html` next to the
 patch is used only when its embedded report names the patch file. Report text is
-shown as escaped plain text with `code` spans.
+shown as escaped plain text with `code` spans. `Source.plain` keeps what the patch says about
+itself, so `use_reports` can be switched while patches are open.
 
 The report format belongs to the [code-patcher](https://github.com/flowden-dev/skills/blob/main/docs/code-patcher.md)
 skill. `notes.py` reads the JSON in the `report-data` script element and ignores fields it
@@ -342,7 +343,7 @@ The confirm, commit, push and close options are persisted immediately and roll b
 failure. Push needs a commit, so `linked_options` switches the two together. The close
 option removes a tab only when the patch is committed, its branch has nothing left to push
 and the tab is idle, and closes the window only when no tabs or loads remain. The last open
-patch of a report with required to-do items stays open to show them.
+patch of a report with required to-do items stays open to show them, unless `stay_for_notes` is off.
 
 ## Patches that are already applied
 

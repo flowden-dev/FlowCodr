@@ -50,8 +50,12 @@ def diff(repo, edits: dict[str, str]) -> bytes:
     return raw
 
 
-def report_html(commits):
-    data = {"title": "Bundle", "commits": [{"patch": p, "message": m} for p, m in commits]}
+def report_html(commits, **more):
+    data = {
+        "title": "Bundle",
+        "commits": [{"patch": p, "message": m} for p, m in commits],
+        **more,
+    }
     text = json.dumps(data).replace("<", "\\u003c")
     return f'<script type="application/json" id="report-data">{text}</script>'
 
@@ -347,7 +351,7 @@ def test_tab_and_window_close_during_a_scan(qtbot, two, endless_scan):
 
 
 def test_window_closes_while_a_file_is_read(qtbot, two, monkeypatch):
-    def expand(path):
+    def expand(path, reports=True):
         while True:
             cancel.check()
             time.sleep(0.01)
@@ -536,7 +540,6 @@ def test_only_apply_in_repositories_committed_elsewhere(qtbot, tmp_path, two):
     beta, alpha = all_ready(qtbot, window, 2)
     window.select_tab(beta)
     window._update_repo_actions()
-    assert "beta" in window._elsewhere_action.text()
     window._elsewhere_action.trigger()
     assert beta.apply_button.text().strip() == "Apply patch"
     assert alpha.apply_button.text().strip() == "Apply, commit and push"
@@ -743,7 +746,7 @@ def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):
     assert not shortcuts.findChildren(QDialogButtonBox)
     settings = SettingsDialog(window, "System")
     qtbot.addWidget(settings)
-    assert settings.pages.count() == 4
+    assert settings.pages.count() == 5
     assert settings.pages.tabText(settings.pages.currentIndex()) == "System"
     assert any(b.text().strip() == "Open folder" for b in settings.findChildren(QPushButton))
     menu = [a.text() for a in window.menu_button.menu().actions()]

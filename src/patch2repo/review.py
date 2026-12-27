@@ -159,7 +159,7 @@ class ReviewTab(QWidget):
         self.host = host
         self.source = source
         self.patch: Patch | None = None
-        self.notes = source.notes
+        self.notes = self._notes_in_use()
         self.review = None
         self._job: Job | None = None
         self._job_kind = ""
@@ -612,8 +612,6 @@ class ReviewTab(QWidget):
         self.diagnostics.setObjectName("log")
         self.diagnostics.setReadOnly(True)
         self.tabs.addTab(self.diagnostics, icons.icon("terminal"), "Log")
-        for i in range(self.tabs.count()):
-            self.tabs.setTabToolTip(i, f"{self.tabs.tabText(i)} (Ctrl+{i + 1})")
         self.tabs.currentChanged.connect(self._page_changed)
         self.splitter.setStretchFactor(1, 1)
         self.splitter.setSizes([300, 1140])
@@ -725,7 +723,9 @@ class ReviewTab(QWidget):
         self.once_button = QPushButton(icons.icon("upload", "signal"), "")
         self.once_button.setObjectName("once")
         self.once_button.setIconSize(QSize(16, 16))
-        self.once_button.setToolTip(f"Apply, commit and push now ({keys['through']})")
+        self.once_button.setToolTip(
+            f"Apply, commit and push now ({keys['through'].replace('Return', 'Enter')})"
+        )
         self.once_button.clicked.connect(self.go_through)
         self.apply_button = QPushButton(icons.icon("bolt", "void"), " Apply patch")
         self.apply_button.setObjectName("primary")
@@ -1332,12 +1332,21 @@ class ReviewTab(QWidget):
         self.diff.clear(message)
         self._controls()
 
-    def invalidate_for_settings(self):
-        if self._applied:
+    def settings_saved(self, new_git: bool):
+        """Only another Git can judge a patch differently, so the review stays otherwise."""
+        self.confirm_if_reviewed()
+        if not new_git or self._applied or self._draft_dirty or not self.patch:
             return
-        self._invalidate_review("Check required")
-        self._show_file_header(None, "No preview")
-        self._status("Settings saved, check required")
+        if self.review:
+            self.revalidate(cause="the Git change")
+        else:
+            self._check_or_scan()
+
+    def _check_or_scan(self):
+        if self.target() and not self._needs_target:
+            self.check()
+        else:
+            self.detect()
 
     def refresh_repos(self, selected=None):
         if self.busy():
@@ -1405,6 +1414,7 @@ class ReviewTab(QWidget):
         current = self.repos.currentData()
         if current and any(path_key(p) == path_key(current) for p in paths):
             self.review = None
+            self._needs_target = True
             self.ack.setChecked(False)
             current = None
         self._candidates = tuple(
@@ -2037,6 +2047,42 @@ class ReviewTab(QWidget):
 
     # patch loading
 
+    def _notes_in_use(self):
+        return self.source.notes if self.host.option("use_reports") else self.source.plain
+
+    def _show_notes_tab(self):
+        notes = self.notes
+        title = notes.title if notes else ""
+        self.note_title.setText(title)
+        self.note_title.setVisible(bool(title))
+        required = notes.required if notes else 0
+        self.tabs.setTabIcon(
+            TAB_NOTES,
+            icons.icon("alert" if required else "notes", "warn" if required else "signal"),
+        )
+        self.tabs.setTabText(TAB_NOTES, f"Notes  {required}" if required else "Notes")
+        self.tabs.setTabVisible(TAB_NOTES, bool(notes and notes.from_report))
+        number = 0
+        for i in range(self.tabs.count()):
+            if self.tabs.isTabVisible(i):
+                number += 1
+                name = "Notes" if i == TAB_NOTES else self.tabs.tabText(i)
+                self.tabs.setTabToolTip(i, f"{name} (Ctrl+{number})")
+
+    def reports_switched(self):
+        """Reports were switched on or off in the settings. A message of the user stays."""
+        notes = self._notes_in_use()
+        if notes == self.notes:
+            return
+        before = self.notes.commit if self.notes else ""
+        message = self.commit_panel.message()
+        self.notes = notes
+        self.commit_panel.set_message(notes.commit if notes else "")
+        if self._stage != "review" or (message.strip() and message != before):
+            self.commit_panel.editor.setPlainText(message)
+        self.notes_view.show_notes(notes)
+        self._show_notes_tab()
+
     def _loaded(self, patch, scan: bool = True):
         edited = self.patch is not None
         self.patch = patch
@@ -2066,18 +2112,7 @@ class ReviewTab(QWidget):
         if binary_count:
             summary += f" &nbsp;&nbsp; {binary_count} binary"
         self.summary.setText(summary)
-        title = (self.notes.title or "") if self.notes else ""
-        self.note_title.setText(title)
-        self.note_title.setVisible(bool(title))
-        notes_icon = "alert" if self.notes and self.notes.required else "notes"
-        notes_tone = (
-            "warn"
-            if self.notes and self.notes.required
-            else ("signal" if self.notes and (self.notes.title or self.notes.commit) else "dim")
-        )
-        self.tabs.setTabIcon(TAB_NOTES, icons.icon(notes_icon, notes_tone))
-        required = self.notes.required if self.notes else 0
-        self.tabs.setTabText(TAB_NOTES, f"Notes  {required}" if required else "Notes")
+        self._show_notes_tab()
         self.file_count.setText(str(len(patch.files)))
         with QSignalBlocker(self.file_filter):
             self.file_filter.clear()
@@ -2518,7 +2553,10 @@ class ReviewTab(QWidget):
             self.files.setFocus()
 
     def set_page(self, index: int):
-        self.tabs.setCurrentIndex(index)
+        """The shown pages count from 0, because Notes is only there with a report."""
+        shown = [i for i in range(self.tabs.count()) if self.tabs.isTabVisible(i)]
+        if index < len(shown):
+            self.tabs.setCurrentIndex(shown[index])
 
     def focus_filter(self):
         self.file_filter.setFocus()
@@ -2675,12 +2713,10 @@ class ReviewTab(QWidget):
             return
         self._draft_dirty = False
         self._load_source()
-        self._status(
-            "Draft edits discarded, check required"
-            if self.review is None
-            else "Draft edits discarded"
-        )
+        self._status("Draft edits discarded")
         self._controls()
+        if self.review is None and not self._applied:
+            self._check_or_scan()
 
     def can_close(self) -> bool:
         if self.must_finish():

@@ -21,6 +21,7 @@ from . import cancel
 from .patch import PatchError
 
 HISTORY_LIMIT = 5000
+REPOSITORY_LIMIT = 50
 HISTORY_FILES = 400
 DATA_VARIABLES = ("PATCH2REPO_DATA", "PATCHTOREPO_DATA")
 
@@ -224,7 +225,8 @@ class Store:
             )
             db.execute(
                 "DELETE FROM repositories WHERE path_key NOT IN "
-                "(SELECT path_key FROM repositories ORDER BY used DESC LIMIT 50)"
+                "(SELECT path_key FROM repositories ORDER BY used DESC LIMIT ?)",
+                (REPOSITORY_LIMIT,),
             )
 
     def forget(self, path: Path | str) -> None:

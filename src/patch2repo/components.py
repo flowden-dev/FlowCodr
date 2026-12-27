@@ -1285,14 +1285,7 @@ class NotesView(QScrollArea):
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(12)
         if not notes or not (notes.title or notes.commit or notes.summary or notes.todo):
-            box = Card("No notes for this patch", "notes")
-            box.body.addWidget(
-                rich(
-                    "When the patch sits next to a delivery report (`__README.html`), its summary, "
-                    "to-do list, checks and commit message appear here. Patches created with "
-                    "`git format-patch` show their commit message."
-                )
-            )
+            box = Card("No notes", "notes")
             for warning in notes.warnings if notes else ():
                 box.body.addWidget(rich(warning, "dim"))
             layout.addWidget(box)

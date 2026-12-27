@@ -14,7 +14,7 @@ from test_ui import make_window, ready
 from patch2repo import codetools, dialogs, peek
 from patch2repo.dialogs import CleanupDialog, ProblemDialog
 from patch2repo.patch import Patch
-from patch2repo.review import TAB_COMPARE, TAB_NOTES
+from patch2repo.review import TAB_COMPARE, TAB_LOG
 from patch2repo.storage import Store
 from patch2repo.window import KEYS, MainWindow
 
@@ -362,7 +362,7 @@ def test_shortcuts_reach_the_code(qtbot, window):
     assert tab.tools.popup.found.name == "total"
     tab.tools.popup.close()
     # from another page the first press only brings the code back
-    tab.tabs.setCurrentIndex(TAB_NOTES)
+    tab.tabs.setCurrentIndex(TAB_LOG)
     tab.tools.ask("references")
     assert tab.tabs.currentIndex() == TAB_COMPARE
     assert not tab.tools.popup.isVisible()

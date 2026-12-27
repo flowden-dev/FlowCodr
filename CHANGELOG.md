@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+## 1.10.3 (2026-12-27)
+
+### Added
+
+- **Add** in **Settings → Repositories** saves a repository without an open patch. Open patches that have no repository yet are checked against it when the settings close
+- **Settings → Code-Patcher** has two switches, both on. **Use reports** off ignores the `__README.html` of a ZIP: no **Notes** tab, no commit message or patch order from it. **Keep the program open for notes** off lets the tab and the window close even if a report has open to-do items
+
+### Changed
+
+- Shorter names in the settings: **Code review**, **Font**, **Default editor**, **Path**, **Auto-confirm review**, **Commit**, **Push**, **Close the tab**, **Copy the commit message to clipboard**, **Repositories**, **Remove missing**, **Context menu installation** and **App data**
+- Shorter names in the menu beside the main button
+- The **Notes** tab is only there when the patch comes with a report. <kbd>Ctrl</kbd>+<kbd>1</kbd> to <kbd>Ctrl</kbd>+<kbd>5</kbd> count the tabs that are shown
+
+### Fixed
+
+- Saving the settings threw away every open preview and left the main button disabled until a manual check. Previews, review marks and the ticked review box now stay
+- After choosing another Git, open patches are checked again by themselves
+- After discarding edits to the patch text, the patch is checked again by itself
+
 ## 1.10.2 (2026-12-27)
 
 ### Added

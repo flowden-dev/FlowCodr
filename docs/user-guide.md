@@ -136,7 +136,7 @@ Images are shown when they are in the patch or the repository. Nothing is loaded
 
 ![The Notes tab with a summary, a to-do list and checks](images/notes.png)
 
-If the patch comes with a `__README.html` delivery report that names it, the **Notes** tab shows the report's title, what changed, the to-do list, open issues, checks and the commit message. For a single patch file the report has to sit in the same folder; in a ZIP bundle it sits next to the patches. Reports for other patches are ignored. For `git format-patch` emails, the commit message comes from the email itself.
+If the patch comes with a `__README.html` delivery report that names it, the **Notes** tab shows the report's title, what changed, the to-do list, open issues, checks and the commit message. For a single patch file the report has to sit in the same folder; in a ZIP bundle it sits next to the patches. Reports for other patches are ignored, and without a report there is no **Notes** tab. For `git format-patch` emails, the commit message comes from the email itself.
 
 code-patcher writes this report for you. If you want to create reports with your own tool, its [field list](https://github.com/flowden-dev/skills/blob/main/skills/code-patcher/SKILL.md#fields) describes the format.
 
@@ -224,26 +224,26 @@ Commits you make in Visual Studio or another Git program count too. Patch2Repo n
 
 The bar at the bottom of the window shows the last result: green for an action that worked, blue for information, amber for something to check, red for a failure. Hover it for the full message, or click **Details** after an error to read it in the Log. While work is running, a circle turns at the right end, a line moves along the bar and, after two seconds, the elapsed time appears. Questions to the server run beside your review and turn the same circle. The main button names the running step, for example **Pushing…**.
 
-Once you click Apply, the right side of the bar lists **Apply**, **Commit** and **Push** with a check for every finished step. Push is left out when the branch has no upstream and **Push right after the commit** is off. The list is hidden in narrow windows.
+Once you click Apply, the right side of the bar lists **Apply**, **Commit** and **Push** with a check for every finished step. Push is left out when the branch has no upstream and the **Push** switch is off. The list is hidden in narrow windows.
 
 **Close** at the end of the bar above (<kbd>Ctrl</kbd>+<kbd>Q</kbd>) closes the patch, and the window when it was the last one. It turns green when the patch is done.
 
 You can close a tab or the window at any time while Patch2Repo only reads files or checks repositories. During an apply, a commit, a push or while an edit is saved into the patch, closing has to wait. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
 
-The menu next to the main button has four switches, also in **Settings → Commit**. All are off at first:
+The menu next to the main button has four switches, also in **Settings → Commit**, where the names are a little shorter. All are off at first:
 
 | Switch | Effect |
 | --- | --- |
-| Tick the review box for me when I have seen all changes | Every change counts as seen once it was on screen |
-| Commit right after applying the patch | The main button applies and commits, with only the files of the patch |
-| Push right after the commit | A plain push to the upstream branch, never a forced one. It needs the switch above, so the two change together |
-| Close the tab when the patch is committed and pushed | Without an upstream branch, the commit is enough. The window closes when no patches are left |
+| Auto-confirm review | Ticks **I have reviewed the changes** for you. Every change counts as seen once it was on screen |
+| Commit | The main button applies and commits, with only the files of the patch |
+| Push | A plain push to the upstream branch, never a forced one. It needs the switch above, so the two change together |
+| Close the tab | Without an upstream branch, the commit is enough. The window closes when no patches are left |
 
-The menu also has **Only apply in …** for the repository of the open patch. Use it for repositories you commit and push in another program. The commit and push switches do not apply there, and **Commit all** leaves them out. **Settings → Repositories** shows the same choice for all saved repositories.
+The menu also has **Only apply, no commit and push** for the repository of the open patch. Use it for repositories you commit and push in another program. The commit and push switches do not apply there, and **Commit all** leaves them out. **Settings → Repositories** shows the same choice for all saved repositories.
 
 When a change is too small to look at in Visual Studio, click **Apply, commit, push** beside the main button, or press <kbd>Alt</kbd>+<kbd>Enter</kbd>. This patch is then committed and pushed here, with the message from the **Commit** tab and all the usual checks. If you applied it already, the button reads **Commit and push**. The setting stays as it is. The shortcut works in every repository, whatever the switches say.
 
-Errors, refused commits, failed pushes and patches without a commit always keep the tab open. So does a required to-do item from the report. When a bundle has several patches, only its last open tab stays for the reminder.
+Errors, refused commits, failed pushes and patches without a commit always keep the tab open. So does a required to-do item from the report, unless you switch off **Keep the program open for notes** in **Settings → Code-Patcher**. When a bundle has several patches, only its last open tab stays for the reminder.
 
 ## Several patches at once
 
@@ -251,7 +251,7 @@ With two or more tabs open, **Apply all**, **Commit all** and **Push all** appea
 
 **Apply all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies every patch whose review you confirmed, in tab order, and commits or pushes each one too when those switches are on. It stops at the first problem and tells you where. Patches for the same repository keep their review when only the earlier ones changed their files.
 
-**Commit all** commits every applied patch with its own message, across all repositories, in tab order. It also pushes each one when **Push right after the commit** is on. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> does this when nothing is left to apply.
+**Commit all** commits every applied patch with its own message, across all repositories, in tab order. It also pushes each one when the **Push** switch is on. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> does this when nothing is left to apply.
 
 **Push all** pushes every committed patch, no matter which program made the commit. If one push fails, the others still run, and the tab with the failed push stays open. The same shortcut does this when nothing is left to commit.
 
@@ -283,15 +283,17 @@ A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `
 
 ## Settings
 
-**Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) has four pages.
+**Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) has five pages. Open patches keep their preview and review marks when you save. Only another Git executable makes the app check them again.
 
-**General** covers the Git executable, the code font and size, and the editor used by **Open in editor**. Git is found automatically in the Git for Windows folders, on `PATH`, and in Visual Studio or GitHub Desktop. For the editor, the field **Program** shows the one that is used. **Auto** picks Visual Studio Code, Visual Studio, Notepad++ or Notepad, in that order. Editors are found through their install folders, the Windows registry and `PATH`. When an editor sits somewhere unusual, choose its program file with **Browse**; that path wins over detection. A custom command can use `{file}` and `{line}`, for example `"C:\Tools\editor.exe" --line {line} "{file}"`. For Cursor, Windsurf, VSCodium, Sublime Text, Zed, JetBrains IDEs, Notepad3 and EmEditor, the program alone is enough. Batch files are not accepted as editors.
+**General** covers the Git executable, the font and size of the code, and the editor used by **Open in editor**. Git is found automatically in the Git for Windows folders, on `PATH`, and in Visual Studio or GitHub Desktop. For the editor, the field **Path** shows the program that is used. **Auto** picks Visual Studio Code, Visual Studio, Notepad++ or Notepad, in that order. Editors are found through their install folders, the Windows registry and `PATH`. When an editor sits somewhere unusual, choose its program file with **Browse**; that path wins over detection. A custom command can use `{file}` and `{line}`, for example `"C:\Tools\editor.exe" --line {line} "{file}"`. For Cursor, Windsurf, VSCodium, Sublime Text, Zed, JetBrains IDEs, Notepad3 and EmEditor, the program alone is enough. Batch files are not accepted as editors.
 
 **Commit** holds the switches described above and one that copies the commit message after Apply.
 
-**Repositories** lists the saved repositories with two boxes each. **Check for updates** asks the server for new commits before a patch is applied. **Only apply** is for repositories you commit and push in another program. **Remove** takes the selected ones off the list, **Remove missing folders** those that were moved or deleted. The folders themselves are never changed.
+**Code-Patcher** decides what happens with the `__README.html` report in a ZIP or beside a patch. With **Use reports** off, the app ignores it: there is no **Notes** tab, the patches open by name, and you write the commit message yourself. With **Keep the program open for notes** off, **Close the tab** also closes a patch whose report has open to-do items, and the window with the last one.
 
-**System** has the Windows context menu and the storage folder. Tick where **Open with Patch2Repo** should appear: patch files, ZIP archives, folders. **Install** adds the menu for your Windows account. After that, a changed tick takes effect when you save, **Repair** registers the ticked entries again and **Remove** takes them all out. **Open folder** opens the folder with the settings, the recovery copies and the log.
+**Repositories** lists the saved repositories with two boxes each. **Add** saves another one, up to 50. A folder inside a repository adds the whole repository. **Check for updates** asks the server for new commits before a patch is applied. **Only apply** is for repositories you commit and push in another program. **Remove** takes the selected ones off the list, **Remove missing** those that were moved or deleted. All three work at once, without **Save**, and never change the folders themselves.
+
+**System** installs the Windows context menu and shows the app data folder. Tick where **Open with Patch2Repo** should appear: patch files, ZIP archives, folders. **Install** adds the menu for your Windows account. After that, a changed tick takes effect when you save, **Repair** registers the ticked entries again and **Remove** takes them all out. **App data** is the folder with the settings, the history, the recovery copies and the log. **Open folder** opens it.
 
 ## Updating and removing
 

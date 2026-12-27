@@ -37,6 +37,7 @@ from . import __version__, icons
 from .components import (
     Stepper,
     app_pixmap,
+    brief,
     file_tag,
     fit_chip,
     icon_label,
@@ -46,27 +47,36 @@ from .components import (
 )
 from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
 from .integration import KIND_LABELS, KINDS
-from .storage import path_key
+from .jobs import Job
+from .storage import REPOSITORY_LIMIT, path_key
 from .theme import MONO_FAMILY, C
 
 REPOSITORY_URL = "https://github.com/flowden-dev/Patch2Repo"
 COL_PATH, COL_UPDATES, COL_ONLY = range(3)
-PAGES = ("General", "Commit", "Repositories", "System")
+PAGES = ("General", "Commit", "Code-Patcher", "Repositories", "System")
 OPTION_GROUPS = (
     (
         "Before applying",
         "check-circle",
-        (("confirm_when_reviewed", "Tick the review box for me when I have seen all changes"),),
+        (("confirm_when_reviewed", "Auto-confirm review"),),
     ),
     (
         "After applying",
         "commit",
         (
-            ("commit_after_apply", "Commit right after applying the patch"),
-            ("push_after_commit", "Push right after the commit"),
-            ("close_after_apply", "Close the tab when the patch is committed and pushed"),
-            ("copy_commit_on_apply", "Copy the commit message after applying the patch"),
+            ("commit_after_apply", "Commit"),
+            ("push_after_commit", "Push"),
+            ("close_after_apply", "Close the tab"),
+            ("copy_commit_on_apply", "Copy the commit message to clipboard"),
         ),
+    ),
+)
+REPORT_SWITCHES = (
+    ("use_reports", "Use reports", "Notes, commit messages and patch order from __README.html"),
+    (
+        "stay_for_notes",
+        "Keep the program open for notes",
+        "Required to-do items stay on screen after the last step",
     ),
 )
 
@@ -124,6 +134,8 @@ class SettingsDialog(QDialog):
         self.pages = QTabWidget()
         self.pages.setDocumentMode(True)
         outer.addWidget(self.pages, 1)
+        self.added = False
+        self._add_job = None
         self._editor_paths = dict(store.get("editor_paths", {}) or {})
 
         general, layout = _page()
@@ -142,15 +154,15 @@ class SettingsDialog(QDialog):
         git_row.addWidget(browse)
         layout.addLayout(git_row)
 
-        layout.addWidget(_heading("Review", "columns"))
+        layout.addWidget(_heading("Code review", "columns"))
         grid = QGridLayout()
         grid.setHorizontalSpacing(10)
         grid.setVerticalSpacing(8)
         self.code_font = QFontComboBox()
         self.code_font.setFontFilters(QFontComboBox.FontFilter.MonospacedFonts)
         self.code_font.setCurrentFont(QFont(store.get("code_font", MONO_FAMILY) or MONO_FAMILY))
-        self.font_size = Stepper(8, 22, store.get("font_size", 11), "pt", "Code font size")
-        grid.addWidget(QLabel("Code font"), 0, 0)
+        self.font_size = Stepper(8, 22, store.get("font_size", 11), "pt", "Font size")
+        grid.addWidget(QLabel("Font"), 0, 0)
         grid.addWidget(self.code_font, 0, 1)
         grid.addWidget(self.font_size, 0, 2)
         grid.setColumnStretch(1, 1)
@@ -165,7 +177,7 @@ class SettingsDialog(QDialog):
         for key, label in PRESETS:
             self.editor.addItem(label, key)
         self.editor.setCurrentIndex(max(0, self.editor.findData(store.get("editor", "auto"))))
-        rows.addWidget(QLabel("Open files with"), 0, 0)
+        rows.addWidget(QLabel("Default editor"), 0, 0)
         rows.addWidget(self.editor, 0, 1)
         self.editor_command = QLineEdit(store.get("editor_command", ""))
         self.editor_command.setPlaceholderText('"C:\\Tools\\editor.exe" --line {line} "{file}"')
@@ -177,7 +189,7 @@ class SettingsDialog(QDialog):
         self._found_editor = ""
         self.editor_browse = QPushButton(icons.icon("folder"), " Browse…")
         self.editor_browse.clicked.connect(self._choose_editor)
-        self.program_label = QLabel("Program")
+        self.program_label = QLabel("Path")
         rows.addWidget(self.program_label, 2, 0)
         program_row = QHBoxLayout()
         program_row.setSpacing(10)
@@ -185,7 +197,7 @@ class SettingsDialog(QDialog):
         program_row.addWidget(self.editor_browse)
         rows.addLayout(program_row, 2, 1)
         for part in (grid, rows):
-            part.setColumnMinimumWidth(0, self.fontMetrics().horizontalAdvance("Open files with"))
+            part.setColumnMinimumWidth(0, self.fontMetrics().horizontalAdvance("Default editor"))
         layout.addLayout(rows)
         self.editor_problem = _note(name="warnNote")
         layout.addWidget(self.editor_problem)
@@ -198,6 +210,7 @@ class SettingsDialog(QDialog):
 
         commit, layout = _page()
         self.options = {}
+        self.report_options = {}
         for title, icon_name, switches in OPTION_GROUPS:
             layout.addWidget(_heading(title, icon_name))
             for key, text in switches:
@@ -209,15 +222,29 @@ class SettingsDialog(QDialog):
         layout.addStretch()
         self.pages.addTab(commit, icons.icon("commit"), "Commit")
 
+        reports, layout = _page()
+        layout.addWidget(_heading("Report", "notes"))
+        for key, text, tip in REPORT_SWITCHES:
+            box = QCheckBox(text)
+            box.setToolTip(tip)
+            box.setChecked(store.get(key, True) is True)
+            layout.addWidget(box)
+            self.report_options[key] = box
+        stay = self.report_options["stay_for_notes"]
+        stay.setEnabled(self.report_options["use_reports"].isChecked())
+        self.report_options["use_reports"].toggled.connect(stay.setEnabled)
+        layout.addStretch()
+        self.pages.addTab(reports, icons.icon("notes"), "Code-Patcher")
+
         repositories, layout = _page()
-        self.repo_heading = _heading("Saved repositories", "repo")
+        self.repo_heading = _heading("Repositories", "repo")
         layout.addWidget(self.repo_heading)
         self.repo_list = QTreeWidget()
         self.repo_list.setObjectName("repoChoices")
         self.repo_list.setMinimumHeight(220)
         self.repo_list.setIconSize(QSize(14, 14))
         self.repo_list.setRootIsDecorated(False)
-        self.repo_list.setHeaderLabels(["Repository", "Check for updates", "Only apply"])
+        self.repo_list.setHeaderLabels(["Path", "Check for updates", "Only apply"])
         titles = self.repo_list.headerItem()
         titles.setToolTip(COL_UPDATES, "Look for new commits on the server before applying")
         titles.setToolTip(COL_ONLY, "You commit and push in another program")
@@ -230,12 +257,22 @@ class SettingsDialog(QDialog):
         self.repo_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
         self.repo_list.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
         layout.addWidget(self.repo_list, 1)
+        self.repo_note = _note(name="warnNote")
+        self.repo_note.setTextFormat(Qt.TextFormat.PlainText)
+        self.repo_note.hide()
+        layout.addWidget(self.repo_note)
         repo_buttons = QHBoxLayout()
+        self.add_repo = QPushButton(icons.icon("folder-plus"), " Add")
+        self.add_repo.setToolTip("Add a repository" if window.engine else "Git not found")
+        self.add_repo.setEnabled(window.engine is not None)
+        self.add_repo.clicked.connect(self._add_repo)
         self.remove_repo = QPushButton(icons.icon("trash"), " Remove")
         self.remove_repo.setToolTip("Take them off this list. The folders stay.")
         self.remove_repo.clicked.connect(self._remove_selected)
-        self.remove_missing = QPushButton(icons.icon("x-circle"), " Remove missing folders")
+        self.remove_missing = QPushButton(icons.icon("x-circle"), " Remove missing")
+        self.remove_missing.setToolTip("Take folders that no longer exist off this list")
         self.remove_missing.clicked.connect(self._remove_missing)
+        repo_buttons.addWidget(self.add_repo)
         repo_buttons.addWidget(self.remove_repo)
         repo_buttons.addWidget(self.remove_missing)
         repo_buttons.addStretch()
@@ -250,7 +287,7 @@ class SettingsDialog(QDialog):
         self.pages.addTab(repositories, icons.icon("repo"), "Repositories")
 
         system, layout = _page()
-        layout.addWidget(_heading("Windows context menu", "plug"))
+        layout.addWidget(_heading("Context menu installation", "plug"))
         state, detail = window.integration_state()
         self._menu_installed = state in ("installed", "broken")
         self._told = False
@@ -278,7 +315,7 @@ class SettingsDialog(QDialog):
             integration.addWidget(button)
         integration.addStretch()
         layout.addLayout(integration)
-        layout.addWidget(_heading("Storage folder", "folder"))
+        layout.addWidget(_heading("App data", "folder"))
         data_row = QHBoxLayout()
         path = QLineEdit(str(window.store.folder))
         path.setReadOnly(True)
@@ -384,9 +421,7 @@ class SettingsDialog(QDialog):
         """Once per visit: the switches wait for Save."""
         if self._menu_installed and not self._told:
             self._told = True
-            QMessageBox.information(
-                self, "Windows context menu", "The change takes effect after saving."
-            )
+            QMessageBox.information(self, "Context menu", "The change takes effect after saving.")
 
     def _repo_ticked(self, item, column):
         path = item.data(COL_PATH, Qt.ItemDataRole.UserRole)
@@ -423,11 +458,78 @@ class SettingsDialog(QDialog):
             self.repo_list.addTopLevelItem(item)
         blocker.unblock()
         heading = self.repo_heading.findChild(QLabel, "cardTitle")
-        heading.setText(f"Saved repositories: {len(repos)}")
+        heading.setText(f"Repositories: {len(repos)}")
         self.remove_repo.setEnabled(False)
         self.remove_missing.setEnabled(any(not Path(p).is_dir() for p in repos))
 
+    def _say(self, text: str = "", tip: str = ""):
+        self.repo_note.setText(text)
+        self.repo_note.setToolTip(tip)
+        self.repo_note.setVisible(bool(text))
+
+    def _add_repo(self):
+        if self._add_job is not None or self.window.engine is None:
+            return
+        self._say()
+        folder = QFileDialog.getExistingDirectory(self, "Add repository")
+        if not folder:
+            return
+        engine, name = self.window.engine, Path(folder).name or folder
+        job = Job(lambda: engine.repo_state(Path(folder)), self.window)
+        self._add_job = job
+
+        def finished():
+            if job.abandoned:
+                return
+            self._add_job = None
+            self.add_repo.setEnabled(True)
+            job.deleteLater()
+            if job.error is None:
+                self._remember_repo(job.value.root)
+                return
+            problem = str(job.error)
+            if "not a git repository" in problem.casefold():
+                self._say(f"Not a Git repository: {name}", problem)
+            else:
+                self._say(f"{name} not added: {brief(problem)}", problem)
+
+        self.add_repo.setEnabled(False)
+        self._say(f"Checking {name}…")
+        job.finished.connect(finished)
+        job.start()
+
+    def _remember_repo(self, root: Path):
+        """Saved at once like a removal, so Cancel does not take it back."""
+        key = path_key(root)
+        known = {path_key(path) for path in self.window.saved_repos()}
+        if key not in known:
+            if len(known) >= REPOSITORY_LIMIT:
+                self._say(f"Limit of {REPOSITORY_LIMIT} repositories reached")
+                return
+            if not self.window.save(lambda: self.window.store.remember(root)):
+                self._say(f"{root.name} not saved")
+                return
+            self.added = True
+            self._fill_repos()
+        self._say()
+        for i in range(self.repo_list.topLevelItemCount()):
+            item = self.repo_list.topLevelItem(i)
+            if path_key(item.data(COL_PATH, Qt.ItemDataRole.UserRole)) == key:
+                self.repo_list.clearSelection()
+                self.repo_list.setCurrentItem(item)
+                self.repo_list.scrollToItem(item)
+                break
+
+    def done(self, result):
+        # the check ends in the background, so the window closes at once
+        job, self._add_job = self._add_job, None
+        if job is not None:
+            job.token.cancel()
+            self.window.retire(job)
+        super().done(result)
+
     def _remove_repos(self, paths):
+        self._say()
         if paths and self.window._forget_repos(paths):
             for path in paths:
                 self._elsewhere.pop(path_key(path), None)
@@ -463,6 +565,7 @@ class SettingsDialog(QDialog):
             "commit_elsewhere": list(self._elsewhere.values()),
             "skip_update_check": list(self._unchecked.values()),
             **{key: box.isChecked() for key, box in self.options.items()},
+            **{key: box.isChecked() for key, box in self.report_options.items()},
         }
 
 

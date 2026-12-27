@@ -188,13 +188,12 @@ def test_button_texts_have_no_mnemonic_marker():
     assert MENU_TEXT == "Open with Patch2Repo"
 
 
-def test_settings_use_the_menu_names(qtbot, tmp_path, repo, patch):
+def test_settings_have_the_switches_of_the_menu(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
     dialog = SettingsDialog(window, "Commit")
     qtbot.addWidget(dialog)
-    for key, text, _ in OPTIONS:
-        assert dialog.options[key].text() == text
+    for key, _, _ in OPTIONS:
         assert dialog.values()[key] is False
 
 

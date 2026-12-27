@@ -1,6 +1,7 @@
 from conftest import run
 from PySide6.QtCore import Qt
 
+from patch2repo.review import TAB_SOURCE
 from patch2repo.storage import Store
 from patch2repo.window import MainWindow
 
@@ -58,7 +59,7 @@ def test_draft_edit_invalidates_review_and_rechecks(qtbot, tmp_path, repo, patch
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
     tab.ack.setChecked(True)
-    tab.tabs.setCurrentIndex(1)
+    tab.tabs.setCurrentIndex(TAB_SOURCE)
     tab._edit_draft()
     assert not tab.source_view.isReadOnly()
     tab.source_view.setPlainText(tab.source_view.toPlainText().replace("return 2", "return 3"))

@@ -121,11 +121,12 @@ WATCH_INTERVAL = 1500
 UPDATE_MEMORY = 30.0
 UPDATE_RECHECK = 120.0
 OPTIONS = (
-    ("confirm_when_reviewed", "Tick the review box for me when I have seen all changes", False),
-    ("commit_after_apply", "Commit right after applying the patch", False),
-    ("push_after_commit", "Push right after the commit", False),
-    ("close_after_apply", "Close the tab when the patch is committed and pushed", False),
+    ("confirm_when_reviewed", "Confirm review after viewing all changes", False),
+    ("commit_after_apply", "Commit after apply", False),
+    ("push_after_commit", "Push after commit", False),
+    ("close_after_apply", "Close the tab when done", False),
 )
+REPORT_OPTIONS = (("use_reports", True), ("stay_for_notes", True))
 
 
 @dataclass
@@ -133,6 +134,11 @@ class HistoryNote:
     """A line of the history. Its number is known once it is saved."""
 
     id: int = 0
+
+
+def key_name(action: str) -> str:
+    """The shortcut as it is printed on the keyboard."""
+    return KEYS[action].replace("Return", "Enter")
 
 
 def short_name(name: str) -> str:
@@ -161,6 +167,7 @@ class MainWindow(QMainWindow):
         self.raw_markdown = False
         self._closing_done = False
         self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
+        self._options |= {key: store.get(key, default) is True for key, default in REPORT_OPTIONS}
         self._places = places if isinstance(places := store.get("places", {}), dict) else {}
         self._elsewhere = self._read_paths("commit_elsewhere")
         self._unchecked = self._read_paths("skip_update_check")
@@ -194,7 +201,7 @@ class MainWindow(QMainWindow):
     def _build(self):
         self.options_menu = QMenu(self)
         self._through_action = QAction(
-            icons.icon("upload", "signal"), "Apply, commit and push this patch", self
+            icons.icon("upload", "signal"), "Apply, commit and push", self
         )
         self._through_action.triggered.connect(self._on_tab("go_through"))
         self.options_menu.addAction(self._through_action)
@@ -212,13 +219,13 @@ class MainWindow(QMainWindow):
         self._updates_action.setCheckable(True)
         self._updates_action.triggered.connect(self._toggle_updates)
         self.options_menu.addAction(self._updates_action)
-        self._elsewhere_action = QAction("Only apply here", self)
+        self._elsewhere_action = QAction("Only apply, no commit and push", self)
         self._elsewhere_action.setCheckable(True)
         self._elsewhere_action.triggered.connect(self._toggle_elsewhere)
         self.options_menu.addAction(self._elsewhere_action)
         self.options_menu.aboutToShow.connect(self._update_repo_actions)
         self.options_menu.addSeparator()
-        more = self.options_menu.addAction(icons.icon("sliders"), "More in Settings…")
+        more = self.options_menu.addAction(icons.icon("sliders"), "Settings")
         more.triggered.connect(lambda: self.settings("Commit"))
         root = QWidget()
         self.setCentralWidget(root)
@@ -614,7 +621,7 @@ class MainWindow(QMainWindow):
         self.push_all_button.setText(f" Push all  {len(pushes)}")
         self.push_all_button.setEnabled(bool(pushes) and not running)
         self.push_all_button.setToolTip(
-            f"Push every committed patch ({KEYS['apply_all']})\n" + "\n".join(pushes[:10])
+            f"Push every committed patch ({key_name('apply_all')})\n" + "\n".join(pushes[:10])
         )
         self.apply_all_button.setText(f" Apply all  {ready}" if ready else " Apply all")
         self.commit_all_button.setText(f" Commit all  {commits}" if commits else " Commit all")
@@ -628,7 +635,7 @@ class MainWindow(QMainWindow):
             )
         only = [t.title() for t in tabs if t.ready_to_apply() and t.commits_elsewhere()]
         self.apply_all_button.setToolTip(
-            f"{steps} every reviewed patch in tab order ({KEYS['apply_all']})"
+            f"{steps} every reviewed patch in tab order ({key_name('apply_all')})"
             + (
                 "\nOnly applied: " + ", ".join(only[:10])
                 if only and self.option("commit_after_apply")
@@ -637,7 +644,7 @@ class MainWindow(QMainWindow):
             + ("\n" + "\n".join(ready_names[:10]) if ready_names else "")
         )
         self.commit_all_button.setToolTip(
-            f"Commit every applied patch with its message ({KEYS['apply_all']})"
+            f"Commit every applied patch with its message ({key_name('apply_all')})"
         )
 
     def close_current(self):
@@ -1008,14 +1015,13 @@ class MainWindow(QMainWindow):
 
     def _update_repo_actions(self):
         tab = self.current_tab()
-        self._through_action.setText(f"Apply, commit and push this patch\t{KEYS['through']}")
+        self._through_action.setText(f"Apply, commit and push\t{key_name('through')}")
         self._through_action.setEnabled(tab is not None and tab.can_go_through())
         root = tab.target() if tab is not None else ""
         name = Path(root).name.replace("&", "&&") if root else "this repository"
         self._updates_action.setText(f"Check {name} for updates before applying")
         self._updates_action.setEnabled(bool(root))
         self._updates_action.setChecked(self.checks_updates(root))
-        self._elsewhere_action.setText(f"Only apply in {name}, commit and push elsewhere")
         self._elsewhere_action.setEnabled(bool(root))
         self._elsewhere_action.setChecked(self.commits_elsewhere(root))
 
@@ -1537,7 +1543,7 @@ class MainWindow(QMainWindow):
 
     def _holds_reminder(self, tab) -> bool:
         """The last open patch of a report with required to-do items stays open to show them."""
-        if not tab.notes or not tab.notes.required:
+        if not self.option("stay_for_notes") or not tab.notes or not tab.notes.required:
             return False
         return not any(
             other is not tab and other.notes and other.notes.todo == tab.notes.todo
@@ -1665,7 +1671,8 @@ class MainWindow(QMainWindow):
             self._update_chrome()
             return
         path = Path(self._loads.popleft())
-        job = Job(lambda: expand(path), self)
+        reports = self.option("use_reports")
+        job = Job(lambda: expand(path, reports), self)
         self._loader = job
         if not self.tabs():
             self.empty.show_status(f"Opening {path.name}…", "busy")
@@ -1790,9 +1797,11 @@ class MainWindow(QMainWindow):
 
         dialog = SettingsDialog(self, page)
         accepted = dialog.exec() == QDialog.DialogCode.Accepted
-        values = dialog.values()
+        values, added = dialog.values(), dialog.added
         dialog.deleteLater()
         if not accepted:
+            if added:
+                self.repos_changed()
             return
         menu_before = installed_kinds() if menu_state()[0] in ("installed", "broken") else ()
 
@@ -1816,29 +1825,46 @@ class MainWindow(QMainWindow):
 
         def done(result):
             git, self.git_version, warnings = result
+            new_git = self.engine is None or self.engine.git.executable != git.executable
+            unchecked = self._unchecked
             self.engine = Engine(git, self.store.folder)
             self._git_searched = True
             self._elsewhere = self._read_paths("commit_elsewhere")
             self._unchecked = self._read_paths("skip_update_check")
             for root in self.unchecked_repos():
                 self._stop_update_check(root)
+            for key in unchecked.keys() - self._unchecked.keys():
+                self.look_for_updates(unchecked[key], force=True)
             for key, _, default in OPTIONS:
                 self._options[key] = values.get(key, default) is True
                 action = self._option_actions[key]
                 action.blockSignals(True)
                 action.setChecked(self._options[key])
                 action.blockSignals(False)
+            for key, default in REPORT_OPTIONS:
+                self._options[key] = values.get(key, default) is True
             for tab in self.tabs():
                 self.apply_view_settings(tab)
-                tab.invalidate_for_settings()
+                tab.reports_switched()
+                tab.settings_saved(new_git)
                 tab._controls()
+            current = self.current_tab()
             if warnings:
                 self._status(" ".join(warnings), "warn")
-            elif not self.tabs():
+            elif current is None:
                 self._status("Settings saved", "ok")
+            elif not current.busy():
+                current.status.note("Settings saved", "ok")
             self._update_empty_state()
+            if added:
+                self.repos_changed()
 
-        self._run("Saving settings…", save_settings, done)
+        def failed(error):
+            self._status(str(error).splitlines()[0], "error")
+            if added:
+                self.repos_changed()
+
+        self._run("Saving settings…", save_settings, done, failed)
 
     def _forget_repos(self, paths) -> bool:
         def forget():

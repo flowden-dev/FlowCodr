@@ -125,8 +125,14 @@ def test_the_pages_have_the_usual_order(qtbot, tmp_path, repo, patch):
     tab = ready(qtbot, window)
     names = [tab.tabs.tabText(i).split()[0] for i in range(tab.tabs.count())]
     assert names == ["Compare", "Notes", "Commit", "Patch", "Log"]
-    for i in range(tab.tabs.count()):
-        assert tab.tabs.tabToolTip(i).endswith(f"(Ctrl+{i + 1})")
+    # without a report there are no notes, and the keys count the pages that are there
+    assert not tab.tabs.isTabVisible(1)
+    shown = [i for i in range(tab.tabs.count()) if tab.tabs.isTabVisible(i)]
+    assert len(shown) == 4
+    for number, i in enumerate(shown):
+        assert tab.tabs.tabToolTip(i) == f"{names[i]} (Ctrl+{number + 1})"
+        tab.set_page(number)
+        assert tab.tabs.currentIndex() == i
 
 
 def test_buttons_of_a_group_show_their_text_all_or_none(qtbot, tmp_path, repo, patch):
