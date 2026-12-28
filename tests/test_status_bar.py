@@ -16,6 +16,7 @@ from patch2repo import window as module
 from patch2repo.components import EmptyState, StatusBanner
 from patch2repo.engine import CommitError, Engine
 from patch2repo.storage import Store
+from patch2repo.window import RAIL_WIDTH
 
 LEFT = Qt.MouseButton.LeftButton
 
@@ -71,7 +72,7 @@ def test_status_bar_is_the_lowest_part_of_the_window(qtbot, tmp_path, repo, patc
     QApplication.processEvents()
     bottom = tab.status.mapTo(window, QPoint(0, tab.status.height())).y()
     assert bottom == window.height()
-    assert tab.status.width() == window.width()
+    assert tab.status.width() == window.width() - RAIL_WIDTH
     assert tab.status.y() >= tab.dock.y() + tab.dock.height()
 
 

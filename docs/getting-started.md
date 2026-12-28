@@ -11,11 +11,11 @@ Setup needs Python 3.11 to 3.13 (x64), Git and an internet connection. An update
 
 ### Add your repositories
 
-Click **Add** and choose a repository folder. **Settings → Repositories** has the same button. Repeat this for each repository you get patches for. From then on, Patch2Repo picks the right one when you open a patch.
+Click **Add repository** on the start page and choose a folder. **Settings → Repositories** and the sidebar beside an open patch have the same button. Repeat this for each repository you get patches for. From then on, Patch2Repo picks the right one when you open a patch.
 
 ### Choose what one click does
 
-Click **Menu** at the top right, then **Settings**, and go to **Commit**. Everything that changes your Git history is off at first. For the shortest route, turn on the first four switches and save.
+Click the menu at the top left, then **Settings**, and go to **Commit**. Everything that changes your Git history is off at first. For the shortest route, turn on the first four switches and close the window.
 
 ![The Commit page in Settings with all switches on](images/settings.png)
 
@@ -43,7 +43,7 @@ If you commit and push some repositories in Visual Studio or another Git program
 - All other repositories follow the switches above. One ZIP can contain both kinds, and **Apply all reviewed patches** in the menu treats each one correctly.
 - Leave the window open while you commit. Patch2Repo notices your commit and push, and with the **Close the tab** switch on, the tab closes by itself.
 
-![The bottom bar with Apply patch, Apply, commit, push and Close](images/once.png)
+![The bottom bar with Apply, commit, push and Apply patch](images/once.png)
 
 If you committed but did not push yet, you can also click **Push** in Patch2Repo, or **Push all** for several repositories.
 
@@ -57,7 +57,7 @@ Before it applies a patch, Patch2Repo asks the server whether your branch is mis
 - **Apply only** changes your files and nothing else. Commit and push wait, because the server would refuse the push.
 - **Cancel** changes nothing.
 
-You can also update earlier with the **Update** button next to the repository. This helps when a patch does not fit because it was made for a newer version. While the server is being asked, a circle turns at the bottom right.
+You can also update earlier with the **Update** button below the repository. This helps when a patch does not fit because it was made for a newer version. While the server is being asked, a circle turns at the bottom right.
 
 Is a repository only yours, or do you not want the question there? Switch it off in **Settings → Repositories**, in the menu next to the main button, or with the box in the question.
 
@@ -85,7 +85,7 @@ The bar at the bottom of the window shows what is running. While the circle at t
 
 ![A push is running: the main button and the bar at the bottom show it](images/push.png)
 
-With the **Close the tab** switch on, the patch closes after the push and the next one that fits comes to the front. A green note at the bottom right names the patch that was pushed. The patch stays open if something went wrong or if its report has a required to-do, such as a database script to run. You can switch the second one off in **Settings → Code-Patcher**. The to-do list then opens by itself. Read it and click **Close** right beside the main button, or press <kbd>Ctrl</kbd>+<kbd>Q</kbd>.
+With the **Close the tab** switch on, the patch closes after the push and the next one that fits comes to the front. A green note at the bottom right names the patch that was pushed. The patch stays open if something went wrong or if its report has a required to-do, such as a database script to run. You can switch the second one off in **Settings → Code-Patcher**. The to-do list then opens by itself. Read it and click **Close**, which is now where the main button was, or press <kbd>Ctrl</kbd>+<kbd>Q</kbd>.
 
 ![After the last step the to-do list is in front and the Close button is green](images/todo.png)
 
@@ -105,7 +105,7 @@ If you closed a patch before the commit, open the same patch or ZIP again. Patch
 
 ### Markdown files
 
-Markdown opens formatted, with the changes marked. Click **Raw text** above the comparison to see the plain file, and click it again to go back.
+Markdown opens formatted, with the changes marked. Click the Markdown button above the comparison to see the plain file, and click it again to go back.
 
 ![A README shown formatted, before and after the patch](images/markdown.png)
 
@@ -119,7 +119,7 @@ Click beside a line number, write what you think and press <kbd>Ctrl</kbd>+<kbd>
 
 ### Change something first
 
-Click **Edit** above the file, correct the result on screen and click **Save to patch**. Your version is written into the patch file. In a Markdown file, the formatted result appears next to the text while you type. Without automatic confirmation, tick the review box again before you apply.
+Click the pencil above the file, correct the result on screen and click **Save to patch**. Your version is written into the patch file. In a Markdown file, the formatted result appears next to the text while you type. Without automatic confirmation, tick the review box again before you apply.
 
 ## When it does not continue
 
@@ -128,7 +128,7 @@ Click **Edit** above the file, correct the result on screen and click **Save to 
 | The main button is gray | Review the remaining files, or tick the review box |
 | No repository fits | Add the right one, or apply the earlier patch first if the parts build on each other |
 | The patch does not fit your code any more | Click **Copy for Claude** in the bar at the bottom and paste the message into your chat |
-| It does not build after the apply | Copy the build output, click the stars to the right of the code and then **Copy message** |
+| It does not build after the apply | Copy the build output, click the stars at the left edge and then **Copy message** |
 | You want the files back | Click **Undo apply**. It works until you change, stage or commit one of them |
 | Several repositories fit | Pick one in the list or click its green square |
 | It says the repository has an update | Click **Update and apply**, or **Apply only** if you want to stay on your version |

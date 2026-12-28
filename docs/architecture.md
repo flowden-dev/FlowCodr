@@ -77,10 +77,10 @@ flowchart LR
 | `helpers.py` | Helper processes for comparisons |
 | `markdown.py` | Markdown to aligned blocks, cleaned HTML and change runs |
 | `formatted.py` | View for formatted comparisons and the edit preview |
-| `theme.py`, `icons.py` | Palette, bundled fonts, style sheet, SVG icon engine |
+| `theme.py`, `icons.py` | Colors, bundled fonts, style sheet, SVG icon engine |
 | `widgets.py` | Code editor, gutters, synchronized diff panes |
 | `overview.py` | Integrated change scrollbars, cached markers and count rendering |
-| `components.py` | Status bar, number stepper, scan strip, repository picker, file checklist, tool palette, notes and commit views |
+| `components.py` | Status bar, switch, number stepper, scan strip, repository picker, file checklist, code tools for the rail, notes and commit views |
 | `peek.py` | Windows on top of the code: hover card, declarations, references, comments |
 | `codetools.py` | Connects a comparison with name lookups and review comments |
 | `dialogs.py` | Settings, About, keyboard shortcuts, new comments and problem dialogs |
@@ -243,6 +243,20 @@ The report format belongs to the [code-patcher](https://github.com/flowden-dev/s
 skill. `notes.py` reads the JSON in the `report-data` script element and ignores fields it
 does not know. The [field list](https://github.com/flowden-dev/skills/blob/main/skills/code-patcher/SKILL.md#fields)
 describes the data.
+
+## Layout of the window
+
+`MainWindow` has the rail at the left edge and one line with the tabs and **Patch all** at the top. The rail
+holds the menu, the history and between them `rail_tools`, a stack with the `palette_bar` of every tab. The
+tab in front decides which one is shown, and a closed tab takes its own with it.
+
+A `ReviewTab` has the sidebar (repository, patch, files), the pages, the bar with the change buttons and the
+main button, and the status bar. What belongs to the comparison only, `view_bar` and `steps_bar`, is hidden on
+the other pages. `_update_finish` shows either the main button or **Close**, never both.
+
+`SettingsDialog` has no Save button. `MainWindow.settings` compares `values()` from before and after, and
+saves in one transaction when something changed. A field that does not work, such as a wrong Git path, keeps its old value
+and is named in the status bar, so it never costs the other changes.
 
 ## Status and progress
 

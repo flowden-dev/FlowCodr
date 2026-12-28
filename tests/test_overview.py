@@ -127,7 +127,7 @@ def test_navigation_after_seeking_unchanged_code_does_not_skip_changes(
 ):
     view.show_render(long_comparison((100, 500, 900)))
     view._overview_jump(view.left, row)
-    assert view.change_count.text() == "3 changes"
+    assert view.change_count.text() == "0 / 3"
     view.navigate(direction)
     assert view.left.textCursor().blockNumber() == expected
     assert view.right.textCursor().blockNumber() == expected
@@ -321,22 +321,22 @@ def test_marker_remains_clickable_when_thumb_overlaps_it(qtbot, view):
     qtbot.mouseClick(rail, Qt.MouseButton.LeftButton, pos=point)
     assert view.left.textCursor().blockNumber() == 0
     assert view.right.textCursor().blockNumber() == 0
-    assert view.change_count.text() == "1 / 3 changes"
+    assert view.change_count.text() == "1 / 3"
 
 
 def test_change_counter_tracks_navigation_and_clears_with_preview(qtbot, view):
-    assert view.change_count.text() == "1 / 3 changes"
+    assert view.change_count.text() == "1 / 3"
     view.navigate(1)
-    assert view.change_count.text() == "2 / 3 changes"
+    assert view.change_count.text() == "2 / 3"
     view.navigate(-1)
     view.navigate(-1)
-    assert view.change_count.text() == "3 / 3 changes"
+    assert view.change_count.text() == "3 / 3"
     view.clear("Repository check required")
     assert view.change_count.text() == ""
     assert view.removed_count.isHidden()
     assert view.added_count.isHidden()
     view.show_render(render(FileState("x", b"old"), FileState("x", b"new"), "x.txt"))
-    assert view.change_count.text() == "1 / 1 change"
+    assert view.change_count.text() == "1 / 1"
     assert not view.removed_count.isHidden()
 
 
@@ -361,20 +361,19 @@ def test_compact_toolbar_counts_and_navigation_follow_review_state(qtbot, tmp_pa
     window.resize(960, 620)
     qtbot.wait(30)
     assert tab.prev_change.isEnabled() and tab.next_change.isEnabled()
-    controls = [
-        tab.prev_change,
-        tab.next_change,
-        tab.diff.change_count,
-        tab.diff.removed_count,
-        tab.diff.added_count,
-        tab.find_text,
-        tab.encoding,
-    ]
-    rectangles = [c.rect().translated(c.mapTo(window, QPoint())) for c in controls]
-    for a, b in pairwise(rectangles):
-        assert a.right() < b.left()
-        assert abs(a.center().y() - b.center().y()) <= 1
-    assert all(window.rect().contains(rect) for rect in rectangles)
+    tab.focus_find()
+    qtbot.wait(20)
+    lines = (
+        (tab.prev_change, tab.diff.change_count, tab.next_change, tab.ack, tab.apply_button),
+        (tab.file_title, tab.diff.removed_count, tab.diff.added_count, *tab.file_buttons),
+        (tab.find_text, tab.whitespace_button, tab.encoding),
+    )
+    for controls in lines:
+        rectangles = [c.rect().translated(c.mapTo(window, QPoint())) for c in controls]
+        for a, b in pairwise(rectangles):
+            assert a.right() < b.left()
+            assert abs(a.center().y() - b.center().y()) <= 1
+        assert all(window.rect().contains(rect) for rect in rectangles)
     tab._invalidate_review("Repository check required")
     assert not tab.prev_change.isEnabled() and not tab.next_change.isEnabled()
     assert tab.diff.change_count.text() == ""

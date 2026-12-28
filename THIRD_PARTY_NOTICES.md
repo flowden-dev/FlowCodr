@@ -10,7 +10,7 @@ original work under the project's MIT license.
 | Pygments | Syntax highlighting | BSD 2-Clause; https://pygments.org/ |
 | markdown-it-py / mdurl | Markdown parser | MIT; https://github.com/executablebooks/markdown-it-py and https://github.com/executablebooks/mdurl |
 | Inter 4.1 | Bundled interface font | SIL Open Font License 1.1; `licenses/OFL-Inter.txt`; https://github.com/rsms/inter |
-| JetBrains Mono NL 2.304 | Bundled code font | SIL Open Font License 1.1; `licenses/OFL-JetBrainsMono.txt`; https://github.com/JetBrains/JetBrainsMono |
+| IBM Plex Mono 2.3 | Bundled code font | SIL Open Font License 1.1; `licenses/OFL-IBMPlexMono.txt`; https://github.com/IBM/plex |
 | PyInstaller | Build tool and frozen-app bootloader | GPLv2+ with distribution exception; https://pyinstaller.org/en/stable/license.html |
 | Git / Git for Windows | External patch engine, not bundled | GPLv2; https://git-scm.com/ and https://gitforwindows.org/ |
 | pytest / pytest-qt / Ruff / build | Development tools, not runtime components | Their upstream licenses; see installed package metadata |

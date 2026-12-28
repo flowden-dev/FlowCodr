@@ -115,7 +115,9 @@ def test_repositories_without_the_setting_have_no_second_button(qtbot, tmp_path,
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
     assert not tab.once_button.isVisible()
-    assert tab.finish_button.isVisible()
+    # closing has no button before the work is done, because every tab has its cross
+    assert not tab.finish_button.isVisible()
+    assert tab.apply_button.isVisible()
 
 
 def test_tab_closes_after_going_through_when_nothing_is_left(qtbot, tmp_path, repo, patch, remote):
@@ -134,11 +136,10 @@ def test_what_is_left_to_do_opens_by_itself_next_to_close(qtbot, tmp_path, repo,
     applied(qtbot, window, tab)
     assert tab in window.tabs()
     assert tab.tabs.currentIndex() == TAB_NOTES
-    # the two buttons are neighbours, so the pointer hardly moves
-    apply = tab.apply_button.mapToGlobal(QPoint(0, 0))
-    close = tab.finish_button.mapToGlobal(QPoint(0, 0))
-    assert 0 <= close.x() - apply.x() < 500
-    assert abs(close.y() - apply.y()) < 6
+    # Close takes the corner of the button that was clicked last
+    close = tab.finish_button.mapTo(tab, QPoint(tab.finish_button.width(), 0)).x()
+    assert not tab.apply_button.isVisible()
+    assert tab.width() - close < 20
     # going back to the code is not undone by the next event
     tab.tabs.setCurrentIndex(TAB_COMPARE)
     qtbot.wait(50)
@@ -317,13 +318,8 @@ def test_every_shortcut_is_unique_and_in_the_window(qtbot, tmp_path, repo, patch
     listed = {
         keys for column in window.shortcut_columns() for _, rows in column for _, _, keys in rows
     }
-    listed |= {step[-1] for step in window.shortcut_steps()}
-    text = str(listed) + str(window.shortcut_steps())
-    for name in ("declaration", "references", "remark", "copy_remarks", "cleanup", "agent"):
-        assert KEYS[name] in listed, name
-    for name in ("through", "undo", "finish", "history"):
-        assert KEYS[name] in text, name
-    dialog = ShortcutsDialog(window, window.shortcut_steps(), window.shortcut_columns())
+    assert set(KEYS.values()) - {KEYS["help"]} <= listed
+    dialog = ShortcutsDialog(window, window.shortcut_columns())
     qtbot.addWidget(dialog)
     dialog.show()
     assert dialog.width() <= 1280
@@ -334,22 +330,30 @@ def test_every_shortcut_is_unique_and_in_the_window(qtbot, tmp_path, repo, patch
 def test_bottom_bar_always_fits(qtbot, tmp_path, repo, patch, width):
     window, tab = elsewhere(qtbot, tmp_path, repo, patch)
     window.resize(width, 700)
-    applied(qtbot, window, tab)
-    qtbot.wait(20)
-    shown = [
-        button
-        for button in (
+
+    def fits(*expected):
+        qtbot.wait(20)
+        bar = (
             tab.undo_button,
-            tab.apply_button,
+            tab.copy_remarks_button,
+            tab.prev_change,
+            tab.next_change,
+            tab.ack,
             tab.once_button,
+            tab.apply_button,
+            tab.options_button,
             tab.finish_button,
         )
-        if button.isVisible()
-    ]
-    assert len(shown) == 4
-    edges = [
-        (b.mapTo(tab, QPoint(0, 0)).x(), b.mapTo(tab, QPoint(b.width(), 0)).x()) for b in shown
-    ]
-    assert all(a[1] <= b[0] for a, b in zip(edges, edges[1:], strict=False))
-    assert edges[-1][1] <= tab.width()
-    assert all(b.width() >= b.sizeHint().width() - 1 for b in shown)
+        shown = [part for part in bar if part.isVisible()]
+        assert shown == list(expected)
+        edges = [
+            (b.mapTo(tab, QPoint(0, 0)).x(), b.mapTo(tab, QPoint(b.width(), 0)).x()) for b in shown
+        ]
+        assert all(a[1] <= b[0] for a, b in zip(edges, edges[1:], strict=False))
+        assert edges[-1][1] <= tab.width()
+        assert all(b.width() >= b.sizeHint().width() - 1 for b in shown)
+
+    steps = (tab.prev_change, tab.next_change)
+    fits(*steps, tab.ack, tab.once_button, tab.apply_button, tab.options_button)
+    applied(qtbot, window, tab)
+    fits(tab.undo_button, *steps, tab.once_button, tab.finish_button)

@@ -16,9 +16,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QDialog,
     QFileDialog,
-    QFrame,
     QHBoxLayout,
-    QLabel,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -30,10 +28,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import __version__, icons
-from .components import DropOverlay, EmptyState, app_pixmap, linked_options, set_labels
+from . import icons
+from .components import DropOverlay, EmptyState, ToolButton, linked_options
 from .engine import AlreadyUndone, Engine, read_recovery
-from .git import Git
+from .git import Git, GitError
 from .integration import (
     install_menu,
     installed_kinds,
@@ -46,7 +44,6 @@ from .integration import (
 from .jobs import Job, Writer
 from .patch import Patch, PatchError
 from .review import (
-    COMPACT_WIDTH,
     TAB_COMMIT,
     TAB_COMPARE,
     TAB_LOG,
@@ -57,7 +54,7 @@ from .review import (
 from .review import same_root as _same_root
 from .sources import Expanded, Source, expand, is_patch_name, natural_key
 from .storage import HistoryEntry, Store, path_key
-from .theme import RESOURCES, C, code_family
+from .theme import RESOURCES, code_family
 from .updates import UpdateState
 from .updates import check as check_updates
 
@@ -128,6 +125,7 @@ OPTIONS = (
 )
 # patches of Patch all that run at the same time
 BATCH_LANES = 8
+RAIL_WIDTH = 48
 REPORT_OPTIONS = (("use_reports", True), ("stay_for_notes", True))
 
 
@@ -231,9 +229,13 @@ class MainWindow(QMainWindow):
         more.triggered.connect(lambda: self.settings("Commit"))
         root = QWidget()
         self.setCentralWidget(root)
-        layout = QVBoxLayout(root)
-        layout.setContentsMargins(0, 0, 0, 0)
+        columns = QHBoxLayout(root)
+        columns.setContentsMargins(0, 0, 0, 0)
+        columns.setSpacing(0)
+        columns.addWidget(self._build_rail())
+        layout = QVBoxLayout()
         layout.setSpacing(0)
+        columns.addLayout(layout, 1)
         layout.addWidget(self._build_header())
         self.stack = QStackedWidget()
         self.empty = EmptyState()
@@ -268,25 +270,8 @@ class MainWindow(QMainWindow):
         header = QWidget()
         header.setObjectName("header")
         row = QHBoxLayout(header)
-        row.setContentsMargins(14, 0, 14, 0)
-        row.setSpacing(6)
-        logo = QLabel()
-        logo.setPixmap(app_pixmap(26, self.devicePixelRatioF()))
-        row.addWidget(logo)
-        mark = QLabel(f'patch<span style="color:{C.SIGNAL}">2</span>repo')
-        mark.setObjectName("wordmark")
-        row.addWidget(mark)
-        version = QLabel(__version__)
-        version.setObjectName("version")
-        row.addWidget(version, 0, Qt.AlignmentFlag.AlignVCenter)
-        divider = QFrame()
-        divider.setFrameShape(QFrame.Shape.VLine)
-        divider.setStyleSheet(f"color: {C.LINE_STRONG};")
-        divider.setFixedHeight(22)
-        row.addSpacing(4)
-        row.addWidget(divider)
-        self.divider = divider
-        row.addSpacing(2)
+        row.setContentsMargins(0, 0, 8, 0)
+        row.setSpacing(8)
         self.tab_bar = QTabBar()
         self.tab_bar.setObjectName("patches")
         self.tab_bar.setTabsClosable(True)
@@ -300,8 +285,6 @@ class MainWindow(QMainWindow):
         self.tab_bar.currentChanged.connect(self._current_changed)
         self.tab_bar.tabCloseRequested.connect(lambda index: self.close_tab(self._tab_at(index)))
         row.addWidget(self.tab_bar, 1, Qt.AlignmentFlag.AlignBottom)
-        self.no_tabs = QLabel("")
-        row.addWidget(self.no_tabs, 1)
         self.patch_all_button = QPushButton(icons.icon("bolt", "void", None), " Patch all")
         self.patch_all_button.setObjectName("patchAll")
         self.patch_all_button.clicked.connect(self.patch_all)
@@ -314,21 +297,30 @@ class MainWindow(QMainWindow):
         row.addWidget(self.patch_all_button)
         row.addWidget(self.commit_all_button)
         row.addWidget(self.push_all_button)
-        self.history_button = self._tool(
-            "history",
-            f"History ({KEYS['history']})",
-            self.show_history,
-            "dim",
-            "History",
-            "",
-        )
-        row.addWidget(self.history_button)
-        self.menu_button = self._tool("menu", "Menu", None, "dim", "Menu", "")
-        self.header_buttons = (self.history_button, self.menu_button)
-        self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        row.addWidget(self.menu_button)
-        header.setFixedHeight(48)
+        header.setFixedHeight(40)
+        self.header = header
         return header
+
+    def _build_rail(self):
+        """The menu, the code tools of the patch in front and the history."""
+        rail = QWidget()
+        rail.setObjectName("rail")
+        rail.setFixedWidth(RAIL_WIDTH)
+        column = QVBoxLayout(rail)
+        column.setContentsMargins(8, 4, 7, 8)
+        column.setSpacing(4)
+        self.menu_button = ToolButton("menu", "Menu")
+        self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.rail_tools = QStackedWidget()
+        self.rail_tools.addWidget(QWidget())
+        self.history_button = ToolButton("history", f"History ({KEYS['history']})", "dim")
+        self.history_button.clicked.connect(self.show_history)
+        self.rail_buttons = (self.menu_button, self.history_button)
+        column.addWidget(self.menu_button)
+        column.addSpacing(12)
+        column.addWidget(self.rail_tools, 1)
+        column.addWidget(self.history_button)
+        return rail
 
     def _action(self, menu, label, shortcut, slot, icon_name=None):
         action = QAction(label, self)
@@ -365,149 +357,72 @@ class MainWindow(QMainWindow):
             tab.tools.ask(what)
 
     def _build_actions(self):
+        """The menu holds what has no button of its own. Everything else is a hotkey only."""
         menu = QMenu(self)
-        self._action(menu, "Open patches or ZIP…", KEYS["open"], self.open_dialog, "folder-open")
-        self._action(menu, "Open folder…", KEYS["open_folder"], self.open_folder_dialog, "folder")
-        self._action(
-            menu, "Save patch copy…", KEYS["save_copy"], self._on_tab("_save_copy"), "save"
-        )
-        self._action(menu, "Close patch", KEYS["close_tab"], self.close_current, "x")
+        add = self._action
+        add(menu, "Open patches or ZIP…", KEYS["open"], self.open_dialog, "folder-open")
+        add(menu, "Open folder…", KEYS["open_folder"], self.open_folder_dialog, "folder")
+        add(menu, "Add repository…", None, self.add_repo, "folder-plus")
         menu.addSeparator()
-        self._action(menu, "Add repository…", None, self.add_repo, "folder-plus")
-        self._action(menu, "Check again", KEYS["check"], self._on_tab("check"), "shield-check")
-        self._action(menu, "Scan saved repositories", KEYS["scan"], self._on_tab("detect"), "scan")
+        add(menu, "Apply all reviewed patches", None, self.apply_all, "layers")
         menu.addSeparator()
-        self._action(
-            menu,
-            "Next change",
-            KEYS["next_change"],
-            self._on_tab("_step_change", 1),
-            "chevron-down",
-        )
-        self._action(
-            menu,
-            "Previous change",
-            KEYS["prev_change"],
-            self._on_tab("_step_change", -1),
-            "chevron-up",
-        )
-        self._action(
-            menu, "Next file", KEYS["next_file"], self._on_tab("_step_file", 1), "chevrons-down"
-        )
-        self._action(
-            menu, "Previous file", KEYS["prev_file"], self._on_tab("_step_file", -1), "chevrons-up"
-        )
-        self._action(
-            menu, "Mark file reviewed", KEYS["mark"], self._on_tab("_toggle_mark"), "check-circle"
-        )
-        self._action(menu, "Find in code", KEYS["find"], self._on_tab("focus_find"), "search")
-        self._action(menu, "Go to file", KEYS["goto_file"], self._on_tab("focus_filter"), "filter")
-        self._action(
-            menu,
-            "Show spaces and tabs",
-            KEYS["whitespace"],
-            lambda: self.set_whitespace(not self.store.get("show_whitespace", False)),
-            "pilcrow",
-        )
-        self._action(
-            menu,
-            "Raw Markdown text",
-            KEYS["raw_text"],
-            lambda: self.set_raw_markdown(not self.raw_markdown),
-            "markdown",
-        )
-        self._action(
-            menu, "Edit the result", KEYS["edit_result"], self._on_tab("edit_result"), "edit"
-        )
+        add(menu, "Settings…", KEYS["settings"], lambda: self.settings(), "sliders")
+        add(menu, "Keyboard shortcuts", KEYS["help"], self.help, "keyboard")
+        add(menu, "About", None, self.about, "info")
         menu.addSeparator()
-        self._action(
-            menu,
-            "Show declaration",
-            KEYS["declaration"],
-            lambda: self._ask_code("declaration"),
-            "declaration",
-        )
-        self._action(
-            menu,
-            "Find references",
-            KEYS["references"],
-            lambda: self._ask_code("references"),
-            "references",
-        )
-        self._action(
-            menu,
-            "Comment on this line",
-            KEYS["remark"],
-            self._on_tools("ask_remark"),
-            "comment-plus",
-        )
-        self._action(
-            menu,
-            "Copy your comments",
-            KEYS["copy_remarks"],
-            self._on_tools("copy_remarks"),
-            "comments",
-        )
-        self._action(
-            menu,
-            "Remove new code comments…",
-            KEYS["cleanup"],
-            self._on_tab("remove_comments"),
-            "comment-off",
-        )
-        self._action(
-            menu,
-            "Copy a problem for Claude",
-            KEYS["agent"],
-            self._on_tab("copy_for_agent"),
-            "agent",
-        )
-        menu.addSeparator()
-        self._action(None, "Save edit into the patch", KEYS["save_edit"], self._on_tab("save_edit"))
-        self._action(
-            menu, "Open in editor", KEYS["editor"], self._on_tab("_open_in_editor"), "code"
-        )
-        self._action(
-            menu, "Show in Explorer", KEYS["reveal"], self._on_tab("_reveal_file"), "folder-search"
-        )
-        menu.addSeparator()
-        self._action(
-            menu, "Copy commit message", KEYS["copy_commit"], self._on_tab("_copy_commit"), "commit"
-        )
-        self._action(menu, "Next step: apply, commit or push", KEYS["apply"], self.primary, "bolt")
-        self._action(
-            menu,
-            "Apply, commit and push now",
-            KEYS["through"],
-            self._on_tab("go_through"),
-            "upload",
-        )
-        self._action(menu, "Undo apply", KEYS["undo"], self._on_tab("undo_apply"), "undo")
-        self._action(menu, "Patch all…", None, self.patch_all, "bolt")
-        self._action(menu, "Apply all reviewed patches", None, self.apply_all, "layers")
-        self._action(menu, "Commit all applied patches", None, self.commit_all, "commit")
-        self._action(menu, "Push all committed patches", None, self.push_all, "upload")
-        self._action(menu, "History", KEYS["history"], self.show_history, "history")
-        self._action(menu, "Open recovery copies", None, self.open_backups, "lifebuoy")
-        menu.addSeparator()
-        self._action(menu, "Settings…", KEYS["settings"], lambda: self.settings(), "sliders")
-        self._action(menu, "Keyboard shortcuts", KEYS["help"], self.help, "keyboard")
-        self._action(menu, "About", None, self.about, "info")
-        menu.addSeparator()
-        self._action(menu, "Exit", None, self.close, "power")
-        for i in range(5):
-            self._action(None, f"Tab {i + 1}", f"Ctrl+{i + 1}", self._on_tab("set_page", i))
-        self._action(None, "Confirm review", KEYS["confirm"], self._on_tab("toggle_ack"))
-        self._action(None, "Apply (keypad)", "Ctrl+Enter", self.primary)
-        self._action(None, "Apply and push (keypad)", "Alt+Enter", self._on_tab("go_through"))
-        self._action(None, "Close patch or window", KEYS["finish"], lambda: self.finish())
-        self._action(None, "All patches", KEYS["apply_all"], self.next_batch_step)
-        self._action(None, "All patches (keypad)", "Ctrl+Shift+Enter", self.next_batch_step)
-        self._action(None, "Next patch", KEYS["next_tab"], lambda: self._step_tab(1))
-        self._action(None, "Previous patch", KEYS["prev_tab"], lambda: self._step_tab(-1))
-        self._action(None, "Next patch", "Ctrl+PgDown", lambda: self._step_tab(1))
-        self._action(None, "Previous patch", "Ctrl+PgUp", lambda: self._step_tab(-1))
+        add(menu, "Exit", None, self.close, "power")
         self.menu_button.setMenu(menu)
+        on_tab, on_tools = self._on_tab, self._on_tools
+        for name, keys, slot in (
+            ("Save patch copy", KEYS["save_copy"], on_tab("_save_copy")),
+            ("Close patch", KEYS["close_tab"], self.close_current),
+            ("Check again", KEYS["check"], on_tab("check")),
+            ("Scan all repositories", KEYS["scan"], on_tab("detect")),
+            ("Next change", KEYS["next_change"], on_tab("_step_change", 1)),
+            ("Previous change", KEYS["prev_change"], on_tab("_step_change", -1)),
+            ("Next file", KEYS["next_file"], on_tab("_step_file", 1)),
+            ("Previous file", KEYS["prev_file"], on_tab("_step_file", -1)),
+            ("Mark file reviewed", KEYS["mark"], on_tab("_toggle_mark")),
+            ("Find in code", KEYS["find"], on_tab("focus_find")),
+            ("Filter files", KEYS["goto_file"], on_tab("focus_filter")),
+            (
+                "Show spaces and tabs",
+                KEYS["whitespace"],
+                lambda: self.set_whitespace(not self.store.get("show_whitespace", False)),
+            ),
+            (
+                "Raw Markdown text",
+                KEYS["raw_text"],
+                lambda: self.set_raw_markdown(not self.raw_markdown),
+            ),
+            ("Edit the result", KEYS["edit_result"], on_tab("edit_result")),
+            ("Save the edit", KEYS["save_edit"], on_tab("save_edit")),
+            ("Show declaration", KEYS["declaration"], lambda: self._ask_code("declaration")),
+            ("Find references", KEYS["references"], lambda: self._ask_code("references")),
+            ("Comment on this line", KEYS["remark"], on_tools("ask_remark")),
+            ("Copy your comments", KEYS["copy_remarks"], on_tools("copy_remarks")),
+            ("Remove new code comments", KEYS["cleanup"], on_tab("remove_comments")),
+            ("Copy a problem for Claude", KEYS["agent"], on_tab("copy_for_agent")),
+            ("Open in editor", KEYS["editor"], on_tab("_open_in_editor")),
+            ("Show in Explorer", KEYS["reveal"], on_tab("_reveal_file")),
+            ("Copy commit message", KEYS["copy_commit"], on_tab("_copy_commit")),
+            ("Confirm review", KEYS["confirm"], on_tab("toggle_ack")),
+            ("Next step", KEYS["apply"], self.primary),
+            ("Next step (keypad)", "Ctrl+Enter", self.primary),
+            ("Apply, commit and push now", KEYS["through"], on_tab("go_through")),
+            ("Apply, commit and push now (keypad)", "Alt+Enter", on_tab("go_through")),
+            ("Undo apply", KEYS["undo"], on_tab("undo_apply")),
+            ("All patches", KEYS["apply_all"], self.next_batch_step),
+            ("All patches (keypad)", "Ctrl+Shift+Enter", self.next_batch_step),
+            ("History", KEYS["history"], self.show_history),
+            ("Close patch or window", KEYS["finish"], lambda: self.finish()),
+            ("Next patch", KEYS["next_tab"], lambda: self._step_tab(1)),
+            ("Next patch", "Ctrl+PgDown", lambda: self._step_tab(1)),
+            ("Previous patch", KEYS["prev_tab"], lambda: self._step_tab(-1)),
+            ("Previous patch", "Ctrl+PgUp", lambda: self._step_tab(-1)),
+            *((f"Page {i + 1}", f"Ctrl+{i + 1}", on_tab("set_page", i)) for i in range(5)),
+        ):
+            add(None, name, keys, slot)
 
     # tabs
 
@@ -549,11 +464,13 @@ class MainWindow(QMainWindow):
     def _current_changed(self, index: int):
         tab = self._tab_at(index)
         self.stack.setCurrentWidget(tab if tab is not None else self.empty)
+        self.rail_tools.setCurrentWidget(tab.palette_bar if tab else self.rail_tools.widget(0))
         self._update_chrome()
 
     def _add_tab(self, source) -> ReviewTab:
         tab = ReviewTab(self, source)
         self.stack.addWidget(tab)
+        self.rail_tools.addWidget(tab.palette_bar)
         with QSignalBlocker(self.tab_bar):
             index = self.tab_bar.addTab(short_name(source.name))
             self.tab_bar.setTabData(index, tab)
@@ -594,8 +511,7 @@ class MainWindow(QMainWindow):
         self.setWindowTitle(f"{tab.title()} - {APP_NAME}" if tab else APP_NAME)
         has_tabs = self.tab_bar.count() > 0
         self.tab_bar.setVisible(has_tabs)
-        self.no_tabs.setVisible(not has_tabs)
-        self.divider.setVisible(has_tabs)
+        self.header.setVisible(has_tabs)
         loading = self._job is not None or self._loader is not None
         self.empty.status.set_background("Loading…" if loading else "")
         for tab in self.tabs():
@@ -667,6 +583,8 @@ class MainWindow(QMainWindow):
                 self._continue_after(index)
             self.tab_bar.removeTab(index)
         self.stack.removeWidget(tab)
+        self.rail_tools.removeWidget(tab.palette_bar)
+        tab.palette_bar.deleteLater()
         tab.deleteLater()
         for other in self.tabs():
             other.refresh_waiting()
@@ -1770,7 +1688,7 @@ class MainWindow(QMainWindow):
     def _update_empty_state(self):
         repos = len(self.saved_repos())
         noun = "repository" if repos == 1 else "repositories"
-        self.empty.facts.setText(f"{repos} saved {noun}")
+        self.empty.facts.setText(f"{repos} {noun}")
 
     def open_dialog(self):
         if self._job is not None:
@@ -1938,10 +1856,11 @@ class MainWindow(QMainWindow):
         from .dialogs import SettingsDialog
 
         dialog = SettingsDialog(self, page)
-        accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        before = dialog.values()
+        dialog.exec()
         values, added = dialog.values(), dialog.added
         dialog.deleteLater()
-        if not accepted:
+        if values == before:
             if added:
                 self.repos_changed()
             return
@@ -1950,13 +1869,24 @@ class MainWindow(QMainWindow):
         def save_settings():
             from .desktop import resolve_editor as check_editor
 
-            if values["editor"] == "custom":
-                check_editor("custom", values["editor_command"])
-            git = Git(values["git"])
-            version = git.run(None, "--version").stdout.decode("utf-8", "replace").strip()
-            stored = {**values, "git": git.executable}
-            self.store.set_many(stored)
+            # one wrong field never costs the other changes
             warnings = []
+            if values["editor"] == "custom":
+                try:
+                    check_editor("custom", values["editor_command"])
+                except ValueError as exc:
+                    warnings.append(f"Editor not changed: {exc}")
+                    for key in ("editor", "editor_command"):
+                        values[key] = before[key]
+            try:
+                git = Git(values["git"])
+                version = git.run(None, "--version").stdout.decode("utf-8", "replace").strip()
+            except (GitError, OSError) as exc:
+                if self.engine is None:
+                    raise
+                warnings.append(f"Git not changed: {exc}")
+                git, version = self.engine.git, self.git_version
+            self.store.set_many({**values, "git": git.executable})
             kinds = normalize_kinds(values["menu_kinds"])
             if menu_before and kinds != tuple(menu_before):
                 try:
@@ -2006,7 +1936,14 @@ class MainWindow(QMainWindow):
             if added:
                 self.repos_changed()
 
-        self._run("Saving settings…", save_settings, done, failed)
+        def start():
+            # Install and Remove close the window too and run first
+            if self._job is not None:
+                QTimer.singleShot(50, self, start)
+                return
+            self._run("Saving settings…", save_settings, done, failed)
+
+        start()
 
     def _forget_repos(self, paths) -> bool:
         def forget():
@@ -2052,26 +1989,10 @@ class MainWindow(QMainWindow):
 
         self._run("Updating Explorer integration…", work, done)
 
-    def shortcut_steps(self):
-        """(icon, title, detail, keys) for the steps every patch goes through."""
-        confirm = "Automatic" if self.option("confirm_when_reviewed") else "The review box"
-        apply = "Then commit and push"
-        if self.option("commit_after_apply"):
-            apply = "With commit and push" if self.option("push_after_commit") else "With commit"
-        return (
-            (
-                "chevron-down",
-                "Next change",
-                "Across all files",
-                KEYS["next_change"],
-            ),
-            ("check-circle", "Confirm", confirm, KEYS["confirm"]),
-            ("bolt", "Apply", apply, KEYS["apply"]),
-        )
-
     def shortcut_columns(self):
         """Three columns of (title, rows); each row is (icon, action, keys)."""
         review = (
+            ("chevron-down", "Next change", KEYS["next_change"]),
             ("chevron-up", "Previous change", KEYS["prev_change"]),
             ("chevrons-down", "Next file", KEYS["next_file"]),
             ("chevrons-up", "Previous file", KEYS["prev_file"]),
@@ -2097,6 +2018,8 @@ class MainWindow(QMainWindow):
             ("agent", "Copy a problem for Claude", KEYS["agent"]),
         )
         finish = (
+            ("check", "Confirm review", KEYS["confirm"]),
+            ("bolt", "Apply, commit or push", KEYS["apply"]),
             ("upload", "Apply, commit and push now", KEYS["through"]),
             ("undo", "Undo apply", KEYS["undo"]),
             ("commit", "Copy commit message", KEYS["copy_commit"]),
@@ -2113,7 +2036,7 @@ class MainWindow(QMainWindow):
         )
         app = (
             ("shield-check", "Check again", KEYS["check"]),
-            ("scan", "Scan saved repositories", KEYS["scan"]),
+            ("scan", "Scan all repositories", KEYS["scan"]),
             ("history", "History", KEYS["history"]),
             ("sliders", "Settings", KEYS["settings"]),
             ("columns", "Switch view", "Ctrl+1…5"),
@@ -2127,7 +2050,7 @@ class MainWindow(QMainWindow):
     def help(self):
         from .dialogs import ShortcutsDialog
 
-        dialog = ShortcutsDialog(self, self.shortcut_steps(), self.shortcut_columns())
+        dialog = ShortcutsDialog(self, self.shortcut_columns())
         dialog.exec()
         dialog.deleteLater()
 
@@ -2151,7 +2074,6 @@ class MainWindow(QMainWindow):
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.overlay.setGeometry(self.centralWidget().rect())
-        set_labels(self.header_buttons, self.width() >= COMPACT_WIDTH)
 
     def _dropped(self, event) -> list[str]:
         urls = event.mimeData().urls()

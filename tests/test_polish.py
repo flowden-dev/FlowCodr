@@ -1,6 +1,7 @@
 """What the window looks like and what it says: activity, status texts, rows, buttons, tooltips."""
 
 import re
+from itertools import pairwise
 
 import pytest
 from conftest import run
@@ -11,10 +12,10 @@ from test_finish import applied, remote  # noqa: F401
 from test_review_workflow import two_file_patch, wait_idle
 from test_ui import make_window, ready
 
-from patch2repo.components import ElidedLabel, StatusBanner, Stepper, brief, set_labels
+from patch2repo.components import ElidedLabel, StatusBanner, Stepper, brief
 from patch2repo.dialogs import SettingsDialog
 from patch2repo.history import HistoryDialog
-from patch2repo.review import COMPACT_WIDTH
+from patch2repo.review import FILTER_FROM, TAB_COMPARE, TAB_LOG
 
 LEFT = Qt.MouseButton.LeftButton
 
@@ -27,7 +28,7 @@ def test_the_spinner_is_at_the_bottom_right(qtbot, tmp_path, repo, patch):
         status.set_background(background)
         QApplication.processEvents()
         right = status.spinner.mapTo(window, QPoint(status.spinner.width(), 0)).x()
-        assert window.width() - right == 14
+        assert window.width() - right == 12
     status.set_background("")
     assert not status._timer.isActive()
 
@@ -55,7 +56,7 @@ def test_long_messages_stay_in_the_tooltip(qtbot):
     status.set("Push failed. Your commit is safe locally.", "error")
     assert status.label.text() == "Push failed"
     assert status.label.toolTip() == "Push failed. Your commit is safe locally."
-    assert status.height() == 34
+    assert status.height() == 28
 
 
 SENTENCE = re.compile(r"\.$|\. [A-Z]|\b(you|your|click|nothing|please)\b", re.IGNORECASE)
@@ -114,10 +115,9 @@ def test_the_repository_row_is_above_the_patch(qtbot, tmp_path, repo, patch):
     def top(widget):
         return widget.mapTo(tab, QPoint(0, 0)).y()
 
-    row = [tab.repos, *tab.repo_buttons]
-    assert max(top(w) + w.height() for w in row) <= top(tab.patch_label)
-    middles = [top(w) + w.height() / 2 for w in row]
-    assert max(middles) - min(middles) <= 1
+    order = [tab.repos, tab.repo_buttons[0], tab.scan_strip, tab.patch_label, tab.files]
+    assert all(top(a) + a.height() <= top(b) for a, b in pairwise(order))
+    assert len({top(button) for button in tab.repo_buttons}) == 1
 
 
 def test_the_pages_have_the_usual_order(qtbot, tmp_path, repo, patch):
@@ -135,66 +135,76 @@ def test_the_pages_have_the_usual_order(qtbot, tmp_path, repo, patch):
         assert tab.tabs.currentIndex() == i
 
 
-def test_buttons_of_a_group_show_their_text_all_or_none(qtbot, tmp_path, repo, patch):
+def test_buttons_without_text_have_a_name_and_a_tooltip(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
-
-    def shown(buttons):
-        style = Qt.ToolButtonStyle.ToolButtonTextBesideIcon
-        found = {b.toolButtonStyle() == style for b in buttons}
-        assert len(found) == 1
-        return found.pop()
-
-    for width in (COMPACT_WIDTH - 100, 1700, COMPACT_WIDTH - 1, 1500):
-        window.resize(width, 900)
-        QApplication.processEvents()
-        assert shown(tab.repo_buttons) == (width >= COMPACT_WIDTH)
-        assert shown(window.header_buttons) == (width >= COMPACT_WIDTH)
-        assert shown(tab.file_buttons) == (width >= COMPACT_WIDTH)
-        for button in (*tab.repo_buttons, *tab.file_buttons, *window.header_buttons):
-            assert not button.icon().isNull()
-            assert button.toolTip()
-            assert button.accessibleName()
+    groups = (tab.repo_buttons, tab.file_buttons, window.rail_buttons)
+    for button in [button for group in groups for button in group]:
+        assert not button.text()
+        assert not button.icon().isNull()
+        assert button.toolTip()
+        assert button.accessibleName()
 
 
-def test_a_long_path_leaves_the_file_buttons_their_room(qtbot, tmp_path, repo, patch):
-    window = make_window(qtbot, tmp_path, repo, patch)
-    tab = ready(qtbot, window)
-    window.resize(COMPACT_WIDTH + 40, 900)
-    QApplication.processEvents()
-    for button in tab.file_buttons:
-        if button.isVisible():
-            right = button.mapTo(tab, QPoint(button.width(), 0)).x()
-            assert right <= tab.width()
-
-
-def test_a_tab_opened_in_the_background_has_the_same_buttons(qtbot, tmp_path, repo, patch):
+def test_the_rail_shows_the_tools_of_the_patch_in_front(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     first = ready(qtbot, window)
-    window.resize(1500, 900)
     other = tmp_path / "other.patch"
     other.write_bytes(patch.data.replace(b"return 2", b"return 3"))
     window.open_paths([str(other)])
     qtbot.waitUntil(lambda: window.tab_count() == 2 and window.idle(), timeout=15000)
     for tab in window.tabs():
         window.select_tab(tab)
-        QApplication.processEvents()
-        assert all(button.property("labelled") for button in tab.file_buttons)
-    first.splitter.setSizes([900, 600])
-    window.select_tab(first)
-    QApplication.processEvents()
-    assert not any(button.property("labelled") for button in first.file_buttons)
-    first.splitter.setSizes([300, 1200])
-    QApplication.processEvents()
-    assert all(button.property("labelled") for button in first.file_buttons)
+        assert window.rail_tools.currentWidget() is tab.palette_bar
+        assert tab.references_button.isVisible()
+    for tab in window.tabs():
+        window.close_tab(tab)
+    assert window.rail_tools.count() == 1
+    assert first not in window.tabs()
 
 
-def test_set_labels_is_quiet_when_nothing_changes(qtbot, tmp_path, repo, patch):
+def test_the_view_buttons_are_only_there_for_the_comparison(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
-    before = [b.toolButtonStyle() for b in tab.file_buttons]
-    set_labels(tab.file_buttons, tab.file_buttons[0].property("labelled"))
-    assert [b.toolButtonStyle() for b in tab.file_buttons] == before
+    for page in (TAB_LOG, TAB_COMPARE):
+        tab.tabs.setCurrentIndex(page)
+        for part in (tab.view_bar, tab.steps_bar):
+            assert part.isVisible() is (page == TAB_COMPARE)
+        assert tab.apply_button.isVisible()
+
+
+def test_the_search_opens_from_its_button_and_closes_with_escape(qtbot, tmp_path, repo, patch):
+    window = make_window(qtbot, tmp_path, repo, patch)
+    tab = ready(qtbot, window)
+    assert not tab.find_text.isVisible()
+    qtbot.mouseClick(tab.find_button, LEFT)
+    assert tab.find_text.isVisible() and not tab.find_button.isVisible()
+    qtbot.keyClicks(tab.find_text, "return")
+    qtbot.keyClick(tab.find_text, Qt.Key.Key_Escape)
+    assert not tab.find_text.text()
+    assert tab.find_button.isVisible() and not tab.find_text.isVisible()
+
+
+def test_a_short_file_list_has_no_filter_until_it_is_wanted(qtbot, tmp_path, repo, patch):
+    window = make_window(qtbot, tmp_path, repo, patch)
+    tab = ready(qtbot, window)
+    assert len(tab.patch.files) < FILTER_FROM
+    assert not tab.file_filter.isVisible()
+    tab.focus_filter()
+    assert tab.file_filter.isVisible()
+    qtbot.keyClick(tab.file_filter, Qt.Key.Key_Escape)
+    assert not tab.file_filter.isVisible()
+
+
+def test_a_long_path_leaves_the_file_buttons_their_room(qtbot, tmp_path, repo, patch):
+    window = make_window(qtbot, tmp_path, repo, patch)
+    tab = ready(qtbot, window)
+    window.resize(1000, 900)
+    QApplication.processEvents()
+    for button in tab.file_buttons:
+        if button.isVisible():
+            right = button.mapTo(tab, QPoint(button.width(), 0)).x()
+            assert right <= tab.width()
 
 
 def test_tooltips_name_the_shortcut_in_brackets(qtbot, tmp_path, repo, patch):

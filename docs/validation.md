@@ -6,8 +6,8 @@ It does not represent a hosted CI run or native Windows acceptance.
 | Check | Result |
 | --- | --- |
 | Environment | Python 3.13 and 3.11, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
-| Regression suite | 875 passed; 2 skipped, on both Python versions |
-| Random use of the window | 5,700 random clicks and keys on patches for two repositories, while files and commits changed outside and helper processes were ended: no error, no hang, no damaged repository |
+| Regression suite | 881 passed; 2 skipped, on both Python versions |
+| Random use of the window | 5,500 random clicks and keys on patches for two repositories, while files and commits changed outside and helper processes were ended: no error, no hang, no damaged repository |
 | **Patch all** in 8 repositories whose push takes 1.5 seconds | 2.4 seconds, 15.1 seconds with 1.10.4 |
 | Longest pause of the window during apply, commit and push | 0.04 seconds |
 | Apply, commit and push of 14 large files | 4 seconds |
@@ -39,7 +39,7 @@ scanning, local edits, stale reviews, unsafe paths, attributes and encodings, bi
 patches, recovery failures, draft editing, scroll synchronization, change navigation
 across files and patches, review progress, opt-in confirmation, the one-click apply,
 commit and push run, formatted Markdown and its raw text switch, the status bar during a slow and a failed push,
-a patch that does not fit while the server is still being asked, row order, button groups and tooltips,
+a patch that does not fit while the server is still being asked, row order, the rail, icon buttons and tooltips,
 the confirmation after a push and the patch that comes next,
 patch tabs, ZIP bundles and folders, undo and its refusals, the history, declarations and references with their window,
 the settings window, helper processes that end or never start, work in one repository during a push to another, review comments, comment removal, messages for an agent,

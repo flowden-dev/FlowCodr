@@ -195,11 +195,6 @@ class ChangeOverview(QScrollBar):
         strip.setDevicePixelRatio(ratio)
         strip.fill(Qt.GlobalColor.transparent)
         painter = QPainter(strip)
-        # ruler ticks every tenth of the file, like a caliper scale
-        painter.setPen(QColor(C.LINE_STRONG))
-        for step in range(1, 10):
-            y = track.top() + track.height() * step // 10
-            painter.drawLine(track.left(), y, track.left() + (4 if step == 5 else 2), y)
         # runs below one pixel fall together
         marks = {
             (r.x(), r.y(), r.width(), r.height(), marker.kind)
@@ -297,13 +292,13 @@ class ChangeCountDelegate(QStyledItemDelegate):
         painter.save()
         painter.setClipRect(option.rect)
         painter.setFont(opt.font)
-        red, green = f"−{removed:,}", f"+{added:,}"
+        red, green = f"−{removed:,}" if removed else "", f"+{added:,}" if added else ""
         width = opt.fontMetrics.horizontalAdvance(green)
-        right = option.rect.adjusted(4, 0, -14, 0)
-        painter.setPen(QColor(ADDED_COLOR if added else C.FAINT))
+        right = option.rect.adjusted(4, 0, -12, 0)
+        painter.setPen(QColor(ADDED_COLOR))
         painter.drawText(right, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, green)
-        right.adjust(0, 0, -(width + 10), 0)
-        painter.setPen(QColor(REMOVED_COLOR if removed else C.FAINT))
+        right.adjust(0, 0, -(width + 8 if added else 0), 0)
+        painter.setPen(QColor(REMOVED_COLOR))
         painter.drawText(right, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter, red)
         painter.restore()
 

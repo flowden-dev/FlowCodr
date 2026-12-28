@@ -614,9 +614,11 @@ def compare(
             rows += [_row(a, b) for a, b in zip(left[i:j], right[k:n], strict=True)]
         else:
             rows += [_row(a, b) for a, b in _pair(left[i:j], right[k:n])]
-    note = raw.note
+    note = raw.remark
     if any(_only_blank(raw, start) for start in raw.changes):
-        note += " · Some changes only add or remove blank lines. They show in the raw text"
+        note += (
+            " · " if note else ""
+        ) + "Some changes only add or remove blank lines. They show in the raw text"
     images = {**documents[0].images, **documents[1].images}
     return Formatted(tuple(rows), _changes(rows), note, images, old is None or new is None)
 

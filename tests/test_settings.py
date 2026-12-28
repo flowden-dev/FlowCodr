@@ -1,11 +1,12 @@
 """The Settings window explains itself without descriptions."""
 
+import sys
 import threading
 
 import pytest
 from conftest import run
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialog, QFileDialog, QLabel, QMessageBox, QPushButton
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtWidgets import QDialog, QFileDialog, QLabel, QPushButton
 from test_flow_after_push import bundle  # noqa: F401
 from test_tabs import new_repo, open_window
 from test_ui import make_window, ready
@@ -13,6 +14,8 @@ from test_ui import make_window, ready
 from patch2repo import dialogs
 from patch2repo.desktop import Editor
 from patch2repo.dialogs import SettingsDialog
+from patch2repo.integration import KINDS
+from patch2repo.theme import code_family
 
 
 @pytest.fixture
@@ -53,7 +56,9 @@ def test_no_descriptions(qtbot, window):
     assert dialog.repo_list.headerItem().text(0) == "Path"
     buttons = [button.text().strip() for button in dialog.findChildren(QPushButton)]
     assert not any("Forget" in text for text in buttons)
-    assert {"Remove", "Remove missing", "Open folder"} <= set(buttons)
+    assert {"Add", "Remove", "Remove missing"} <= set(buttons)
+    # the changes count when the window closes
+    assert not {"Save", "Cancel", "OK"} & set(buttons)
 
 
 def test_saved_repositories(qtbot, tmp_path, window, repo):
@@ -62,7 +67,7 @@ def test_saved_repositories(qtbot, tmp_path, window, repo):
     window.store.remember(gone)
     gone.rmdir()
     dialog = settings(qtbot, window, "Repositories")
-    heading = dialog.repo_heading.findChild(QLabel, "cardTitle")
+    heading = dialog.repo_heading
     assert heading.text() == "Repositories: 2"
     assert not dialog.remove_repo.isEnabled()
     dialog.remove_missing.click()
@@ -108,7 +113,7 @@ def test_the_order_of_the_repository_buttons(qtbot, window):
 
 def test_add_a_repository(qtbot, window, choose, other):
     dialog = settings(qtbot, window, "Repositories")
-    heading = dialog.repo_heading.findChild(QLabel, "cardTitle")
+    heading = dialog.repo_heading
     inside = other / "src"
     inside.mkdir()
     choose(inside)
@@ -254,17 +259,14 @@ def test_the_program_of_the_editor_is_in_its_field(qtbot, tmp_path, window, monk
     assert "batch file" in dialog.editor_problem.text()
 
 
-@pytest.mark.parametrize(("state", "messages"), [("installed", 1), ("broken", 1), ("absent", 0)])
-def test_the_menu_switches_say_when_they_work(qtbot, window, monkeypatch, state, messages):
+@pytest.mark.parametrize("state", ["installed", "broken", "absent"])
+def test_the_context_menu(qtbot, window, monkeypatch, state):
     monkeypatch.setattr(window, "integration_state", lambda: (state, "The program is missing."))
-    shown = []
-    monkeypatch.setattr(QMessageBox, "information", lambda *args: shown.append(args[2]))
     dialog = settings(qtbot, window, "System")
     for box in dialog.menu_kinds.values():
         box.setEnabled(True)
         box.click()
-    assert len(shown) == messages
-    assert all("saving" in text for text in shown)
+    assert set(dialog.values()["menu_kinds"]) == set(KINDS) - set(window.menu_kinds())
     texts = [label.text() for label in dialog.findChildren(QLabel)]
     assert ("The program is missing." in texts) is (state == "broken")
     assert dialog.install.text().strip() == ("Install" if state == "absent" else "Repair")
@@ -288,6 +290,57 @@ def opened(qtbot, bundle):  # noqa: F811
 
 def named(window, name):
     return next(tab for tab in window.tabs() if tab.title() == f"{name}.patch")
+
+
+def test_closing_the_window_keeps_the_changes(qtbot, window, monkeypatch):
+    saved = []
+    monkeypatch.setattr(window, "_run", lambda *args, **kwargs: saved.append(args[0]))
+    save_settings(monkeypatch, window)
+    assert saved == []
+
+    def leave(dialog):
+        dialog.options["close_after_apply"].click()
+        dialog.reject()
+
+    save_settings(monkeypatch, window, leave)
+    assert saved == ["Saving settings…"]
+
+
+def test_a_wrong_field_does_not_cost_the_other_changes(qtbot, window, monkeypatch):
+    git = window.engine.git.executable
+
+    def change(dialog):
+        dialog.git_path.setText(sys.executable)
+        dialog.editor.setCurrentIndex(dialog.editor.findData("custom"))
+        dialog.editor_command.setText("C:/tools/editor.bat")
+        dialog.font_size.box.setValue(15)
+
+    save_settings(monkeypatch, window, change)
+    qtbot.waitUntil(window.idle, timeout=10000)
+    assert window.engine.git.executable == git
+    assert window.store.get("git") == git
+    assert window.store.get("font_size") == 15
+    assert window.store.get("editor", "auto") != "custom"
+    said = window.current_tab().status_label
+    assert "Git not changed" in said.toolTip() and "Editor not changed" in said.toolTip()
+
+
+def test_a_saved_font_that_is_gone_shows_the_one_in_use(qtbot, window):
+    window.store.set("code_font", "A Font Nobody Has")
+    dialog = settings(qtbot, window)
+    assert dialog.code_font.currentFont().family() == code_family("A Font Nobody Has")
+
+
+def test_a_switch_is_one_line_to_click(qtbot, window):
+    dialog = settings(qtbot, window, "Commit")
+    box = dialog.options["close_after_apply"]
+    before = box.isChecked()
+    for x in (6, box.width() // 2, box.width() - 10):
+        qtbot.mouseClick(box, Qt.MouseButton.LeftButton, pos=QPoint(x, box.height() // 2))
+        before = not before
+        assert box.isChecked() is before
+    assert len({option.width() for option in dialog.options.values()}) == 1
+    assert not box.grab().isNull()
 
 
 def test_saving_keeps_every_open_review(qtbot, opened, monkeypatch):

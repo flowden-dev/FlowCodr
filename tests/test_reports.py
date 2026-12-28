@@ -66,9 +66,9 @@ def test_the_page(qtbot, parts):
     dialog = SettingsDialog(window, "Code-Patcher")
     qtbot.addWidget(dialog)
     dialog.show()
-    names = [dialog.pages.tabText(i) for i in range(dialog.pages.count())]
+    names = [dialog.categories.item(i).text() for i in range(dialog.pages.count())]
     assert names == ["General", "Commit", "Code-Patcher", "Repositories", "System"]
-    assert dialog.pages.tabText(dialog.pages.currentIndex()) == "Code-Patcher"
+    assert dialog.categories.currentItem().text() == "Code-Patcher"
     use, stay = dialog.report_options["use_reports"], dialog.report_options["stay_for_notes"]
     assert use.isChecked() and stay.isChecked()
     assert stay.text() == "Keep the program open for notes"

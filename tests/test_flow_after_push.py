@@ -142,14 +142,23 @@ def test_a_closed_unfinished_patch_leaves_no_confirmation(window):
 def test_the_order_of_the_repository_buttons(window):
     tab = window.current_tab()
     buttons = sorted(tab.repo_buttons, key=lambda button: button.x())
-    assert [button.text().strip() for button in buttons] == ["Add", "Open", "Check", "Scan"]
+    assert [button.accessibleName() for button in buttons] == [
+        "Add a repository",
+        "Open the repository folder",
+        "Check again",
+        "Scan all repositories",
+    ]
 
 
-def test_the_header_has_only_history_and_menu(window):
-    assert [b.text().strip() for b in window.header_buttons] == ["History", "Menu"]
+def test_the_rail_has_the_menu_on_top_and_the_history_below(window):
+    menu, history = window.rail_buttons
+    assert [menu.accessibleName(), history.accessibleName()] == ["Menu", "History"]
+    assert menu.y() < window.rail_tools.y() < history.y()
     entries = [action.text() for action in window.menu_button.menu().actions()]
     assert "Open patches or ZIP…" in entries
     assert "Settings…" in entries
+    # what has a button is not in the menu again
+    assert not {"History", "Next change", "Undo apply"} & set(entries)
 
 
 @pytest.mark.parametrize(

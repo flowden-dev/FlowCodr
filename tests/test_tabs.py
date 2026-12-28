@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from conftest import run
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QDialogButtonBox, QLabel, QMessageBox, QPushButton
+from PySide6.QtWidgets import QDialogButtonBox, QLabel, QMessageBox, QPushButton, QToolButton
 from test_ui import make_window, ready
 
 from patch2repo import cancel
@@ -739,14 +739,15 @@ def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):
     labels = [b.text().strip() for b in about.findChildren(QPushButton)]
     assert labels == ["GitHub"]
     assert not any("Review a Git patch" in label.text() for label in about.findChildren(QLabel))
-    shortcuts = ShortcutsDialog(window, window.shortcut_steps(), window.shortcut_columns())
+    shortcuts = ShortcutsDialog(window, window.shortcut_columns())
     qtbot.addWidget(shortcuts)
     assert not shortcuts.findChildren(QDialogButtonBox)
     settings = SettingsDialog(window, "System")
     qtbot.addWidget(settings)
     assert settings.pages.count() == 5
-    assert settings.pages.tabText(settings.pages.currentIndex()) == "System"
-    assert any(b.text().strip() == "Open folder" for b in settings.findChildren(QPushButton))
+    assert settings.categories.currentItem().text() == "System"
+    assert settings.pages.currentIndex() == 4
+    assert any(b.toolTip() == "Open folder" for b in settings.findChildren(QToolButton))
     menu = [a.text() for a in window.menu_button.menu().actions()]
     assert "About" in menu
     assert not any("Patch to Repo" in text for text in menu)

@@ -219,7 +219,9 @@ TONES = {
     "ok": C.ADDED,
     "warn": C.AMBER,
     "error": C.REMOVED,
-    "void": C.VOID,
+    "void": C.ON_SIGNAL,
+    "violet": C.VIOLET,
+    "yellow": C.YELLOW,
 }
 
 

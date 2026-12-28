@@ -623,7 +623,7 @@ class DiffView(QWidget):
         summary_layout = QHBoxLayout(self.summary)
         summary_layout.setContentsMargins(0, 0, 0, 0)
         summary_layout.setSpacing(6)
-        for label in (self.change_count, self.removed_count, self.added_count):
+        for label in (self.removed_count, self.added_count):
             summary_layout.addWidget(label)
         layout.addWidget(self.summary)
         self.panes = QStackedWidget(self)
@@ -809,6 +809,11 @@ class DiffView(QWidget):
             self._update_change_count()
         return carried
 
+    def _show_remark(self, text: str):
+        """Only what is special about the file. Its size and encoding are in the tooltips."""
+        self.note.setText(text)
+        self.note.setVisible(bool(text))
+
     def _show_form(self):
         """Fill and show the page for the current form; the other one is built when needed."""
         if self.shows_formatted:
@@ -818,10 +823,10 @@ class DiffView(QWidget):
                 self._stale = False
             self.formatted_labels[0].setVisible(not content.single or not self.rendered_after)
             self.formatted_labels[1].setVisible(not content.single or self.rendered_after)
-            self.note.setText(content.note)
+            self._show_remark(content.note)
             self.panes.setCurrentIndex(2)
         else:
-            self.note.setText(self.rendered.note)
+            self._show_remark(self.rendered.remark)
             self.panes.setCurrentIndex(0)
 
     @property
@@ -949,15 +954,12 @@ class DiffView(QWidget):
             (self.removed_count, "−", line_counts[0] if line_counts else None, "removed"),
             (self.added_count, "+", line_counts[1] if line_counts else None, "added"),
         ):
-            label.setText(f"{sign}{count:,}" if count is not None else "")
-            if label.property("zero") != (count == 0):
-                label.setProperty("zero", count == 0)
-                label.style().unpolish(label)
-                label.style().polish(label)
-            label.setToolTip(f"{count:,} lines {word} in this file" if count is not None else "")
+            label.setText(f"{sign}{count:,}" if count else "")
+            label.setToolTip(f"{count:,} lines {word}" if count else "")
             label.setAccessibleName(label.toolTip())
-            label.setVisible(count is not None)
-        self.note.setText(rendered.note)
+            label.setVisible(bool(count))
+        for label, fact in zip((self.old_label, self.new_label), rendered.facts, strict=True):
+            label.setToolTip(fact)
         empty = not rendered.left and not rendered.right
         if empty:
             from .icons import pixmap
@@ -971,7 +973,8 @@ class DiffView(QWidget):
             self.panes.setCurrentIndex(1)
         else:
             self._show_form()
-        self.note.setVisible(not empty)
+        if empty:
+            self.note.hide()
         for editor in self.editors():
             editor.takes_remarks = not rendered.limited
         self.change_index = -1
@@ -986,19 +989,15 @@ class DiffView(QWidget):
 
     def _update_change_count(self):
         total = len(self.changes)
-        noun = "change" if total == 1 else "changes"
-        self.change_count.setText(
-            f"{self.change_index + 1} / {total} {noun}"
-            if total and self.change_index >= 0
-            else f"{total} {noun}"
-            if total
-            else "Metadata preview"
+        shown = bool(self.rendered.left or self.rendered.right)
+        self.change_count.setText(f"{self.change_index + 1} / {total}" if shown else "")
+        self.change_count.setToolTip(
+            "Changes in this file"
+            if total or not shown
+            else "Metadata only"
             if self.rendered.limited
             else "No line changes"
-            if self.rendered.left or self.rendered.right
-            else ""
         )
-        self.change_count.setToolTip("Highlighted change blocks in the selected file")
         index = self.change_index
         visible = not self.shows_formatted and 0 <= index < len(self.blocks)
         start, end = self.blocks[index] if visible else (-1, -1)

@@ -32,12 +32,12 @@ For a folder, Patch2Repo looks for patches in the folder itself and up to two le
 
 ## Pick the repository
 
-The first row of a patch has the repository and its buttons. The row below shows the name of the patch, its size, its title and the ZIP it came from. Add each repository once with **Add**. Subfolders resolve to the repository root. When a patch opens, every saved repository is checked with Git, four at a time, and the row of squares next to the selector shows the result:
+The sidebar starts with the repository and four small buttons for it: **Add**, **Open**, **Check** and **Scan**. Below are the name of the patch, its title and the ZIP it came from. Add each repository once with **Add**. Subfolders resolve to the repository root. When a patch opens, every saved repository is checked with Git, four at a time, and the row of squares below the buttons shows the result:
 
 | Square | Meaning |
 | --- | --- |
 | Green | The patch fits |
-| Red | The patch does not fit these files |
+| Gray | The patch does not fit these files. It turns red for the repository you selected |
 | Amber | The patch is already applied, or it applies in both directions |
 | Outline | The repository could not be checked, for example because the folder is gone |
 
@@ -51,27 +51,29 @@ If no repository fits and an earlier tab changes the same files and is not appli
 
 The left pane is your current file, including uncommitted edits. The right pane is the result of applying the patch in a temporary folder that uses your repository's Git settings, so line endings and encodings match what Apply will write. Removed lines are red, added lines are green, and the exact characters that changed are brighter. Hatched rows are alignment gaps and have no line number.
 
-Each pane's scrollbar doubles as a map of the whole file: red marks on the left lane, green on the right, ticks at every tenth of the file. Click a mark to jump there, or drag the thumb by its left edge.
+Each pane's scrollbar doubles as a map of the whole file: red marks on the left lane, green on the right. Click a mark to jump there, or drag the thumb by its left edge.
 
-**Next change** (<kbd>F8</kbd>) moves to the next change. At the end of a file it continues into the next file, and when every file is reviewed, into the next patch that still needs a review. The button says where it leads: **Next change**, **Next file**, **Next patch** or **Back to start**. **Previous** (<kbd>Shift</kbd>+<kbd>F8</kbd>) goes back. The change you are on is highlighted in the line-number gutter.
+**Next change** (<kbd>F8</kbd>) in the bottom bar moves to the next change, and the counter beside it shows where you are in the file. At the end of a file it continues into the next file, and when every file is reviewed, into the next patch that still needs a review. The button says where it leads: **Next change**, **Next file**, **Next patch** or **Back to start**. **Previous** (<kbd>Shift</kbd>+<kbd>F8</kbd>) goes back. The change you are on is highlighted in the line-number gutter.
 
-The file list is a checklist. A file is marked reviewed when you have visited each of its changes, or when you click its circle, click **Reviewed**, press <kbd>Space</kbd> in the list or <kbd>Ctrl</kbd>+<kbd>Space</kbd> anywhere. The bar above the list shows progress, and the icon on the patch's tab shows where it stands. Marks are a navigation aid. The **I have reviewed the changes** box (<kbd>Alt</kbd>+<kbd>R</kbd>) is the confirmation Apply needs, and it turns cyan once every file is marked. With **Tick the review box for me when I have seen all changes** on, it is ticked for you at that moment and cleared again when you unmark a file.
+The file list is a checklist. A file is marked reviewed when you have visited each of its changes, or when you click its circle, click the check above the comparison, press <kbd>Space</kbd> in the list or <kbd>Ctrl</kbd>+<kbd>Space</kbd> anywhere. The bar above the list shows progress, and the icon on the patch's tab shows where it stands. Marks are a navigation aid. The **Changes reviewed** box (<kbd>Alt</kbd>+<kbd>R</kbd>) is the confirmation Apply needs, and it turns cyan once every file is marked. With **Auto-confirm review** on, it is ticked for you at that moment and cleared again when you unmark a file.
 
-Other tools above the comparison:
+The other tools have no text, so hover them for their name:
 
-- **Find in code** (<kbd>Ctrl</kbd>+<kbd>F</kbd>) searches the pane you used last, then the other pane.
-- **Filter files** (<kbd>Ctrl</kbd>+<kbd>P</kbd>) narrows the list; <kbd>Enter</kbd> or <kbd>↓</kbd> opens the first match.
-- **Raw text** (<kbd>Alt</kbd>+<kbd>M</kbd>) appears for [Markdown files](#markdown-files).
+- The magnifier (<kbd>Ctrl</kbd>+<kbd>F</kbd>) opens **Find in code**. It searches the pane you used last, then the other pane. <kbd>Esc</kbd> closes it.
+- **Filter files** (<kbd>Ctrl</kbd>+<kbd>P</kbd>) narrows the list; <kbd>Enter</kbd> or <kbd>↓</kbd> opens the first match. The field is there from nine files on, or when you press the shortcut.
+- The Markdown button (<kbd>Alt</kbd>+<kbd>M</kbd>) switches to the raw text. It appears for [Markdown files](#markdown-files).
 - The pilcrow button (<kbd>Alt</kbd>+<kbd>W</kbd>) shows spaces and tabs, useful for Python indentation.
 - The encoding menu changes how text is displayed. File and patch bytes are never converted.
 - **Open in editor** (<kbd>Ctrl</kbd>+<kbd>E</kbd>) opens the file at the current line. Before Apply that is the current file; afterwards it is the patched file. A Visual Studio that is already running is used, preferably the one that has the repository open.
 - **Show in Explorer** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>) selects the file in Explorer.
 
+Hover **Current file** or **After patch** for the size, encoding and line endings. If they differ between the two sides, an amber line below the comparison says so.
+
 Binary files and files beyond the display limits show their size and SHA-256 hash instead of text. The **Patch** tab shows the raw patch, and **Log** shows Git's output and the scan results.
 
 ## Understand the code
 
-The icons to the right of the code belong to the names and lines you are reading. The bar above each pane shows the class and function you are in.
+The icons in the bar at the left edge of the window belong to the names and lines you are reading. The bar above each pane shows the class and function you are in.
 
 | What you want | How |
 | --- | --- |
@@ -99,13 +101,13 @@ Click beside a line number, or press <kbd>Ctrl</kbd>+<kbd>M</kbd>, to write a co
 
 ![Writing a comment on a line](images/comments.png)
 
-**Copy comments** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>) puts all of them on the clipboard as one message. It names the patch, the repository and the commit, and quotes each line, so the author of the patch does not have to look anything up. The speech bubbles in the palette list your comments and jump to them.
+**Copy comments** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>M</kbd>) puts all of them on the clipboard as one message. It names the patch, the repository and the commit, and quotes each line, so the author of the patch does not have to look anything up. The speech bubbles at the left edge list your comments and jump to them.
 
 Comments are saved for this exact patch and come back when you open it again. They stay on your computer until you paste them somewhere.
 
 ## Remove comments the patch adds
 
-The crossed-out bubble in the palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd>) lists the code comments that the patch adds. Choose **This file** or **Whole patch**, untick the ones you want to keep, and click **Remove**.
+The crossed-out bubble at the left edge (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd>) lists the code comments that the patch adds. Choose **This file** or **Whole patch**, untick the ones you want to keep, and click **Remove**.
 
 ![The list of new comments with a check box for each](images/cleanup.png)
 
@@ -121,7 +123,7 @@ The result is saved into the patch like an [edit of your own](#edit-the-result).
 
 ![A README shown formatted, before and after the patch](images/markdown.png)
 
-**Raw text** (<kbd>Alt</kbd>+<kbd>M</kbd>) switches to the plain text and back. You stay at the same change, and changes you have already seen stay seen. The switch applies to all open patches until you close the app.
+The Markdown button above the comparison (<kbd>Alt</kbd>+<kbd>M</kbd>) switches to the raw text and back. You stay at the same change, and changes you have already seen stay seen. The switch applies to all open patches until you close the app.
 
 Formatting does not hide changes:
 
@@ -146,11 +148,11 @@ Required to-do items put a count on the tab. The status bar repeats how many are
 
 ## Edit the result
 
-Press <kbd>F2</kbd> or **Edit** above a file to change what the file will look like after the patch. The Compare view turns into an editor with the file's full result. <kbd>Ctrl</kbd>+<kbd>S</kbd> saves your version into the patch, <kbd>Esc</kbd> leaves without saving.
+Press <kbd>F2</kbd> or the pencil above a file to change what the file will look like after the patch. The Compare view turns into an editor with the file's full result. <kbd>Ctrl</kbd>+<kbd>S</kbd> saves your version into the patch, <kbd>Esc</kbd> leaves without saving.
 
-On save, Patch2Repo rewrites only that file's section of the patch, checks the new patch against the repository and confirms that it produces exactly your text and leaves every other file as before. The patch file is then overwritten. The old bytes go to `patch-edits` in the data folder first. A patch inside a ZIP bundle is replaced inside the archive, and its copy in `changed-files` is updated too. The review confirmation is cleared, so check the change and confirm again before applying. With **Tick the review box for me when I have seen all changes** on, the edited file counts as reviewed because you wrote it.
+On save, Patch2Repo rewrites only that file's section of the patch, checks the new patch against the repository and confirms that it produces exactly your text and leaves every other file as before. The patch file is then overwritten. The old bytes go to `patch-edits` in the data folder first. A patch inside a ZIP bundle is replaced inside the archive, and its copy in `changed-files` is updated too. The review confirmation is cleared, so check the change and confirm again before applying. With **Auto-confirm review** on, the edited file counts as reviewed because you wrote it.
 
-In a Markdown file, the formatted result is shown next to the text and updates while you type. Click a block in it to jump to its lines. **Raw text** hides it.
+In a Markdown file, the formatted result is shown next to the text and updates while you type. Click a block in it to jump to its lines. The Markdown button hides it.
 
 ![Editing a README with the formatted result beside it](images/markdown-edit.png)
 
@@ -176,13 +178,13 @@ When another open patch targets the same repository, it is checked again after e
 
 **Copy for Claude** appears in the status bar when a patch does not fit. It copies one message with Git's error, the part of the patch that fails, and your current code at that place. Paste it into the chat with the author of the patch.
 
-For a failed build or another problem, copy the output first, then click the stars in the palette (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>). Output that looks like an error is filled in for you, otherwise describe the problem. The message contains the code around every place in the repository that the output names, and what the patch changes there.
+For a failed build or another problem, copy the output first, then click the stars at the left edge (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>). Output that looks like an error is filled in for you, otherwise describe the problem. The message contains the code around every place in the repository that the output names, and what the patch changes there.
 
 Paths outside the repository are shortened, so your user name does not end up in the message. Read it before you send it if your code is private.
 
 ## Updates from the server
 
-When a patch is open, the button next to the repository shows how your branch compares with its server:
+When a patch is open, the button below the repository shows how your branch compares with its server:
 
 | Button | Meaning | Click |
 | --- | --- | --- |
@@ -222,11 +224,11 @@ Commits you make in Visual Studio or another Git program count too. Patch2Repo n
 
 ### Status bar
 
-The bar at the bottom of the window shows the last result: green for an action that worked, blue for information, amber for something to check, red for a failure. Hover it for the full message, or click **Details** after an error to read it in the Log. While work is running, a circle turns at the right end, a line moves along the bar and, after two seconds, the elapsed time appears. Questions to the server run beside your review and turn the same circle. The main button names the running step, for example **Pushing…**.
+The bar at the bottom of the window shows the last result: green for an action that worked, blue for information, amber for something to check, red for a failure. Hover it for the full message, or click **Details** after an error to read it in the Log. While work is running, a circle turns at the right end and, after two seconds, the elapsed time appears. Questions to the server run beside your review and turn the same circle. The main button names the running step, for example **Pushing…**.
 
 Once you click Apply, the right side of the bar lists **Apply**, **Commit** and **Push** with a check for every finished step. Push is left out when the branch has no upstream and the **Push** switch is off. The list is hidden in narrow windows.
 
-**Close** at the end of the bar above (<kbd>Ctrl</kbd>+<kbd>Q</kbd>) closes the patch, and the window when it was the last one. It turns green when the patch is done.
+When the patch is done, a green **Close** takes the place of the main button. It closes the patch, and the window when it was the last one. <kbd>Ctrl</kbd>+<kbd>Q</kbd> does the same at any time.
 
 You can close a tab or the window at any time while Patch2Repo only reads files or checks repositories. During an apply, a commit, a push or while an edit is saved into the patch, closing has to wait. Git's credential helper handles sign-in; Git Credential Manager may show its sign-in window the first time.
 
@@ -234,7 +236,7 @@ The menu next to the main button has four switches, also in **Settings → Commi
 
 | Switch | Effect |
 | --- | --- |
-| Auto-confirm review | Ticks **I have reviewed the changes** for you. Every change counts as seen once it was on screen |
+| Auto-confirm review | Ticks **Changes reviewed** for you. Every change counts as seen once it was on screen |
 | Commit | The main button applies and commits, with only the files of the patch |
 | Push | A plain push to the upstream branch, never a forced one. It needs the switch above, so the two change together |
 | Close the tab | Without an upstream branch, the commit is enough. The window closes when no patches are left |
@@ -247,7 +249,7 @@ Errors, refused commits, failed pushes and patches without a commit always keep 
 
 ## Several patches at once
 
-With two or more tabs open, **Patch all**, **Commit all** and **Push all** appear in the header when they have something to do.
+With two or more tabs open, **Patch all**, **Commit all** and **Push all** appear at the top right when they have something to do.
 
 **Patch all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies, commits and pushes every open patch, whether you reviewed it or not. It also does this for repositories set to **Only apply**. One question lists the patches first, and <kbd>Enter</kbd> starts.
 
@@ -286,23 +288,23 @@ A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `
 
 ## Keyboard shortcuts
 
-<kbd>F1</kbd> opens this window. The three steps at the top are all a patch needs.
+<kbd>F1</kbd> opens this window. The menu at the top left only lists what has no button of its own.
 
 ![The keyboard shortcuts window](images/shortcuts.png)
 
 ## Settings
 
-**Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) has five pages. Open patches keep their preview and review marks when you save. Only another Git executable makes the app check them again.
+**Settings** (<kbd>Ctrl</kbd>+<kbd>,</kbd>) has five pages. There is nothing to save: your changes count when you close the window. Open patches keep their preview and review marks. Only another Git executable makes the app check them again.
 
-**General** covers the Git executable, the font and size of the code, and the editor used by **Open in editor**. Git is found automatically in the Git for Windows folders, on `PATH`, and in Visual Studio or GitHub Desktop. For the editor, the field **Path** shows the program that is used. **Auto** picks Visual Studio Code, Visual Studio, Notepad++ or Notepad, in that order. Editors are found through their install folders, the Windows registry and `PATH`. When an editor sits somewhere unusual, choose its program file with **Browse**; that path wins over detection. A custom command can use `{file}` and `{line}`, for example `"C:\Tools\editor.exe" --line {line} "{file}"`. For Cursor, Windsurf, VSCodium, Sublime Text, Zed, JetBrains IDEs, Notepad3 and EmEditor, the program alone is enough. Batch files are not accepted as editors.
+**General** covers the Git executable, the font and size of the code, and the editor used by **Open in editor**. Git is found automatically in the Git for Windows folders, on `PATH`, and in Visual Studio or GitHub Desktop. For the editor, the field **Path** shows the program that is used. **Auto** picks Visual Studio Code, Visual Studio, Notepad++ or Notepad, in that order. Editors are found through their install folders, the Windows registry and `PATH`. When an editor sits somewhere unusual, choose its program file with the folder icon; that path wins over detection. A custom command can use `{file}` and `{line}`, for example `"C:\Tools\editor.exe" --line {line} "{file}"`. For Cursor, Windsurf, VSCodium, Sublime Text, Zed, JetBrains IDEs, Notepad3 and EmEditor, the program alone is enough. Batch files are not accepted as editors.
 
 **Commit** holds the switches described above and one that copies the commit message after Apply.
 
 **Code-Patcher** decides what happens with the `__README.html` report in a ZIP or beside a patch. With **Use reports** off, the app ignores it: there is no **Notes** tab, the patches open by name, and you write the commit message yourself. With **Keep the program open for notes** off, **Close the tab** also closes a patch whose report has open to-do items, and the window with the last one.
 
-**Repositories** lists the saved repositories with two boxes each. **Add** saves another one, up to 50. A folder inside a repository adds the whole repository. **Check for updates** asks the server for new commits before a patch is applied. **Only apply** is for repositories you commit and push in another program. **Remove** takes the selected ones off the list, **Remove missing** those that were moved or deleted. All three work at once, without **Save**, and never change the folders themselves.
+**Repositories** lists the saved repositories with two boxes each. **Add** saves another one, up to 50. A folder inside a repository adds the whole repository. **Check for updates** asks the server for new commits before a patch is applied. **Only apply** is for repositories you commit and push in another program. **Remove** takes the selected ones off the list, **Remove missing** those that were moved or deleted. None of them changes the folders themselves.
 
-**System** installs the Windows context menu and shows the app data folder. Tick where **Open with Patch2Repo** should appear: patch files, ZIP archives, folders. **Install** adds the menu for your Windows account. After that, a changed tick takes effect when you save, **Repair** registers the ticked entries again and **Remove** takes them all out. **App data** is the folder with the settings, the history, the recovery copies and the log. **Open folder** opens it.
+**System** installs the Windows context menu and shows the app data folder. Switch on where **Open with Patch2Repo** should appear: patch files, ZIP archives, folders. **Install** adds the menu for your Windows account. After that, a changed switch takes effect when you close the window, **Repair** registers the chosen entries again and **Remove** takes them all out. **App data** is the folder with the settings, the history, the recovery copies and the log. The folder icon opens it.
 
 ## Updating and removing
 

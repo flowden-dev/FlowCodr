@@ -23,13 +23,13 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QKeySequence,
-    QLinearGradient,
     QPainter,
     QPen,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QCheckBox,
     QComboBox,
     QFrame,
     QHBoxLayout,
@@ -106,6 +106,16 @@ _NAMED = {
     ".gitmodules": ("GIT", C.DIM),
     "makefile": ("MK", "#4fd1c5"),
     "dockerfile": ("DCK", "#5ea7ff"),
+}
+
+
+# what happened to a file: icon and tone
+KIND_ICONS = {
+    "Added": ("plus", "ok"),
+    "Deleted": ("minus", "error"),
+    "Renamed": ("arrow-right", "warn"),
+    "Copied": ("copy", "warn"),
+    "Modified": ("edit", "signal"),
 }
 
 
@@ -232,7 +242,7 @@ class StepTrack(QWidget):
         self.update()
 
     def _widths(self) -> list[int]:
-        metrics = QFontMetrics(mono(9, True))
+        metrics = self.fontMetrics()
         return [22 + metrics.horizontalAdvance(name) for name, _ in self.steps]
 
     def sizeHint(self):
@@ -254,25 +264,19 @@ class StepTrack(QWidget):
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor(C.SIGNAL))
                 painter.drawEllipse(QRectF(x + 5.5, 6.5, 5, 5))
-            painter.setFont(mono(9, state == "active"))
             painter.setPen(QColor(self.COLORS[state]))
             painter.drawText(QRect(x + 22, 0, width, 18), Qt.AlignmentFlag.AlignVCenter, name)
             x += width
 
 
 class ToolPalette(QWidget):
-    """A narrow column of icon buttons in groups, right of the code."""
-
-    WIDTH = 44
+    """A column of icon buttons in groups. The rail of the window shows the one of the tab."""
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setObjectName("palette")
-        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
-        self.setFixedWidth(self.WIDTH)
         self._column = QVBoxLayout(self)
-        self._column.setContentsMargins(5, 7, 4, 7)
-        self._column.setSpacing(3)
+        self._column.setContentsMargins(0, 0, 0, 0)
+        self._column.setSpacing(4)
         self._column.addStretch()
 
     def add(self, icon_name: str, tip: str, slot, tone: str = "text") -> ToolButton:
@@ -282,9 +286,7 @@ class ToolPalette(QWidget):
         return button
 
     def add_gap(self):
-        self._column.insertSpacing(self._column.count() - 1, 5)
-        self._column.insertWidget(self._column.count() - 1, rule())
-        self._column.insertSpacing(self._column.count() - 1, 5)
+        self._column.insertSpacing(self._column.count() - 1, 12)
 
 
 class ToolButton(QToolButton):
@@ -295,7 +297,7 @@ class ToolButton(QToolButton):
         self.setObjectName("tool")
         self.setIcon(icons.icon(icon_name, tone))
         self.setIconSize(QSize(18, 18))
-        self.setFixedSize(34, 32)
+        self.setFixedSize(32, 32)
         self.setToolTip(tip)
         self.setAccessibleName(tip.split(" (")[0])
         self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -326,15 +328,19 @@ class ToolButton(QToolButton):
 
 
 class ElidedLabel(QLabel):
-    """One line that ends in dots when there is no room for it."""
+    """One line that is cut when there is no room for it."""
+
+    def __init__(self, text: str = "", mode=Qt.TextElideMode.ElideRight, parent=None):
+        super().__init__(text, parent)
+        self.mode = mode
 
     def minimumSizeHint(self):
-        return QSize(40, super().minimumSizeHint().height())
+        return QSize(40 if self.text() else 0, super().minimumSizeHint().height())
 
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setPen(self.palette().color(self.foregroundRole()))
-        text = self.fontMetrics().elidedText(self.text(), Qt.TextElideMode.ElideRight, self.width())
+        text = self.fontMetrics().elidedText(self.text(), self.mode, self.width())
         painter.drawText(self.rect(), Qt.AlignmentFlag.AlignVCenter, text)
         painter.end()
 
@@ -389,9 +395,9 @@ class StatusBanner(QFrame):
         super().__init__(parent)
         self.setObjectName("status")
         self.setProperty("tone", "info")
-        self.setFixedHeight(34)
+        self.setFixedHeight(28)
         row = QHBoxLayout(self)
-        row.setContentsMargins(14, 0, 14, 0)
+        row.setContentsMargins(12, 0, 12, 0)
         row.setSpacing(8)
         self.icon = QLabel()
         self.icon.setFixedSize(16, 16)
@@ -532,27 +538,6 @@ class StatusBanner(QFrame):
             if text != self.elapsed.text():
                 self.elapsed.setText(text)
             self.ticked.emit(self._frame)
-        self.update(0, 0, self.width(), 3)
-
-    def paintEvent(self, event):
-        super().paintEvent(event)
-        if not self.active:
-            return
-        # a band of light that runs along the upper edge, once in about 1.6 seconds
-        turn = 1600 // self.INTERVAL
-        length = max(160, self.width() // 4)
-        start = (self._frame % turn) / turn * (self.width() + length) - length
-        light = QLinearGradient(start, 0, start + length, 0)
-        color = QColor(C.SIGNAL)
-        clear = QColor(color)
-        clear.setAlpha(0)
-        light.setColorAt(0, clear)
-        light.setColorAt(0.75, color)
-        light.setColorAt(1, clear)
-        painter = QPainter(self)
-        painter.fillRect(QRectF(0, 0, self.width(), 2), QColor(C.SIGNAL_LINE))
-        painter.fillRect(QRectF(start, 0, length, 2), light)
-        painter.end()
 
 
 class Stepper(QWidget):
@@ -601,25 +586,59 @@ class Stepper(QWidget):
         return self.box.value()
 
 
-def set_labels(buttons, shown: bool):
-    """Buttons that belong together show their text all or none."""
-    for button in buttons:
-        if button.property("labelled") == shown:
-            continue
-        button.setProperty("labelled", shown)
-        style = Qt.ToolButtonStyle
-        button.setToolButtonStyle(
-            style.ToolButtonTextBesideIcon if shown else style.ToolButtonIconOnly
+class Switch(QCheckBox):
+    """A setting on one line: the name at the left, the switch at the right edge."""
+
+    TRACK = QSize(30, 16)
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(text, parent)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+
+    def sizeHint(self):
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + 80, 34)
+
+    minimumSizeHint = sizeHint
+
+    def hitButton(self, point):
+        return self.rect().contains(point)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        on, usable = self.isChecked(), self.isEnabled()
+        if usable and self.underMouse():
+            painter.fillRect(self.rect(), QColor(C.RAISED))
+        painter.setPen(QColor(C.TEXT if usable else C.FAINT))
+        middle = Qt.AlignmentFlag.AlignVCenter
+        painter.drawText(self.rect().adjusted(8, 0, -50, 0), middle, self.text())
+        width, height = self.TRACK.width(), self.TRACK.height()
+        track = QRectF(
+            self.width() - width - 8.5, (self.height() - height) // 2 + 0.5, width, height
         )
-        button.style().unpolish(button)
-        button.style().polish(button)
+        fill = C.SIGNAL if on and usable else C.LINE_STRONG if on else C.PANEL
+        edge = C.SIGNAL if on and usable else C.OUTLINE if usable else C.LINE_STRONG
+        painter.setPen(QPen(QColor(edge), 1))
+        painter.setBrush(QColor(fill))
+        painter.drawRoundedRect(track, height / 2, height / 2)
+        left = track.right() - height + 3 if on else track.left() + 3
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(C.ON_SIGNAL if on and usable else C.DIM if usable else C.FAINT))
+        painter.drawEllipse(QRectF(left, track.top() + 3, height - 6, height - 6))
+        if self.hasFocus():
+            painter.setPen(QPen(QColor(C.SIGNAL), 1))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
+        painter.end()
 
 
 class ScanStrip(QWidget):
     """A row of indicator cells, one per scanned repository."""
 
     picked = Signal(str)
-    CELL, GAP = 9, 3
+    CELL, GAP, COLUMNS = 8, 3, 13
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -646,14 +665,17 @@ class ScanStrip(QWidget):
         self.update()
 
     def sizeHint(self):
-        columns = min(len(self.cells), 25)
-        rows = 1 if len(self.cells) <= 25 else 2
-        return QSize(columns * (self.CELL + self.GAP) + 4, rows * (self.CELL + self.GAP) + 6)
+        columns = min(len(self.cells), self.COLUMNS)
+        return QSize(
+            columns * (self.CELL + self.GAP) + 4, self._rows() * (self.CELL + self.GAP) + 6
+        )
+
+    def _rows(self) -> int:
+        return max(1, -(-len(self.cells) // self.COLUMNS))
 
     def _rect(self, i: int) -> QRect:
-        row, column = divmod(i, 25)
-        rows = 1 if len(self.cells) <= 25 else 2
-        top = (self.height() - rows * (self.CELL + self.GAP) + self.GAP) // 2
+        row, column = divmod(i, self.COLUMNS)
+        top = (self.height() - self._rows() * (self.CELL + self.GAP) + self.GAP) // 2
         return QRect(
             2 + column * (self.CELL + self.GAP),
             top + row * (self.CELL + self.GAP),
@@ -672,7 +694,9 @@ class ScanStrip(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         for i, (path, _name, status, _reason) in enumerate(self.cells):
             rect = QRectF(self._rect(i))
-            color = QColor(STATUS_COLORS.get(status, C.FAINT))
+            # most repositories do not fit a patch, which is nothing to warn about
+            quiet = status == "conflict" and path != self.selected
+            color = QColor(C.LINE_STRONG if quiet else STATUS_COLORS.get(status, C.FAINT))
             if status == "blocked":
                 painter.setPen(QPen(color, 1))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
@@ -714,54 +738,49 @@ def _repo_parts(index) -> tuple[str, str, str, str]:
     return path, name, status, branch
 
 
-def _paint_repo(painter: QPainter, rect: QRect, parts):
+def _paint_repo(painter: QPainter, rect: QRect, parts, listed: bool = False):
+    """The name first, below it the branch and what is wrong with it. The list adds the path."""
     path, name, status, branch = parts
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    x = rect.left() + 8
-    middle = rect.center().y()
-    led = QColor(STATUS_COLORS.get(status, C.LINE_STRONG))
+    x = rect.left() + 10
+    bold, small = mono(9.75, True), mono(9)
+    height, below = QFontMetrics(bold).height(), QFontMetrics(small).height()
+    top = rect.top() + (rect.height() - height - below - 1) // 2
     painter.setPen(Qt.PenStyle.NoPen)
-    painter.setBrush(led)
-    painter.drawEllipse(QRectF(x, middle - 3.5, 7, 7))
-    x += 16
-    bold = mono(9.5, True)
+    quiet = listed and status == "conflict"
+    tone = C.FAINT if quiet else STATUS_COLORS.get(status, C.LINE_STRONG)
+    painter.setBrush(QColor(tone))
+    painter.drawEllipse(QRectF(x, top + height / 2 - 3.5, 7, 7))
+    x += 17
+    room = rect.right() - x - 6
+    middle = Qt.AlignmentFlag.AlignVCenter
     painter.setFont(bold)
     painter.setPen(QColor(C.TEXT))
-    metrics = QFontMetrics(bold)
-    room = rect.right() - x - 8
-    shown = metrics.elidedText(name, Qt.TextElideMode.ElideRight, max(40, room // 2))
-    painter.drawText(
-        QRect(x, rect.top(), room, rect.height()), Qt.AlignmentFlag.AlignVCenter, shown
-    )
-    x += metrics.horizontalAdvance(shown) + 12
-    regular = mono(8.5)
-    small = QFontMetrics(regular)
-    painter.setFont(regular)
+    shown = QFontMetrics(bold).elidedText(name, Qt.TextElideMode.ElideMiddle, room)
+    painter.drawText(QRect(x, top, room, height), middle, shown)
+    line = QRect(x, top + height + 1, room, below)
+    painter.setFont(small)
+    metrics = QFontMetrics(small)
+    word = STATUS_WORDS.get(status, status) if status and status != "ready" else ""
     if branch:
-        icons.icon("branch", "dim").paint(painter, QRect(x, middle - 7, 14, 14))
-        x += 17
-        label = small.elidedText(branch, Qt.TextElideMode.ElideRight, 160)
-        painter.setPen(QColor(C.SIGNAL if status == "ready" else C.DIM))
-        painter.drawText(
-            QRect(x, rect.top(), 170, rect.height()), Qt.AlignmentFlag.AlignVCenter, label
+        icons.icon("branch", "dim").paint(painter, QRect(x, line.center().y() - 6, 13, 13))
+        line.setLeft(x + 17)
+        taken = metrics.horizontalAdvance(word) + 12 if word else 0
+        label = metrics.elidedText(
+            branch, Qt.TextElideMode.ElideMiddle, max(40, line.width() - taken)
         )
-        x += small.horizontalAdvance(label) + 12
-    if status and status != "ready":
-        word = STATUS_WORDS.get(status, status)
-        painter.setPen(QColor(STATUS_COLORS.get(status, C.DIM)))
-        painter.drawText(
-            QRect(x, rect.top(), 140, rect.height()), Qt.AlignmentFlag.AlignVCenter, word
-        )
-        x += small.horizontalAdvance(word) + 12
-    room = rect.right() - x - 6
-    if room > 40:
+        painter.setPen(QColor(C.DIM))
+        painter.drawText(line, middle, label)
+        line.setLeft(line.left() + metrics.horizontalAdvance(label) + 12)
+    if word:
+        painter.setPen(QColor(tone))
+        painter.drawText(line, middle, word)
+        line.setLeft(line.left() + metrics.horizontalAdvance(word) + 12)
+    if line.width() > 60 and (listed or not (branch or word)):
         painter.setPen(QColor(C.FAINT))
-        painter.drawText(
-            QRect(x, rect.top(), room, rect.height()),
-            Qt.AlignmentFlag.AlignVCenter,
-            small.elidedText(path, Qt.TextElideMode.ElideMiddle, room),
-        )
+        cut = metrics.elidedText(path, Qt.TextElideMode.ElideMiddle, line.width())
+        painter.drawText(line, middle, cut)
     painter.restore()
 
 
@@ -770,11 +789,11 @@ class RepoDelegate(QStyledItemDelegate):
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         if selected or hovered:
-            painter.fillRect(option.rect, QColor(C.HOVER))
-        _paint_repo(painter, option.rect, _repo_parts(index))
+            painter.fillRect(option.rect, QColor(C.SIGNAL_SOFT if selected else C.HOVER))
+        _paint_repo(painter, option.rect, _repo_parts(index), True)
 
     def sizeHint(self, option, index):
-        return QSize(420, 30)
+        return QSize(320, 46)
 
 
 class RepoCombo(QComboBox):
@@ -784,7 +803,12 @@ class RepoCombo(QComboBox):
         super().__init__(parent)
         self.setObjectName("repos")
         self.setItemDelegate(RepoDelegate(self))
+        self.setMaxVisibleItems(12)
         self.view().setMouseTracking(True)
+
+    def showPopup(self):
+        self.view().setMinimumWidth(max(self.width(), 480))
+        super().showPopup()
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -808,7 +832,7 @@ class RepoCombo(QComboBox):
             return
         model = self.model()
         _paint_repo(
-            painter, area.adjusted(-4, 0, 0, 0), _repo_parts(model.index(self.currentIndex(), 0))
+            painter, area.adjusted(-6, 0, 0, 0), _repo_parts(model.index(self.currentIndex(), 0))
         )
 
 
@@ -819,13 +843,6 @@ class FileDelegate(QStyledItemDelegate):
         "reviewed": ("check-circle", "ok"),
         "seen": ("eye", "signal"),
         "new": ("ring", "dim"),
-    }
-    KIND_COLORS = {
-        "Added": C.ADDED,
-        "Deleted": C.REMOVED,
-        "Renamed": C.AMBER,
-        "Copied": C.AMBER,
-        "Modified": C.SIGNAL,
     }
     STATE_WIDTH = 30
 
@@ -839,8 +856,7 @@ class FileDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         if selected:
-            painter.fillRect(rect, QColor(C.HOVER))
-            painter.fillRect(QRect(rect.left(), rect.top(), 2, rect.height()), QColor(C.SIGNAL))
+            painter.fillRect(rect, QColor(C.SIGNAL_SOFT))
         elif option.state & QStyle.StateFlag.State_MouseOver:
             painter.fillRect(rect, QColor(C.RAISED))
         icon_name, tone = self.STATE_ICONS.get(state, self.STATE_ICONS["new"])
@@ -850,40 +866,38 @@ class FileDelegate(QStyledItemDelegate):
         tag_rect = QRectF(rect.left() + self.STATE_WIDTH + 2, rect.center().y() - 8, 30, 16)
         paint_tag(painter, tag_rect, tag, tag_color)
         left = int(tag_rect.right()) + 9
-        kind_width = 16
-        width = rect.right() - left - kind_width - 6
+        kind_width = 14
+        width = rect.right() - left - kind_width - 8
         name_font = mono(9.25, selected)
         painter.setFont(name_font)
         metrics = QFontMetrics(name_font)
         top = rect.top() + (6 if folder else 0)
         height = metrics.height() if folder else rect.height()
-        painter.setPen(QColor(C.TEXT if state != "reviewed" or selected else C.DIM))
+        tone = C.SIGNAL if selected else C.DIM if state == "reviewed" else C.TEXT
+        painter.setPen(QColor(tone))
         painter.drawText(
             QRect(left, top, width, height),
             Qt.AlignmentFlag.AlignVCenter,
             metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, width),
         )
         if folder:
-            small = mono(7.75)
+            small = mono(8.25)
             painter.setFont(small)
-            painter.setPen(QColor(C.FAINT))
+            painter.setPen(QColor(C.DIM if selected else C.FAINT))
             painter.drawText(
                 QRect(left, top + metrics.height(), width, QFontMetrics(small).height()),
                 Qt.AlignmentFlag.AlignVCenter,
-                QFontMetrics(small).elidedText(folder, Qt.TextElideMode.ElideLeft, width),
+                QFontMetrics(small).elidedText(folder, Qt.TextElideMode.ElideMiddle, width),
             )
-        painter.setFont(mono(8, True))
-        painter.setPen(QColor(self.KIND_COLORS.get(kind, C.DIM)))
-        painter.drawText(
-            QRect(rect.right() - kind_width - 4, rect.top(), kind_width, rect.height()),
-            Qt.AlignmentFlag.AlignCenter,
-            kind[:1],
+        icon_name, tone = KIND_ICONS.get(kind, KIND_ICONS["Modified"])
+        icons.icon(icon_name, tone).paint(
+            painter, QRect(rect.right() - kind_width - 4, rect.center().y() - 6, 13, 13)
         )
         painter.restore()
 
     def sizeHint(self, option, index):
         info = index.data(ROLE_INFO)
-        return QSize(200, 44 if info and info[1] else 34)
+        return QSize(200, 42 if info and info[1] else 32)
 
     @classmethod
     def state_hit(cls, rect: QRect, point: QPoint) -> bool:
@@ -936,20 +950,19 @@ class FileRowDelegate(QStyledItemDelegate):
         paint_tag(painter, chip, tag, color)
         right = rect.right() - 12
         if row.kind:
-            painter.setFont(mono(8, True))
-            painter.setPen(QColor(FileDelegate.KIND_COLORS.get(row.kind, C.DIM)))
-            area = QRect(right - 12, rect.top(), 14, rect.height())
-            painter.drawText(area, Qt.AlignmentFlag.AlignCenter, row.kind[:1])
+            icon_name, tone = KIND_ICONS.get(row.kind, KIND_ICONS["Modified"])
+            place = QRect(right - 12, rect.center().y() - 6, 13, 13)
+            icons.icon(icon_name, tone).paint(painter, place)
         right -= 26
         painter.setFont(mono(8.75))
         if row.counts:
             sides = ((1, "+", C.ADDED), (0, "−", C.REMOVED))
             for side, sign, tone in sides:
-                painter.setPen(QColor(tone if row.counts[side] else C.FAINT))
+                painter.setPen(QColor(tone))
                 area = QRect(
                     right - self.widths[side], rect.top(), self.widths[side], rect.height()
                 )
-                text = f"{sign}{row.counts[side]:,}"
+                text = f"{sign}{row.counts[side]:,}" if row.counts[side] else ""
                 painter.drawText(area, middle | Qt.AlignmentFlag.AlignRight, text)
                 right -= self.widths[side] + 12
         elif row.binary:
@@ -1118,7 +1131,7 @@ class EmptyState(QWidget):
         frame.setContentsMargins(0, 0, 0, 0)
         frame.setSpacing(0)
         outer = QVBoxLayout()
-        outer.setContentsMargins(24, 16, 24, 16)
+        outer.setContentsMargins(24, 24, 24, 24)
         frame.addLayout(outer, 1)
         self.status = StatusBanner()
         self.status.hide()
@@ -1127,21 +1140,21 @@ class EmptyState(QWidget):
         column = QVBoxLayout()
         column.setSpacing(10)
         logo = QLabel()
-        logo.setPixmap(app_pixmap(88, self.devicePixelRatioF()))
+        logo.setPixmap(app_pixmap(72, self.devicePixelRatioF()))
         logo.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        title = QLabel("Drop patches or a ZIP here")
+        title = QLabel("Drop patches or ZIP")
         title.setObjectName("bigTitle")
         title.setAlignment(Qt.AlignmentFlag.AlignCenter)
         buttons = QHBoxLayout()
         buttons.addStretch()
-        self.open_button = QPushButton(icons.icon("folder-open", "void"), "  Open patch or ZIP")
+        self.open_button = QPushButton(icons.icon("folder-open", "void"), " Open")
         self.open_button.setObjectName("primary")
         self.open_button.setToolTip("Open patches or a ZIP bundle (Ctrl+O)")
         self.open_button.clicked.connect(self.open_requested)
-        self.folder_button = QPushButton(icons.icon("folder"), "  Open folder")
+        self.folder_button = QPushButton(icons.icon("folder"), " Open folder")
         self.folder_button.setToolTip("Open every patch in a folder (Ctrl+Shift+O)")
         self.folder_button.clicked.connect(self.folder_requested)
-        self.add_button = QPushButton(icons.icon("folder-plus"), "  Add repository")
+        self.add_button = QPushButton(icons.icon("folder-plus"), " Add repository")
         self.add_button.clicked.connect(self.add_requested)
         for button in (self.open_button, self.folder_button, self.add_button):
             buttons.addWidget(button)
@@ -1149,34 +1162,23 @@ class EmptyState(QWidget):
         self.facts = QLabel()
         self.facts.setObjectName("faint")
         self.facts.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        keys = QHBoxLayout()
-        keys.setSpacing(6)
-        keys.addStretch()
-        for key, text in (
-            ("F8", "next change"),
-            ("Ctrl+Enter", "apply, then commit"),
-            ("Ctrl+Tab", "next patch"),
-            ("F1", "all shortcuts"),
-        ):
-            cap = QLabel(key)
-            cap.setObjectName("keycap")
-            label = QLabel(text)
-            label.setObjectName("dim")
-            keys.addWidget(cap)
-            keys.addWidget(label)
-            keys.addSpacing(10)
-        keys.addStretch()
         column.addWidget(logo)
         column.addSpacing(6)
         column.addWidget(title)
         column.addSpacing(14)
         column.addLayout(buttons)
-        column.addSpacing(18)
-        column.addLayout(keys)
-        column.addSpacing(8)
+        column.addSpacing(16)
         column.addWidget(self.facts)
         outer.addLayout(column)
         outer.addStretch(4)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(C.CODE))
+        painter.setPen(QPen(QColor(C.LINE_STRONG), 1, Qt.PenStyle.DashLine))
+        below = self.status.height() if self.status.isVisible() else 0
+        painter.drawRect(self.rect().adjusted(16, 16, -17, -17 - below))
+        painter.end()
 
     def show_status(self, text: str, tone: str = "info"):
         self.status.set(text, tone)
@@ -1389,12 +1391,6 @@ class CommitPanel(QWidget):
         layout.setContentsMargins(14, 14, 14, 14)
         layout.setSpacing(10)
         head = QHBoxLayout()
-        head.setSpacing(10)
-        head.addWidget(icon_label("commit", "signal", 18))
-        title = QLabel("Commit")
-        title.setObjectName("bigTitle")
-        head.addWidget(title)
-        head.addSpacing(8)
         self.target = QLabel("")
         self.target.setObjectName("mono")
         self.target.setTextFormat(Qt.TextFormat.RichText)

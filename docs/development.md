@@ -51,7 +51,7 @@ the actual Qt application; the displayed `C:\dev\…` paths are demonstration la
 `python scripts/render_icons.py` rebuilds `app.ico` and `app.png` from `app.svg`
 (48 px and up) and `app-small.svg` (16 to 32 px). The UI icons are SVG paths in
 `icons.py`, tinted per state at paint time. The bundled fonts are Inter for the
-interface and JetBrains Mono NL for code; the NL variant has no ligatures, so `!=`,
+interface and IBM Plex Mono for code. It has no ligatures for operators, so `!=`,
 `->` and `==` stay visible exactly as written.
 
 ## Build a desktop application
@@ -102,7 +102,7 @@ Before announcing a Windows release, check on Windows 10 x64:
 13. Open in editor with Auto, Visual Studio, VS Code and Notepad++ (installer, portable copy chosen
     with Browse); run `Uninstall-Windows.cmd` with the app open and closed
 14. Confirm the Explorer entry reads Open with Patch2Repo on patch files, ZIP archives and folders;
-    toggle each entry in Settings and check Explorer after each save
+    switch each entry in Settings and check Explorer each time the window was closed
 15. Update over a Patch to Repo 1.1 installation; confirm saved repositories and recovery copies
     moved, the old menu entry is gone and only one menu entry is shown
 16. Commit and push to a GitHub repository through Git Credential Manager, once signed in and
@@ -125,7 +125,7 @@ its label changes. Turn on all four switches in Settings, review a disposable pa
 confirm that nothing is written before the main button is clicked.
 
 Open a patch with a README that has images, tables and badges. Compare the formatted view at
-100% and 150% scaling, switch to Raw text and back in the middle of the review, then edit the
+100% and 150% scaling, switch to the raw text and back in the middle of the review, then edit the
 file and confirm the preview follows the cursor.
 
 Open a ZIP with patches for two repositories and click the main button in each tab. Both

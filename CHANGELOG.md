@@ -10,6 +10,12 @@
 - A failed patch no longer stops the other repositories, only later patches for its own. The tab with the problem comes to the front
 - Apply, commit and push start Git about a third less often
 - The status bar counts the finished patches, and the open tab stays in front while **Patch all** runs
+- New design in neutral dark gray with one accent color, IBM Plex Mono for code, and much less text
+- The menu, the code tools and the history are in a narrow bar at the left edge. The repository, the patch and its files share one sidebar, so the code gets more room
+- **Previous**, **Next change** and the change counter sit beside the main button. **Close** takes its place when the patch is done
+- Repositories that do not fit are gray instead of red, and the file filter only appears for longer lists
+- The settings have a list of pages and switches, and need no **Save**. A wrong Git path or editor command no longer discards the other changes
+- The menu lists only what has no button of its own
 
 ## 1.10.4 (2026-12-27)
 

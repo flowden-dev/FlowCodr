@@ -537,7 +537,7 @@ def main():
             painter.setFont(mono(12, True))
             anchors = (
                 tab.next_change.mapTo(window, tab.next_change.rect().topRight()),
-                tab.ack.mapTo(window, QPoint(-18, tab.ack.height() // 2)),
+                tab.ack.mapTo(window, QPoint(4, -8)),
                 tab.apply_button.mapTo(window, tab.apply_button.rect().topRight()),
             )
             for number, center in enumerate(anchors, 1):
@@ -552,7 +552,7 @@ def main():
             shots.append(target)
 
         def save_dialogs():
-            shortcuts = ShortcutsDialog(window, window.shortcut_steps(), window.shortcut_columns())
+            shortcuts = ShortcutsDialog(window, window.shortcut_columns())
             shortcuts.show()
             save("shortcuts.png", shortcuts)
             shortcuts.close()

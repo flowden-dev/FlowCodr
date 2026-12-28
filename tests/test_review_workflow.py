@@ -37,7 +37,7 @@ def test_f8_walks_every_change_across_files_and_tracks_review(qtbot, tmp_path, r
     tab = ready(qtbot, window)
     assert tab._current == 0
     assert 0 in tab._reviewed
-    assert tab.viewed.text() == "1/2 reviewed"
+    assert tab.viewed.text() == "1 / 2"
     tab._step_change(1)
     wait_idle(qtbot, window)
     qtbot.waitUntil(lambda: tab._current == 1 and bool(tab.diff.rendered.changes))
@@ -149,7 +149,8 @@ def test_empty_state_scan_strip_and_dock(qtbot, tmp_path, repo, patch):
     qtbot.waitUntil(lambda: window.idle() and window.engine is not None, timeout=10000)
     assert window.stack.currentWidget() is window.empty
     assert not window.tab_bar.isVisible()
-    assert "1 saved repository" in window.empty.facts.text()
+    assert not window.header.isVisible()
+    assert "1 repository" in window.empty.facts.text()
     path = tmp_path / "sample.patch"
     path.write_bytes(patch.data)
     window.open_path(str(path))

@@ -25,7 +25,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import cancel, icons
-from .components import FileList, FileRow, SearchField, icon_label, mono
+from .components import FileList, FileRow, SearchField, mono
 from .desktop import reveal
 from .engine import read_recovery
 from .jobs import Job
@@ -114,17 +114,12 @@ class HistoryDialog(QDialog):
         layout.setSpacing(12)
         head = QHBoxLayout()
         head.setSpacing(10)
-        head.addWidget(icon_label("history", "signal", 22))
-        title = QLabel("History")
-        title.setObjectName("bigTitle")
-        head.addWidget(title)
+        self.search = SearchField("search", "Search patch, repository, commit or file")
+        self.search.textChanged.connect(self._filter)
+        head.addWidget(self.search, 1)
         self.count = QLabel()
         self.count.setObjectName("count")
         head.addWidget(self.count)
-        head.addSpacing(14)
-        self.search = SearchField("search", "Search for patch, repository, commit or file")
-        self.search.textChanged.connect(self._filter)
-        head.addWidget(self.search, 1)
         layout.addLayout(head)
         self.parts = QSplitter(Qt.Orientation.Vertical)
         self.parts.setChildrenCollapsible(False)
@@ -150,10 +145,6 @@ class HistoryDialog(QDialog):
         self.note.setTextFormat(Qt.TextFormat.PlainText)
         self.note.setWordWrap(True)
         foot.addWidget(self.note, 1)
-        close = QPushButton(icons.icon("x"), " Close")
-        close.setAutoDefault(False)
-        close.clicked.connect(self.reject)
-        foot.addWidget(close)
         layout.addLayout(foot)
         # keeps the buttons as they are while the next entry is looked up in a moment
         self._late = QTimer(self)
@@ -329,7 +320,8 @@ class HistoryDialog(QDialog):
     def _item(self, entry: HistoryEntry) -> QTreeWidgetItem:
         item = QTreeWidgetItem()
         item.setFont(2, mono(9))
-        item.setFont(3, mono(8.75))
+        if entry.commit_id:
+            item.setFont(3, mono(9))
         item.setSizeHint(0, QSize(178, 30))
         self._fill_item(item, entry)
         return item

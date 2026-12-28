@@ -12,7 +12,7 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QLockFile, QObject, Qt, QTimer
-from PySide6.QtGui import QFont, QGuiApplication
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QPalette
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -142,7 +142,7 @@ class TitleBars(QObject):
         if event.type() == QEvent.Type.Show and watched.isWidgetType() and watched.isWindow():
             from .desktop import style_title_bar
 
-            style_title_bar(watched, C.PANEL, C.LINE_STRONG, C.TEXT)
+            style_title_bar(watched, C.BAR, C.LINE_STRONG, C.TEXT)
         return False
 
 
@@ -155,6 +155,21 @@ def configure(app: QApplication) -> None:
     font.setPointSizeF(9.5)
     font.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
     app.setFont(font)
+    palette = app.palette()
+    for role, color in (
+        (QPalette.ColorRole.Window, C.PANEL),
+        (QPalette.ColorRole.Base, C.CODE),
+        (QPalette.ColorRole.AlternateBase, C.PANEL),
+        (QPalette.ColorRole.Button, C.RAISED),
+        (QPalette.ColorRole.WindowText, C.TEXT),
+        (QPalette.ColorRole.Text, C.TEXT),
+        (QPalette.ColorRole.ButtonText, C.TEXT),
+        (QPalette.ColorRole.PlaceholderText, C.FAINT),
+        (QPalette.ColorRole.Highlight, C.SIGNAL_SOFT),
+        (QPalette.ColorRole.HighlightedText, C.TEXT),
+    ):
+        palette.setColor(role, QColor(color))
+    app.setPalette(palette)
     app.setStyleSheet(stylesheet(mono))
     hints = QGuiApplication.styleHints()
     if hasattr(hints, "setColorScheme"):

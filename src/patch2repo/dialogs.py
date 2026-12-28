@@ -13,19 +13,18 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
-    QDialogButtonBox,
     QFileDialog,
     QFontComboBox,
-    QFrame,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
     QLineEdit,
-    QMessageBox,
+    QListWidget,
+    QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
-    QTabWidget,
+    QStackedWidget,
     QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -36,6 +35,7 @@ from PySide6.QtWidgets import (
 from . import __version__, icons
 from .components import (
     Stepper,
+    Switch,
     app_pixmap,
     brief,
     file_tag,
@@ -49,7 +49,7 @@ from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
 from .integration import KIND_LABELS, KINDS
 from .jobs import Job
 from .storage import REPOSITORY_LIMIT, path_key
-from .theme import MONO_FAMILY, C
+from .theme import C, code_family
 
 REPOSITORY_URL = "https://github.com/flowden-dev/Patch2Repo"
 COL_PATH, COL_UPDATES, COL_ONLY = range(3)
@@ -57,12 +57,10 @@ PAGES = ("General", "Commit", "Code-Patcher", "Repositories", "System")
 OPTION_GROUPS = (
     (
         "Before applying",
-        "check-circle",
         (("confirm_when_reviewed", "Auto-confirm review"),),
     ),
     (
         "After applying",
-        "commit",
         (
             ("commit_after_apply", "Commit"),
             ("push_after_commit", "Push"),
@@ -81,17 +79,22 @@ REPORT_SWITCHES = (
 )
 
 
-def _heading(text: str, icon_name: str) -> QWidget:
-    widget = QWidget()
-    row = QHBoxLayout(widget)
-    row.setContentsMargins(0, 6, 0, 0)
-    row.setSpacing(8)
-    row.addWidget(icon_label(icon_name, "signal", 16))
+def _heading(text: str) -> QLabel:
     label = QLabel(text)
     label.setObjectName("cardTitle")
-    row.addWidget(label)
-    row.addStretch()
-    return widget
+    label.setContentsMargins(8, 8, 8, 0)
+    return label
+
+
+def _browse(slot) -> QToolButton:
+    button = QToolButton()
+    button.setIcon(icons.icon("folder", "text"))
+    button.setIconSize(QSize(16, 16))
+    button.setToolTip("Browse")
+    button.setAccessibleName("Browse")
+    button.setCursor(Qt.CursorShape.PointingHandCursor)
+    button.clicked.connect(slot)
+    return button
 
 
 def _note(text: str = "", name: str = "faint") -> QLabel:
@@ -113,12 +116,15 @@ def _wordmark(size: float = 13) -> QLabel:
     return label
 
 
-def _page() -> tuple[QWidget, QVBoxLayout]:
-    page = QWidget()
-    layout = QVBoxLayout(page)
-    layout.setContentsMargins(18, 12, 18, 12)
-    layout.setSpacing(10)
-    return page, layout
+def _fields() -> QGridLayout:
+    """Names at the left, their fields in one column, a small button at the right."""
+    grid = QGridLayout()
+    grid.setContentsMargins(8, 0, 8, 4)
+    grid.setHorizontalSpacing(12)
+    grid.setVerticalSpacing(8)
+    grid.setColumnMinimumWidth(0, 100)
+    grid.setColumnStretch(1, 1)
+    return grid
 
 
 class SettingsDialog(QDialog):
@@ -127,52 +133,50 @@ class SettingsDialog(QDialog):
         self.window = window
         store = window.store
         self.setWindowTitle("Settings")
-        self.setMinimumWidth(700)
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(8, 10, 8, 14)
-        outer.setSpacing(10)
-        self.pages = QTabWidget()
-        self.pages.setDocumentMode(True)
+        self.setMinimumSize(720, 480)
+        outer = QHBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        self.categories = QListWidget()
+        self.categories.setObjectName("categories")
+        self.categories.setFixedWidth(176)
+        self.categories.setIconSize(QSize(16, 16))
+        self.categories.setAccessibleName("Categories")
+        self.pages = QStackedWidget()
+        self.categories.currentRowChanged.connect(self.pages.setCurrentIndex)
+        outer.addWidget(self.categories)
         outer.addWidget(self.pages, 1)
         self.added = False
         self._add_job = None
         self._editor_paths = dict(store.get("editor_paths", {}) or {})
 
-        general, layout = _page()
-        layout.addWidget(_heading("Git", "branch"))
-        git_row = QHBoxLayout()
+        layout = self._add_page("General", "sliders")
+        layout.addWidget(_heading("Git"))
+        git_row = _fields()
         current = window.engine.git.executable if window.engine else ""
         self.git_path = QLineEdit(store.get("git", current) or current)
         self.git_path.setPlaceholderText(
-            "Found automatically when empty"
-            if window.engine
-            else "Git was not found. Choose git.exe with Browse."
+            "Found automatically when empty" if window.engine else "Git not found, choose git.exe"
         )
-        browse = QPushButton(icons.icon("folder"), " Browse…")
-        browse.clicked.connect(self._choose_git)
-        git_row.addWidget(self.git_path, 1)
-        git_row.addWidget(browse)
+        self.git_path.setObjectName("path")
+        git_row.addWidget(QLabel("Path"), 0, 0)
+        git_row.addWidget(self.git_path, 0, 1)
+        git_row.addWidget(_browse(self._choose_git), 0, 2)
         layout.addLayout(git_row)
 
-        layout.addWidget(_heading("Code review", "columns"))
-        grid = QGridLayout()
-        grid.setHorizontalSpacing(10)
-        grid.setVerticalSpacing(8)
+        layout.addWidget(_heading("Code review"))
+        grid = _fields()
         self.code_font = QFontComboBox()
         self.code_font.setFontFilters(QFontComboBox.FontFilter.MonospacedFonts)
-        self.code_font.setCurrentFont(QFont(store.get("code_font", MONO_FAMILY) or MONO_FAMILY))
+        self.code_font.setCurrentFont(QFont(code_family(store.get("code_font"))))
         self.font_size = Stepper(8, 22, store.get("font_size", 11), "pt", "Font size")
         grid.addWidget(QLabel("Font"), 0, 0)
         grid.addWidget(self.code_font, 0, 1)
         grid.addWidget(self.font_size, 0, 2)
-        grid.setColumnStretch(1, 1)
         layout.addLayout(grid)
 
-        layout.addWidget(_heading("Editor", "code"))
-        rows = QGridLayout()
-        rows.setHorizontalSpacing(10)
-        rows.setVerticalSpacing(8)
-        rows.setColumnStretch(1, 1)
+        layout.addWidget(_heading("Editor"))
+        rows = _fields()
         self.editor = QComboBox()
         for key, label in PRESETS:
             self.editor.addItem(label, key)
@@ -181,23 +185,18 @@ class SettingsDialog(QDialog):
         rows.addWidget(self.editor, 0, 1)
         self.editor_command = QLineEdit(store.get("editor_command", ""))
         self.editor_command.setPlaceholderText('"C:\\Tools\\editor.exe" --line {line} "{file}"')
-        self.editor_command.setObjectName("search")
+        self.editor_command.setObjectName("path")
         self.command_label = QLabel("Command")
         rows.addWidget(self.command_label, 1, 0)
         rows.addWidget(self.editor_command, 1, 1)
         self.editor_path = QLineEdit()
+        self.editor_path.setObjectName("path")
         self._found_editor = ""
-        self.editor_browse = QPushButton(icons.icon("folder"), " Browse…")
-        self.editor_browse.clicked.connect(self._choose_editor)
+        self.editor_browse = _browse(self._choose_editor)
         self.program_label = QLabel("Path")
         rows.addWidget(self.program_label, 2, 0)
-        program_row = QHBoxLayout()
-        program_row.setSpacing(10)
-        program_row.addWidget(self.editor_path, 1)
-        program_row.addWidget(self.editor_browse)
-        rows.addLayout(program_row, 2, 1)
-        for part in (grid, rows):
-            part.setColumnMinimumWidth(0, self.fontMetrics().horizontalAdvance("Default editor"))
+        rows.addWidget(self.editor_path, 2, 1)
+        rows.addWidget(self.editor_browse, 2, 2)
         layout.addLayout(rows)
         self.editor_problem = _note(name="warnNote")
         layout.addWidget(self.editor_problem)
@@ -206,26 +205,23 @@ class SettingsDialog(QDialog):
         self.editor_path.textChanged.connect(self._editor_path_changed)
         self.editor_path.editingFinished.connect(self._show_program)
         layout.addStretch()
-        self.pages.addTab(general, icons.icon("sliders"), "General")
 
-        commit, layout = _page()
+        layout = self._add_page("Commit", "commit")
         self.options = {}
         self.report_options = {}
-        for title, icon_name, switches in OPTION_GROUPS:
-            layout.addWidget(_heading(title, icon_name))
+        for title, switches in OPTION_GROUPS:
+            layout.addWidget(_heading(title))
             for key, text in switches:
-                box = QCheckBox(text)
+                box = Switch(text)
                 box.setChecked(store.get(key, key == "copy_commit_on_apply") is True)
                 layout.addWidget(box)
                 self.options[key] = box
                 box.toggled.connect(lambda on, key=key: self._link_options(key, on))
         layout.addStretch()
-        self.pages.addTab(commit, icons.icon("commit"), "Commit")
 
-        reports, layout = _page()
-        layout.addWidget(_heading("Report", "notes"))
+        layout = self._add_page("Code-Patcher", "notes")
         for key, text, tip in REPORT_SWITCHES:
-            box = QCheckBox(text)
+            box = Switch(text)
             box.setToolTip(tip)
             box.setChecked(store.get(key, True) is True)
             layout.addWidget(box)
@@ -234,11 +230,9 @@ class SettingsDialog(QDialog):
         stay.setEnabled(self.report_options["use_reports"].isChecked())
         self.report_options["use_reports"].toggled.connect(stay.setEnabled)
         layout.addStretch()
-        self.pages.addTab(reports, icons.icon("notes"), "Code-Patcher")
 
-        repositories, layout = _page()
-        self.repo_heading = _heading("Repositories", "repo")
-        layout.addWidget(self.repo_heading)
+        layout = self._add_page("Repositories", "repo")
+        self.repo_heading = layout.itemAt(0).widget()
         self.repo_list = QTreeWidget()
         self.repo_list.setObjectName("repoChoices")
         self.repo_list.setMinimumHeight(220)
@@ -262,6 +256,7 @@ class SettingsDialog(QDialog):
         self.repo_note.hide()
         layout.addWidget(self.repo_note)
         repo_buttons = QHBoxLayout()
+        repo_buttons.setSpacing(4)
         self.add_repo = QPushButton(icons.icon("folder-plus"), " Add")
         self.add_repo.setToolTip("Add a repository" if window.engine else "Git not found")
         self.add_repo.setEnabled(window.engine is not None)
@@ -284,25 +279,23 @@ class SettingsDialog(QDialog):
         )
         self._fill_repos()
         self.repo_list.itemChanged.connect(self._repo_ticked)
-        self.pages.addTab(repositories, icons.icon("repo"), "Repositories")
 
-        system, layout = _page()
-        layout.addWidget(_heading("Context menu installation", "plug"))
+        layout = self._add_page("System", "plug")
+        layout.addWidget(_heading("Context menu installation"))
         state, detail = window.integration_state()
         self._menu_installed = state in ("installed", "broken")
-        self._told = False
         self.menu_kinds = {}
         chosen = window.menu_kinds()
         for kind in KINDS:
-            box = QCheckBox(KIND_LABELS[kind])
+            box = Switch(KIND_LABELS[kind])
             box.setChecked(kind in chosen)
             box.setEnabled(sys.platform == "win32")
-            box.clicked.connect(self._tell_when)
             layout.addWidget(box)
             self.menu_kinds[kind] = box
         if state == "broken":
             layout.addWidget(_note(detail, "warnNote"))
         integration = QHBoxLayout()
+        integration.setSpacing(4)
         self.install = QPushButton(
             icons.icon("plug", "signal"), " Repair" if self._menu_installed else " Install"
         )
@@ -315,31 +308,36 @@ class SettingsDialog(QDialog):
             integration.addWidget(button)
         integration.addStretch()
         layout.addLayout(integration)
-        layout.addWidget(_heading("App data", "folder"))
-        data_row = QHBoxLayout()
+        layout.addWidget(_heading("App data"))
+        data_row = _fields()
         path = QLineEdit(str(window.store.folder))
+        path.setObjectName("path")
         path.setReadOnly(True)
         path.setCursorPosition(0)
-        data_row.addWidget(path, 1)
-        data = QPushButton(icons.icon("folder"), " Open folder")
-        data.clicked.connect(window.open_data_folder)
-        data_row.addWidget(data)
+        data = _browse(window.open_data_folder)
+        data.setToolTip("Open folder")
+        data.setAccessibleName("Open folder")
+        data_row.addWidget(QLabel("Path"), 0, 0)
+        data_row.addWidget(path, 0, 1)
+        data_row.addWidget(data, 0, 2)
         layout.addLayout(data_row)
         layout.addStretch()
-        self.pages.addTab(system, icons.icon("plug"), "System")
 
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Save | QDialogButtonBox.StandardButton.Cancel
-        )
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        bottom = QHBoxLayout()
-        bottom.setContentsMargins(18, 0, 18, 0)
-        bottom.addWidget(buttons)
-        outer.addLayout(bottom)
-        if page in PAGES:
-            self.pages.setCurrentIndex(PAGES.index(page))
+        self.categories.setCurrentRow(PAGES.index(page) if page in PAGES else 0)
         self._editor_selected()
+
+    def _add_page(self, name: str, icon_name: str) -> QVBoxLayout:
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(16, 14, 16, 16)
+        layout.setSpacing(4)
+        title = QLabel(name)
+        title.setObjectName("pageTitle")
+        title.setContentsMargins(8, 0, 8, 4)
+        layout.addWidget(title)
+        self.pages.addWidget(page)
+        self.categories.addItem(QListWidgetItem(icons.icon(icon_name), name))
+        return layout
 
     def _link_options(self, key: str, on: bool):
         current = {name: box.isChecked() for name, box in self.options.items()}
@@ -417,12 +415,6 @@ class SettingsDialog(QDialog):
         self.editor_problem.setText(problem)
         self.editor_problem.setVisible(bool(problem))
 
-    def _tell_when(self):
-        """Once per visit: the switches wait for Save."""
-        if self._menu_installed and not self._told:
-            self._told = True
-            QMessageBox.information(self, "Context menu", "The change takes effect after saving.")
-
     def _repo_ticked(self, item, column):
         path = item.data(COL_PATH, Qt.ItemDataRole.UserRole)
         ticked = item.checkState(column) == Qt.CheckState.Checked
@@ -457,8 +449,7 @@ class SettingsDialog(QDialog):
                 item.setForeground(COL_PATH, Qt.GlobalColor.gray)
             self.repo_list.addTopLevelItem(item)
         blocker.unblock()
-        heading = self.repo_heading.findChild(QLabel, "cardTitle")
-        heading.setText(f"Repositories: {len(repos)}")
+        self.repo_heading.setText(f"Repositories: {len(repos)}")
         self.remove_repo.setEnabled(False)
         self.remove_missing.setEnabled(any(not Path(p).is_dir() for p in repos))
 
@@ -499,7 +490,7 @@ class SettingsDialog(QDialog):
         job.start()
 
     def _remember_repo(self, root: Path):
-        """Saved at once like a removal, so Cancel does not take it back."""
+        """Saved at once, like a removal."""
         key = path_key(root)
         known = {path_key(path) for path in self.window.saved_repos()}
         if key not in known:
@@ -613,7 +604,7 @@ class UpdateDialog(QDialog):
             title = f"{single.name} and its server differ"
         else:
             title = f"{single.name} could not be checked"
-        self.setWindowTitle(title)
+        self.setWindowTitle("Updates")
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 18)
         layout.setSpacing(10)
@@ -654,7 +645,7 @@ class UpdateDialog(QDialog):
         self._choice(row, skip, "skip", "commit" if kind == "commit" else "bolt")
         if can_update:
             main = self._choice(row, f"Update and {verb}", "update", "save")
-            main.setObjectName("batch")
+            main.setObjectName("primary")
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         row.addWidget(cancel)
@@ -700,7 +691,7 @@ class UpdateDialog(QDialog):
         return f"The update also changes {_shown(shared)}, so you review the patch once more."
 
     def _choice(self, row, text: str, choice: str, icon_name: str) -> QPushButton:
-        button = QPushButton(icons.icon(icon_name, "signal" if choice == "update" else "dim"), "")
+        button = QPushButton(icons.icon(icon_name, "void" if choice == "update" else "dim"), "")
         button.setText(f" {text}")
         button.setProperty("choice", choice)
         button.clicked.connect(lambda: self._choose(choice))
@@ -813,12 +804,7 @@ class CleanupDialog(QDialog):
         layout.setContentsMargins(18, 16, 18, 16)
         layout.setSpacing(10)
         head = QHBoxLayout()
-        head.setSpacing(10)
-        head.addWidget(icon_label("comment-off", "signal", 22))
-        title = QLabel("New comments")
-        title.setObjectName("bigTitle")
-        head.addWidget(title)
-        head.addSpacing(6)
+        head.setSpacing(4)
         total = sum(len(item.comments) for item in found)
         here = next((item for item in found if item.index == current), None)
         self.file_chip = _chip("file", f"This file  {len(here.comments) if here else 0}")
@@ -869,8 +855,8 @@ class CleanupDialog(QDialog):
         layout.addWidget(self.tree, 1)
         bottom = QHBoxLayout()
         bottom.addStretch()
-        self.remove = QPushButton(icons.icon("comment-off", "signal"), "")
-        self.remove.setObjectName("batch")
+        self.remove = QPushButton(icons.icon("comment-off", "void"), "")
+        self.remove.setObjectName("primary")
         self.remove.clicked.connect(self.accept)
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
@@ -934,7 +920,6 @@ class ProblemDialog(QDialog):
         layout.setSpacing(10)
         head = QHBoxLayout()
         head.setSpacing(10)
-        head.addWidget(icon_label("agent", "signal", 22))
         title = QLabel("What went wrong?")
         title.setObjectName("bigTitle")
         head.addWidget(title)
@@ -959,8 +944,8 @@ class ProblemDialog(QDialog):
         self.clear.clicked.connect(self.editor.clear)
         bottom.addWidget(self.clear)
         bottom.addStretch()
-        self.copy = QPushButton(icons.icon("copy", "signal"), " Copy message")
-        self.copy.setObjectName("batch")
+        self.copy = QPushButton(icons.icon("copy", "void"), " Copy message")
+        self.copy.setObjectName("primary")
         self.copy.setToolTip("Copy the message with the code (Ctrl+Enter)")
         self.copy.clicked.connect(self.accept)
         cancel = QPushButton("Cancel")
@@ -1037,107 +1022,52 @@ class AboutDialog(QDialog):
         bottom.addWidget(credit, 1)
         source = QPushButton(icons.icon("external"), " GitHub")
         source.setToolTip(REPOSITORY_URL)
+        source.setAutoDefault(False)
+        source.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         source.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(REPOSITORY_URL)))
         bottom.addWidget(source)
         layout.addLayout(bottom)
+        self.setFocus()
 
 
-def _keycaps(keys: str) -> QWidget:
-    """One cap per key of a shortcut such as Ctrl+Shift+Tab."""
-    holder = QWidget()
-    row = QHBoxLayout(holder)
-    row.setContentsMargins(0, 0, 0, 0)
-    row.setSpacing(3)
-    for key in keys.split("+"):
-        cap = QLabel({"Return": "Enter", "Down": "↓", "Up": "↑"}.get(key, key))
-        cap.setObjectName("keycap")
-        cap.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        cap.ensurePolished()
-        cap.setFixedSize(max(24, cap.sizeHint().width()), 23)
-        row.addWidget(cap)
-    return holder
+def _keys(keys: str) -> QLabel:
+    names = {"Return": "Enter", "Down": "↓", "Up": "↑"}
+    label = QLabel("+".join(names.get(key, key) for key in keys.split("+")))
+    label.setObjectName("keycap")
+    return label
 
 
 class ShortcutsDialog(QDialog):
-    """The three steps of every patch on top, everything else in aligned rows below."""
+    """Every hotkey in groups, the most used first."""
 
-    ROW_HEIGHT = 32
-    CARD_WIDTH = 366
+    ROW_HEIGHT = 27
 
-    def __init__(self, parent, steps, columns):
+    def __init__(self, parent, columns):
         super().__init__(parent)
         self.setWindowTitle("Keyboard shortcuts")
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 18, 20, 16)
-        layout.setSpacing(12)
-        flow = QHBoxLayout()
-        flow.setSpacing(12)
-        for number, (icon_name, title, detail, keys) in enumerate(steps, 1):
-            flow.addWidget(self._step(number, icon_name, title, detail, keys), 1)
-        layout.addLayout(flow)
-        body = QHBoxLayout()
-        body.setSpacing(12)
-        cards = []
+        body = QHBoxLayout(self)
+        body.setContentsMargins(24, 16, 24, 24)
+        body.setSpacing(40)
         for groups in columns:
-            column = QVBoxLayout()
-            column.setSpacing(12)
+            grid = QGridLayout()
+            grid.setHorizontalSpacing(10)
+            grid.setVerticalSpacing(0)
+            grid.setColumnStretch(1, 1)
+            row = 0
             for title, rows in groups:
-                cards.append(self._group(title, rows))
-                column.addWidget(cards[-1])
-            column.addStretch()
-            body.addLayout(column, 1)
-        layout.addLayout(body)
-        width = max(self.CARD_WIDTH, *(card.sizeHint().width() for card in cards))
-        for card in cards:
-            card.setFixedWidth(width)
-        layout.setSizeConstraint(QVBoxLayout.SizeConstraint.SetFixedSize)
-
-    @staticmethod
-    def _step(number: int, icon_name: str, title: str, detail: str, keys: str) -> QFrame:
-        card = QFrame()
-        card.setObjectName("stepCard")
-        column = QVBoxLayout(card)
-        column.setContentsMargins(14, 12, 14, 12)
-        column.setSpacing(6)
-        head = QHBoxLayout()
-        head.setSpacing(8)
-        count = QLabel(str(number))
-        count.setObjectName("stepNumber")
-        head.addWidget(count)
-        head.addWidget(icon_label(icon_name, "signal", 18))
-        name = QLabel(title)
-        name.setObjectName("stepTitle")
-        head.addWidget(name)
-        head.addStretch()
-        head.addWidget(_keycaps(keys))
-        column.addLayout(head)
-        text = QLabel(detail)
-        text.setObjectName("dim")
-        column.addWidget(text)
-        return card
-
-    def _group(self, title: str, rows) -> QFrame:
-        card = QFrame()
-        card.setObjectName("card")
-        column = QVBoxLayout(card)
-        column.setContentsMargins(14, 10, 14, 6)
-        column.setSpacing(0)
-        heading = QLabel(title)
-        heading.setObjectName("cardTitle")
-        column.addWidget(heading)
-        column.addSpacing(4)
-        for i, (icon_name, text, keys) in enumerate(rows):
-            if i:
-                column.addWidget(rule())
-            line = QWidget()
-            line.setObjectName("shortcutRow")
-            line.setFixedHeight(self.ROW_HEIGHT)
-            row = QHBoxLayout(line)
-            row.setContentsMargins(0, 0, 0, 0)
-            row.setSpacing(10)
-            row.addWidget(icon_label(icon_name, "dim", 16))
-            row.addWidget(QLabel(text))
-            row.addStretch()
-            row.addWidget(_keycaps(keys))
-            column.addWidget(line)
-        return card
+                heading = QLabel(title)
+                heading.setObjectName("cardTitle")
+                heading.setContentsMargins(0, 14 if row else 0, 0, 4)
+                grid.addWidget(heading, row, 0, 1, 3)
+                row += 1
+                for icon_name, text, keys in rows:
+                    label = QLabel(text)
+                    label.setFixedHeight(self.ROW_HEIGHT)
+                    label.setMinimumWidth(max(170, label.sizeHint().width()))
+                    grid.addWidget(icon_label(icon_name), row, 0)
+                    grid.addWidget(label, row, 1)
+                    grid.addWidget(_keys(keys), row, 2, Qt.AlignmentFlag.AlignRight)
+                    row += 1
+            grid.setRowStretch(row, 1)
+            body.addLayout(grid, 1)
+        body.setSizeConstraint(QHBoxLayout.SizeConstraint.SetFixedSize)

@@ -21,7 +21,6 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFileDialog,
-    QGraphicsDropShadowEffect,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -43,11 +42,13 @@ from . import cleanup, helpers, icons
 from .codetools import CodeTools
 from .comparison import Comparison
 from .components import (
+    KIND_ICONS,
     ROLE_BRANCH,
     ROLE_INDEX,
     ROLE_INFO,
     ROLE_STATUS,
     CommitPanel,
+    ElidedLabel,
     FileDelegate,
     NotesView,
     RepoCombo,
@@ -57,8 +58,9 @@ from .components import (
     StatusBanner,
     ToolPalette,
     file_tag,
+    icon_label,
     primary_text,
-    set_labels,
+    rule,
 )
 from .desktop import missing_editor_message, open_in_editor, resolve_editor, reveal
 from .diff import display_text, utf16_length
@@ -95,7 +97,11 @@ from .updates import update as install_update
 from .widgets import DiffView, SourceEditor
 
 TAB_COMPARE, TAB_NOTES, TAB_COMMIT, TAB_SOURCE, TAB_LOG = range(5)
-COMPACT_WIDTH = 1200
+# narrower tabs do not list the steps in the status bar
+COMPACT_WIDTH = 1100
+SIDEBAR_WIDTH = 300
+# with this many files the list gets its filter
+FILTER_FROM = 9
 STAGES = ("review", "applied", "committed", "pushed")
 WORKING = {
     "check": "Checking",
@@ -233,7 +239,6 @@ class ReviewTab(QWidget):
         self.status = StatusBanner(self)
         self.status_label = self.status.label
         self.status.ticked.connect(self._spin)
-        layout.addWidget(self._build_strip())
         self.workspace = self._build_workspace()
         layout.addWidget(self.workspace, 1)
         self.dock = self._build_dock()
@@ -266,46 +271,35 @@ class ReviewTab(QWidget):
         button.clicked.connect(slot)
         return button
 
-    def _build_strip(self):
+    def _build_repository(self, side: QVBoxLayout):
+        """Which repository, at the top of the sidebar."""
         keys = self.host.KEYS
-        strip = QWidget(self)
-        strip.setObjectName("strip")
-        column = QVBoxLayout(strip)
-        column.setContentsMargins(14, 10, 14, 10)
-        column.setSpacing(9)
-        row = QHBoxLayout()
-        row.setSpacing(6)
+        column = QVBoxLayout()
+        column.setContentsMargins(12, 12, 12, 10)
+        column.setSpacing(8)
         self.repos = RepoCombo()
-        self.repos.setMinimumContentsLength(30)
+        self.repos.setMinimumContentsLength(10)
         self.repos.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.repos.setPlaceholderText("Select or add a repository")
         self.repos.setAccessibleName("Repository")
         self.repos.currentIndexChanged.connect(self._repo_changed)
-        row.addWidget(self.repos, 1)
-        self.scan_strip = ScanStrip()
-        self.scan_strip.picked.connect(self._pick_repo)
-        row.addSpacing(4)
-        row.addWidget(self.scan_strip)
-        row.addSpacing(4)
-        self.update_button = QPushButton("")
-        self.update_button.setObjectName("updates")
-        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.update_button.clicked.connect(self._update_clicked)
-        self.update_button.hide()
-        row.addWidget(self.update_button)
+        column.addWidget(self.repos)
+        row = QHBoxLayout()
+        row.setSpacing(2)
+        row.addStrut(26)
         self.add_button = self._tool(
-            "folder-plus", "Add a repository", self.add_repo, "dim", "Add", ""
+            "folder-plus", "Add a repository", self.add_repo, "dim", "", ""
         )
         self.folder_button = self._tool(
-            "folder", "Open the repository folder", self._open_repo, "dim", "Open", ""
+            "folder", "Open the repository folder", self._open_repo, "dim", "", ""
         )
         self.check_button = self._tool(
-            "shield-check", f"Check again ({keys['check']})", self.check, "dim", "Check", ""
+            "shield-check", f"Check again ({keys['check']})", self.check, "dim", "", ""
         )
         self.detect_button = self._tool(
-            "scan", f"Scan saved repositories ({keys['scan']})", self.detect, "dim", "Scan", ""
+            "scan", f"Scan all repositories ({keys['scan']})", self.detect, "dim", "", ""
         )
         self.repo_buttons = (
             self.add_button,
@@ -315,59 +309,54 @@ class ReviewTab(QWidget):
         )
         for button in self.repo_buttons:
             row.addWidget(button)
+        row.addStretch()
+        self.scan_strip = ScanStrip()
+        self.scan_strip.picked.connect(self._pick_repo)
+        self.update_button = QPushButton("")
+        self.update_button.setObjectName("updates")
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.clicked.connect(self._update_clicked)
+        self.update_button.hide()
+        row.addWidget(self.update_button)
         column.addLayout(row)
-        identity = QHBoxLayout()
-        identity.setSpacing(10)
-        self.patch_icon = QLabel()
-        self.patch_icon.setPixmap(
-            icons.pixmap(
-                "archive" if self.source.archive else "patch",
-                "signal",
-                18,
-                self.devicePixelRatioF(),
-            )
-        )
-        identity.addWidget(self.patch_icon)
-        self.patch_label = QLabel("")
+        column.addWidget(self.scan_strip)
+        side.addLayout(column)
+
+    def _build_identity(self, side: QVBoxLayout):
+        """Which patch: its title from the report or its name, and how much it changes."""
+        column = QVBoxLayout()
+        column.setContentsMargins(12, 10, 12, 10)
+        column.setSpacing(3)
+        name = QHBoxLayout()
+        name.setSpacing(8)
+        self.patch_icon = icon_label("archive" if self.source.archive else "patch", "signal")
+        name.addWidget(self.patch_icon)
+        self.patch_label = ElidedLabel("", Qt.TextElideMode.ElideMiddle)
         self.patch_label.setObjectName("patchName")
         self.patch_label.setTextFormat(Qt.TextFormat.PlainText)
-        identity.addWidget(self.patch_label)
-        self.summary = QLabel("")
-        self.summary.setObjectName("patchMeta")
-        identity.addWidget(self.summary)
+        name.addWidget(self.patch_label, 1)
+        column.addLayout(name)
         self.note_title = QLabel("")
         self.note_title.setObjectName("noteTitle")
         self.note_title.setTextFormat(Qt.TextFormat.PlainText)
+        self.note_title.setWordWrap(True)
         self.note_title.hide()
-        identity.addSpacing(6)
-        identity.addWidget(self.note_title, 1)
-        identity.addStretch()
-        self.origin = QLabel("")
-        self.origin.setObjectName("faint")
+        column.addWidget(self.note_title)
+        self.origin = ElidedLabel("", Qt.TextElideMode.ElideMiddle)
+        self.origin.setObjectName("patchLine")
         self.origin.setTextFormat(Qt.TextFormat.PlainText)
-        identity.addWidget(self.origin)
-        column.addLayout(identity)
-        return strip
+        self.origin.hide()
+        column.addWidget(self.origin)
+        side.addLayout(column)
 
-    def _build_workspace(self):
+    def _build_files(self, side: QVBoxLayout):
         keys = self.host.KEYS
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
-        self.splitter.setHandleWidth(1)
-        sidebar = QWidget()
-        sidebar.setObjectName("sidebar")
-        self.splitter.addWidget(sidebar)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(0, 0, 0, 0)
-        side.setSpacing(0)
         head = QHBoxLayout()
-        head.setContentsMargins(14, 12, 14, 8)
-        head.setSpacing(6)
-        title = QLabel("Files")
-        title.setObjectName("section")
-        head.addWidget(title)
-        self.file_count = QLabel("")
-        self.file_count.setObjectName("count")
-        head.addWidget(self.file_count)
+        head.setContentsMargins(12, 10, 12, 6)
+        head.setSpacing(8)
+        self.summary = QLabel("")
+        self.summary.setObjectName("patchMeta")
+        head.addWidget(self.summary)
         head.addStretch()
         self.viewed = QLabel("")
         self.viewed.setObjectName("count")
@@ -375,16 +364,18 @@ class ReviewTab(QWidget):
         side.addLayout(head)
         self.meter = ReviewMeter()
         meter_row = QHBoxLayout()
-        meter_row.setContentsMargins(14, 0, 14, 8)
+        meter_row.setContentsMargins(12, 0, 12, 8)
         meter_row.addWidget(self.meter)
         side.addLayout(meter_row)
-        filter_row = QHBoxLayout()
-        filter_row.setContentsMargins(14, 0, 14, 8)
         self.file_filter = SearchField("filter", f"Filter files ({keys['goto_file']})")
         self.file_filter.textChanged.connect(self._filter_files)
         self.file_filter.returnPressed.connect(self._filter_accept)
+        self.file_filter.hide()
+        filter_row = QHBoxLayout()
+        filter_row.setContentsMargins(12, 0, 12, 0)
         filter_row.addWidget(self.file_filter)
         side.addLayout(filter_row)
+        side.addSpacing(4)
         self.files = QTreeWidget()
         self.files.setObjectName("files")
         self.files.setColumnCount(2)
@@ -406,65 +397,42 @@ class ReviewTab(QWidget):
         self.files.customContextMenuRequested.connect(self._file_menu)
         side.addWidget(self.files, 1)
 
-        main = QWidget()
-        self.splitter.addWidget(main)
-        content = QVBoxLayout(main)
-        content.setContentsMargins(0, 0, 0, 0)
-        content.setSpacing(0)
-        bar = QWidget(main)
+    def _build_file_bar(self, parent):
+        """The file on one line: what happened to it, its name and what can be done with it."""
+        keys = self.host.KEYS
+        bar = QWidget(parent)
         bar.setObjectName("fileBar")
-        bar_row = QHBoxLayout(bar)
-        bar_row.setContentsMargins(14, 9, 14, 7)
-        bar_row.setSpacing(6)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(12, 6, 8, 6)
+        row.setSpacing(8)
         self.kind_badge = QLabel("")
-        self.kind_badge.setObjectName("kindBadge")
+        self.kind_badge.setFixedSize(16, 16)
         self.kind_badge.hide()
-        bar_row.addWidget(self.kind_badge, 0, Qt.AlignmentFlag.AlignVCenter)
-        self.file_dir = QLabel("")
-        self.file_dir.setObjectName("fileDir")
-        self.file_dir.setTextFormat(Qt.TextFormat.PlainText)
-        bar_row.addWidget(self.file_dir)
-        self.file_title = QLabel("Changes will appear here")
+        row.addWidget(self.kind_badge)
+        self.file_title = ElidedLabel("", Qt.TextElideMode.ElideMiddle)
         self.file_title.setObjectName("fileTitle")
         self.file_title.setTextFormat(Qt.TextFormat.PlainText)
-        bar_row.addWidget(self.file_title)
-        bar_row.addStretch()
+        row.addWidget(self.file_title)
+        self.file_dir = ElidedLabel("", Qt.TextElideMode.ElideMiddle)
+        self.file_dir.setObjectName("fileDir")
+        self.file_dir.setTextFormat(Qt.TextFormat.PlainText)
+        row.addWidget(self.file_dir)
+        row.addWidget(self.diff.summary)
+        row.addStretch(1)
         self.mark_button = self._tool(
-            "check-circle",
-            f"Mark file reviewed ({keys['mark']})",
-            self._toggle_mark,
-            "dim",
-            "Reviewed",
-            "",
+            "check-circle", f"Mark file reviewed ({keys['mark']})", self._toggle_mark
         )
         self.mark_button.setCheckable(True)
         self.edit_result_button = self._tool(
-            "edit",
-            f"Edit the result ({keys['edit_result']})",
-            self.edit_result,
-            "dim",
-            "Edit",
-            "",
+            "edit", f"Edit the result ({keys['edit_result']})", self.edit_result
         )
         self.editor_button = self._tool(
-            "code",
-            f"Open in editor ({keys['editor']})",
-            self._open_in_editor,
-            "dim",
-            "Open in editor",
-            "",
+            "code", f"Open in editor ({keys['editor']})", self._open_in_editor
         )
         self.reveal_button = self._tool(
-            "folder-search",
-            f"Show in Explorer ({keys['reveal']})",
-            self._reveal_file,
-            "dim",
-            "Show in Explorer",
-            "",
+            "folder-search", f"Show in Explorer ({keys['reveal']})", self._reveal_file
         )
-        self.copy_path_button = self._tool(
-            "copy", "Copy the file path", self._copy_path, "dim", "Copy path", ""
-        )
+        self.copy_path_button = self._tool("copy", "Copy the file path", self._copy_path)
         self.file_buttons = (
             self.edit_result_button,
             self.mark_button,
@@ -473,103 +441,90 @@ class ReviewTab(QWidget):
             self.copy_path_button,
         )
         for button in self.file_buttons:
-            bar_row.addWidget(button)
-        # its own width never decides about the window, so changing the labels cannot resize it
+            row.addWidget(button)
+        # its own width never decides about the window
         bar.setMinimumWidth(1)
         self.file_bar = bar
-        content.addWidget(bar)
+        return bar
 
-        self.tabs = QTabWidget(main)
-        self.tabs.setDocumentMode(True)
-        content.addWidget(self.tabs, 1)
+    def _build_view_bar(self):
+        """How the comparison is shown, at the right end of the line with the pages."""
+        keys = self.host.KEYS
+        bar = QWidget(self.tabs)
+        bar.setObjectName("viewBar")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(0, 0, 8, 0)
+        row.setSpacing(4)
+        self.find_text = SearchField("search", "Find in code")
+        self.find_text.setFixedWidth(220)
+        self.find_text.returnPressed.connect(self._find)
+        self.find_text.textChanged.connect(lambda: self._show_missing(False))
+        self.find_text.installEventFilter(self)
+        self.find_text.hide()
+        row.addWidget(self.find_text)
+        self.find_button = self._tool("search", f"Find in code ({keys['find']})", self.focus_find)
+        row.addWidget(self.find_button)
+        self.raw_button = self._tool("markdown", f"Raw Markdown text ({keys['raw_text']})", None)
+        self.raw_button.setCheckable(True)
+        self.raw_button.toggled.connect(self.host.set_raw_markdown)
+        self.raw_button.hide()
+        row.addWidget(self.raw_button)
+        self.whitespace_button = self._tool(
+            "pilcrow", f"Show spaces and tabs ({keys['whitespace']})", None
+        )
+        self.whitespace_button.setCheckable(True)
+        self.whitespace_button.toggled.connect(self.host.set_whitespace)
+        row.addWidget(self.whitespace_button)
+        self.encoding = QComboBox()
+        self.encoding.setObjectName("encoding")
+        self.encoding.addItems(["Auto", "utf-8", "cp1252", "cp949", "latin-1", "utf-16"])
+        self.encoding.setToolTip("Text encoding of the preview")
+        self.encoding.setAccessibleName("Text encoding")
+        self.encoding.currentTextChanged.connect(self._encoding_changed)
+        row.addWidget(self.encoding)
+        self.view_bar = bar
+        self.tabs.setCornerWidget(bar, Qt.Corner.TopRightCorner)
+
+    def _build_workspace(self):
+        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter.setHandleWidth(1)
+        sidebar = QWidget()
+        sidebar.setObjectName("sidebar")
+        sidebar.setMinimumWidth(220)
+        self.sidebar = sidebar
+        self.splitter.addWidget(sidebar)
+        side = QVBoxLayout(sidebar)
+        side.setContentsMargins(0, 0, 0, 0)
+        side.setSpacing(0)
+        self._build_repository(side)
+        side.addWidget(rule())
+        self._build_identity(side)
+        side.addWidget(rule())
+        self._build_files(side)
+
+        self.tabs = QTabWidget()
+        self.tabs.setObjectName("pages")
+        self.splitter.addWidget(self.tabs)
+        self.tabs.setIconSize(QSize(14, 14))
         compare = QWidget()
+        compare.setObjectName("content")
         self.tabs.addTab(compare, icons.icon("columns"), "Compare")
         comparison = QVBoxLayout(compare)
         comparison.setContentsMargins(0, 0, 0, 0)
         comparison.setSpacing(0)
-        toolbar_widget = QWidget(compare)
-        toolbar_widget.setObjectName("compareBar")
-        toolbar = QHBoxLayout(toolbar_widget)
-        toolbar.setContentsMargins(14, 7, 14, 7)
-        toolbar.setSpacing(6)
-        self.prev_change = self._tool(
-            "chevron-up",
-            f"Previous change ({keys['prev_change']})",
-            lambda: self._step_change(-1),
-            "text",
-            "Previous",
-            "step",
-        )
-        self.next_change = self._tool(
-            "chevron-down",
-            f"Next change ({keys['next_change']})",
-            lambda: self._step_change(1),
-            "signal",
-            NEXT_LABELS[0],
-            "stepNext",
-        )
-        # the label changes while the user keeps clicking, so the button must not resize
-        self.next_change.ensurePolished()
-        widths = []
-        for label in NEXT_LABELS:
-            self.next_change.setText(f" {label}")
-            widths.append(self.next_change.sizeHint().width())
-        self.next_change.setText(f" {NEXT_LABELS[0]}")
-        self.next_change.setFixedWidth(max(widths))
-        toolbar.addWidget(self.prev_change)
-        toolbar.addWidget(self.next_change)
         self.compare_stack = QStackedWidget(compare)
         self.diff = DiffView(self.compare_stack)
         self.diff.layout().removeWidget(self.diff.summary)
-        toolbar.addWidget(self.diff.summary)
         self.diff.visited.connect(self._change_visited)
         self.diff.moved.connect(self.update_next_label)
-        toolbar.addSpacing(8)
-        self.find_text = SearchField("search", "Find in code")
-        self.find_text.setMaximumWidth(240)
-        self.find_text.returnPressed.connect(self._find)
-        self.find_text.textChanged.connect(lambda: self._show_missing(False))
-        toolbar.addWidget(self.find_text)
-        toolbar.addStretch()
-        self.raw_button = self._tool(
-            "markdown",
-            f"Raw Markdown text ({keys['raw_text']})",
-            None,
-            "signal",
-            "Raw text",
-            "",
-        )
-        self.raw_button.setCheckable(True)
-        self.raw_button.toggled.connect(self.host.set_raw_markdown)
-        self.raw_button.hide()
-        toolbar.addWidget(self.raw_button)
-        self.whitespace_button = self._tool(
-            "pilcrow",
-            f"Show spaces and tabs ({keys['whitespace']})",
-            None,
-            "dim",
-            "Whitespace",
-            "",
-        )
-        self.whitespace_button.setCheckable(True)
-        self.whitespace_button.toggled.connect(self.host.set_whitespace)
-        toolbar.addWidget(self.whitespace_button)
-        self.encoding = QComboBox()
-        self.encoding.addItems(["Auto", "utf-8", "cp1252", "cp949", "latin-1", "utf-16"])
-        self.encoding.setToolTip("Text encoding of the preview")
-        self.encoding.currentTextChanged.connect(self._encoding_changed)
-        toolbar.addWidget(self.encoding)
-        comparison.addWidget(toolbar_widget)
+        comparison.addWidget(self._build_file_bar(compare))
         self.compare_stack.addWidget(self.diff)
         self.compare_stack.addWidget(self._build_edit_page())
         self.tools = CodeTools(self, self.diff)
         self.tools.remarks_changed.connect(self._remarks_changed)
-        code_row = QHBoxLayout()
-        code_row.setContentsMargins(0, 0, 0, 0)
-        code_row.setSpacing(0)
-        code_row.addWidget(self.compare_stack, 1)
-        code_row.addWidget(self._build_palette())
-        comparison.addLayout(code_row, 1)
+        comparison.addWidget(self.compare_stack, 1)
+        self._build_view_bar()
+        self._build_palette()
 
         self.notes_view = NotesView()
         self.notes_view.copy_commit.connect(self._copy_commit)
@@ -582,12 +537,13 @@ class ReviewTab(QWidget):
         self.tabs.addTab(self.commit_panel, icons.icon("commit"), "Commit")
 
         source_page = QWidget()
+        source_page.setObjectName("sourcePage")
         self.tabs.addTab(source_page, icons.icon("file-code"), "Patch")
         source_layout = QVBoxLayout(source_page)
-        source_layout.setContentsMargins(14, 10, 14, 0)
+        source_layout.setContentsMargins(8, 6, 0, 0)
         source_layout.setSpacing(6)
         source_toolbar = QHBoxLayout()
-        source_toolbar.setSpacing(6)
+        source_toolbar.setSpacing(4)
         self.edit_button = self._button("Edit draft", self._edit_draft, "edit")
         self.use_draft = self._button("Check edited draft", self._use_draft, "play", "signal")
         self.discard_draft = self._button("Discard edits", self._discard_draft, "undo")
@@ -599,6 +555,7 @@ class ReviewTab(QWidget):
         self.source_note = QLabel()
         self.source_note.setObjectName("faint")
         self.source_note.setWordWrap(True)
+        self.source_note.setContentsMargins(8, 0, 8, 0)
         source_layout.addWidget(self.source_note)
         self.source_view = QPlainTextEdit()
         self.source_view.setObjectName("source")
@@ -614,8 +571,8 @@ class ReviewTab(QWidget):
         self.tabs.addTab(self.diagnostics, icons.icon("terminal"), "Log")
         self.tabs.currentChanged.connect(self._page_changed)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([300, 1140])
-        self.file_bar.installEventFilter(self)
+        self.splitter.setCollapsible(1, False)
+        self.splitter.setSizes([SIDEBAR_WIDTH, 1140])
         return self.splitter
 
     def _build_palette(self):
@@ -650,9 +607,7 @@ class ReviewTab(QWidget):
             "agent",
             f"Copy a problem for Claude ({keys['agent']})",
             self.copy_for_agent,
-            "signal",
         )
-        return self.palette_bar
 
     def _build_edit_page(self):
         page = QWidget(self.compare_stack)
@@ -703,7 +658,7 @@ class ReviewTab(QWidget):
         dock = QWidget()
         dock.setObjectName("dock")
         bottom = QHBoxLayout(dock)
-        bottom.setContentsMargins(14, 10, 14, 10)
+        bottom.setContentsMargins(12, 8, 12, 8)
         bottom.setSpacing(8)
         self.undo_button = self._button("Undo apply", self.undo_apply, "undo", "warn")
         self.undo_button.setToolTip(f"Undo apply ({keys['undo']})")
@@ -714,12 +669,13 @@ class ReviewTab(QWidget):
         for button in (self.undo_button, self.copy_remarks_button):
             bottom.addWidget(button)
         bottom.addStretch()
-        self.ack = QCheckBox("I have reviewed the changes")
+        self._build_steps(bottom)
+        self.ack = QCheckBox("Changes reviewed")
         self.ack.setObjectName("ack")
         self.ack.setToolTip("Confirm the review (Alt+R)")
         self.ack.stateChanged.connect(self._ack_changed)
         bottom.addWidget(self.ack)
-        bottom.addSpacing(6)
+        bottom.addSpacing(8)
         self.once_button = QPushButton(icons.icon("upload", "signal"), "")
         self.once_button.setObjectName("once")
         self.once_button.setIconSize(QSize(16, 16))
@@ -731,12 +687,10 @@ class ReviewTab(QWidget):
         self.apply_button.setObjectName("primary")
         self.apply_button.setIconSize(QSize(16, 16))
         self.apply_button.clicked.connect(self.primary)
-        self.glow = QGraphicsDropShadowEffect(self.apply_button)
-        self.glow.setColor(QColor(63, 224, 255, 150))
-        self.glow.setBlurRadius(22)
-        self.glow.setOffset(0, 0)
-        self.apply_button.setGraphicsEffect(self.glow)
-        bottom.addWidget(self.apply_button)
+        self.apply_button.setProperty("joined", True)
+        joined = QHBoxLayout()
+        joined.setSpacing(0)
+        joined.addWidget(self.apply_button)
         self.options_button = QToolButton()
         self.options_button.setObjectName("options")
         self.options_button.setIcon(icons.icon("chevron-down", "text"))
@@ -744,9 +698,10 @@ class ReviewTab(QWidget):
         self.options_button.setAccessibleName("Apply options")
         self.options_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.options_button.setMenu(self.host.options_menu)
-        bottom.addWidget(self.options_button)
+        joined.addWidget(self.options_button)
         bottom.addWidget(self.once_button)
-        self.finish_button = QPushButton(icons.icon("x", "text"), " Close")
+        bottom.addLayout(joined)
+        self.finish_button = QPushButton(icons.icon("check", "void"), " Close")
         self.finish_button.setObjectName("finish")
         self.finish_button.setIconSize(QSize(16, 16))
         self.finish_button.clicked.connect(lambda: self.host.finish(self))
@@ -764,23 +719,47 @@ class ReviewTab(QWidget):
         self._shrinking = (
             (self.undo_button, "Undo apply"),
             (self.copy_remarks_button, "Copy comments"),
-            (self.finish_button, "Close"),
         )
         return dock
 
-    def _fit_file_bar(self):
-        """The buttons of the file lose their text when its path needs the room."""
-        shown = self.file_buttons[0].property("labelled")
-        layout = self.file_bar.layout()
-        layout.invalidate()
-        needed = layout.sizeHint().width()
-        if not shown:
-            needed += sum(
-                button.fontMetrics().horizontalAdvance(button.text()) + 11
-                for button in self.file_buttons
-            )
-        fits = self.width() >= COMPACT_WIDTH and needed <= self.file_bar.width()
-        set_labels(self.file_buttons, fits)
+    def _build_steps(self, bottom: QHBoxLayout):
+        """Walking through the changes, close to the button that applies them."""
+        keys = self.host.KEYS
+        self.steps_bar = QWidget()
+        self.steps_bar.setObjectName("steps")
+        row = QHBoxLayout(self.steps_bar)
+        row.setContentsMargins(0, 0, 16, 0)
+        row.setSpacing(4)
+        self.prev_change = self._tool(
+            "chevron-up",
+            f"Previous change ({keys['prev_change']})",
+            lambda: self._step_change(-1),
+            "dim",
+            "Previous",
+            "step",
+        )
+        self.next_change = self._tool(
+            "chevron-down",
+            f"Next change ({keys['next_change']})",
+            lambda: self._step_change(1),
+            "signal",
+            NEXT_LABELS[0],
+            "stepNext",
+        )
+        # the label changes while the user keeps clicking, so the button must not resize
+        self.next_change.ensurePolished()
+        widths = []
+        for label in NEXT_LABELS:
+            self.next_change.setText(f" {label}")
+            widths.append(self.next_change.sizeHint().width())
+        self.next_change.setText(f" {NEXT_LABELS[0]}")
+        self.next_change.setFixedWidth(max(widths))
+        count = self.diff.change_count
+        count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        count.setMinimumWidth(count.fontMetrics().horizontalAdvance("88 / 88") + 8)
+        for part in (self.prev_change, count, self.next_change):
+            row.addWidget(part)
+        bottom.addWidget(self.steps_bar)
 
     def _fit_dock(self):
         """Keep every button of the bottom bar reachable, with icons only if it has to be."""
@@ -1170,7 +1149,6 @@ class ReviewTab(QWidget):
         enabled = enabled and not locked
         self.apply_button.setEnabled(enabled)
         self.apply_button.setToolTip(tip)
-        self.glow.setEnabled(enabled)
         if self.apply_button.text() != f" {text}":
             self.apply_button.setText(f" {text}")
         state = "done" if done else ("applied" if self._applied and not enabled else "")
@@ -1199,16 +1177,21 @@ class ReviewTab(QWidget):
             self.once_button.setEnabled(self.can_go_through() and not locked)
 
     def _update_finish(self):
-        ready = self.finished() or self._settled
+        """Closing takes the place of the main button once nothing is left to do."""
+        elsewhere = self._stage == "applied" and not self._doing and self.commits_elsewhere()
+        ready = self.finished() or self._settled or elsewhere
         if self.finish_button.property("ready") != ready:
             self.finish_button.setProperty("ready", ready)
-            self.finish_button.setIcon(icons.icon("x", "void" if ready else "text", None))
             self.finish_button.style().unpolish(self.finish_button)
             self.finish_button.style().polish(self.finish_button)
         last = self.host.tab_count() <= 1
         self.finish_button.setToolTip(
             f"Close {'Patch2Repo' if last else 'this patch'} ({self.host.KEYS['finish']})"
         )
+        self.finish_button.setVisible(ready)
+        for part in (self.apply_button, self.options_button):
+            part.setVisible(not ready)
+        self.ack.setVisible(not ready and not self._applied)
 
     def _remarks_changed(self):
         count = len(self.tools.remarks)
@@ -1220,7 +1203,8 @@ class ReviewTab(QWidget):
         total = len(self.patch.files) if self.patch else 0
         done = len(self._reviewed) if self.review else 0
         self.meter.set_progress(done, total if self.review else 0)
-        self.viewed.setText(f"{done}/{total} reviewed" if self.review and total else "")
+        self.viewed.setText(f"{done} / {total}" if self.review and total else "")
+        self.viewed.setToolTip("Files reviewed")
         everything = bool(self.review and total and done == total and not self._applied)
         if self.ack.property("ready") != everything:
             self.ack.setProperty("ready", everything)
@@ -2140,6 +2124,7 @@ class ReviewTab(QWidget):
         self.patch_label.setToolTip(f"{self.source.location}\nSHA-256 {patch.digest}")
         origin = self.source.archive.name if self.source.archive else ""
         self.origin.setText(origin)
+        self.origin.setVisible(bool(origin))
         self.origin.setToolTip(self.source.location)
         binary_count = sum(f.binary for f in patch.files)
         files = "file" if len(patch.files) == 1 else "files"
@@ -2152,9 +2137,9 @@ class ReviewTab(QWidget):
             summary += f" &nbsp;&nbsp; {binary_count} binary"
         self.summary.setText(summary)
         self._show_notes_tab()
-        self.file_count.setText(str(len(patch.files)))
         with QSignalBlocker(self.file_filter):
             self.file_filter.clear()
+        self._show_filter()
         with QSignalBlocker(self.files):
             self.files.clear()
             for i, change in enumerate(patch.files):
@@ -2210,6 +2195,10 @@ class ReviewTab(QWidget):
         self.commit_panel.show_files(rows, marks)
 
     def _page_changed(self, index: int):
+        comparing = index == TAB_COMPARE
+        self.view_bar.setVisible(comparing)
+        self.steps_bar.setVisible(comparing)
+        self._controls()
         if index == TAB_SOURCE and self._source_wanted:
             self._fill_source()
             self._controls()
@@ -2330,21 +2319,21 @@ class ReviewTab(QWidget):
             self.kind_badge.hide()
             self.file_dir.setText(message)
             self.file_title.setText("")
-            self._fit_file_bar()
             return
         path = PurePosixPath(change.path)
-        self.kind_badge.setText(change.kind.lower())
-        self.kind_badge.setProperty("kind", change.kind)
-        self.kind_badge.style().unpolish(self.kind_badge)
-        self.kind_badge.style().polish(self.kind_badge)
+        icon, tone = KIND_ICONS.get(change.kind, KIND_ICONS["Modified"])
+        self.kind_badge.setPixmap(icons.pixmap(icon, tone, 16, self.devicePixelRatioF()))
+        self.kind_badge.setToolTip(change.kind)
+        self.kind_badge.setAccessibleName(change.kind)
         self.kind_badge.show()
         folder = str(path.parent)
-        self.file_dir.setText(f"{folder}/" if folder != "." else "")
+        self.file_dir.setText(folder if folder != "." else "")
+        self.file_dir.setToolTip(change.path)
         title = path.name
         if change.kind in ("Renamed", "Copied") and change.old:
             title += f"   ← {change.old}"
         self.file_title.setText(title)
-        self._fit_file_bar()
+        self.file_title.setToolTip(change.path)
 
     def _file_changed(self, current, previous=None):
         if not current or not self.patch:
@@ -2598,13 +2587,27 @@ class ReviewTab(QWidget):
             self.tabs.setCurrentIndex(shown[index])
 
     def focus_filter(self):
+        self._show_filter(True)
         self.file_filter.setFocus()
         self.file_filter.selectAll()
 
     def focus_find(self):
         self.tabs.setCurrentIndex(TAB_COMPARE)
+        self.find_text.show()
+        self.find_button.hide()
         self.find_text.setFocus()
         self.find_text.selectAll()
+
+    def _close_find(self):
+        self.find_text.clear()
+        self.find_text.hide()
+        self.find_button.show()
+        self.diff.setFocus()
+
+    def _show_filter(self, wanted: bool = False):
+        """A short list needs no filter. The hotkey brings it for any list."""
+        many = bool(self.patch) and len(self.patch.files) >= FILTER_FROM
+        self.file_filter.setVisible(wanted or many or bool(self.file_filter.text()))
 
     def _find(self):
         text = self.find_text.text()
@@ -3622,17 +3625,10 @@ class ReviewTab(QWidget):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        wide = self.width() >= COMPACT_WIDTH
-        set_labels(self.repo_buttons, wide)
-        set_labels((self.raw_button, self.whitespace_button), wide)
-        self._fit_file_bar()
         self._update_steps()
         self._fit_dock()
 
     def eventFilter(self, watched, event):
-        if event.type() == QEvent.Type.Resize and watched.objectName() == "fileBar":
-            self._fit_file_bar()
-            return False
         if watched is self.files.viewport() and event.type() == QEvent.Type.MouseButtonPress:
             item = self.files.itemAt(event.position().toPoint())
             if item is not None and self.review:
@@ -3651,5 +3647,11 @@ class ReviewTab(QWidget):
                 return True
             if event.key() == Qt.Key.Key_Escape:
                 self.file_filter.clear()
+                self._show_filter()
+                self.files.setFocus()
+                return True
+        if event.type() == QEvent.Type.KeyPress and watched is self.find_text:
+            if event.key() == Qt.Key.Key_Escape:
+                self._close_find()
                 return True
         return super().eventFilter(watched, event)

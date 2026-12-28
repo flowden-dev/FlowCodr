@@ -4,8 +4,8 @@ import json
 
 import pytest
 from conftest import run
-from PySide6.QtCore import QPoint, Qt
-from PySide6.QtWidgets import QApplication, QFrame, QLabel, QWidget
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QLabel
 from test_review_workflow import two_file_patch, wait_idle
 from test_ui import make_window, ready
 
@@ -200,20 +200,13 @@ def test_settings_have_the_switches_of_the_menu(qtbot, tmp_path, repo, patch):
 def test_shortcut_rows_line_up(qtbot, tmp_path, repo, patch, styled):
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
-    dialog = ShortcutsDialog(window, window.shortcut_steps(), window.shortcut_columns())
+    dialog = ShortcutsDialog(window, window.shortcut_columns())
     qtbot.addWidget(dialog)
     dialog.show()
     QApplication.processEvents()
-    cards = dialog.findChildren(QFrame, "card")
-    assert len(cards) == 6
-    assert len({card.width() for card in cards}) == 1
-    for card in cards:
-        rows = card.findChildren(QWidget, "shortcutRow")
-        starts, ends = set(), set()
-        for row in rows:
-            caps = row.findChildren(QLabel, "keycap")
-            text = next(w for w in row.findChildren(QLabel) if w.text() and w not in caps)
-            starts.add(text.x())
-            ends.add(max(cap.mapTo(row, QPoint(cap.width(), 0)).x() for cap in caps))
-            assert all(cap.width() >= cap.sizeHint().width() for cap in caps)
-        assert len(starts) == len(ends) == 1
+    groups = window.shortcut_columns()
+    keys = dialog.findChildren(QLabel, "keycap")
+    assert len(keys) == sum(len(rows) for column in groups for _, rows in column)
+    # one right edge per column, and no text is cut
+    assert len({label.geometry().right() for label in keys}) == len(groups)
+    assert all(w.width() >= w.sizeHint().width() for w in dialog.findChildren(QLabel))

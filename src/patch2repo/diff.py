@@ -44,6 +44,9 @@ class Rendered:
     formatted: object = None
     # classes and functions with their lines, before and after the patch
     outlines: tuple[tuple, tuple] = ((), ())
+    # size, encoding and line endings before and after, and what is special about them
+    facts: tuple[str, str] = ("", "")
+    remark: str = ""
 
 
 def line_changes(before: str, after: str) -> list[tuple[int, int, int, int]]:
@@ -219,11 +222,16 @@ def render(before: FileState, after: FileState, filename: str, encoding: str = "
         )
     a, enc_a = decode(old, encoding)
     b, enc_b = decode(new, encoding)
-    note = f"Before: {file_description(before, enc_a, a)}   |   After: {file_description(after, enc_b, b)}"
+    facts = file_description(before, enc_a, a), file_description(after, enc_b, b)
+    note = f"Before: {facts[0]}   |   After: {facts[1]}"
+    remarks = []
+    forms = [fact.partition(" · ")[2] for fact in facts]
+    if all(forms) and old and new and forms[0] != forms[1]:
+        remarks.append(f"{forms[0]} → {forms[1]}")
     a, b = a.replace("\r\n", "\n"), b.replace("\r\n", "\n")
     shown_a, shown_b = display_text(a), display_text(b)
     if (shown_a, shown_b) != (a, b):
-        note += " · Control/format characters shown as ⟦U+…⟧ labels"
+        remarks.append("Control/format characters shown as ⟦U+…⟧ labels")
     a, b = shown_a, shown_b
     left = a.removesuffix("\n").split("\n") if a else []
     right = b.removesuffix("\n").split("\n") if b else []
@@ -236,8 +244,10 @@ def render(before: FileState, after: FileState, filename: str, encoding: str = "
             (Line("Code preview exceeds the line/length limit.", None),),
             (Line("Use Patch source and file metadata to inspect this change.", None),),
             (),
-            note,
+            " · ".join([note, *remarks]),
             True,
+            facts=facts,
+            remark=" · ".join(remarks),
         )
     syntax_a, syntax_b = _syntax(a, filename), _syntax(b, filename)
     out_a: list[Line] = []
@@ -269,9 +279,16 @@ def render(before: FileState, after: FileState, filename: str, encoding: str = "
                 )
             )
     if old != new and not starts:
-        note += " · Byte-level or line-ending change; see Patch source"
+        remarks.append("Byte-level or line-ending change; see Patch source")
     if before.mode != after.mode:
-        note += f" · Mode {before.mode:o} → {after.mode:o}"
+        remarks.append(f"Mode {before.mode:o} → {after.mode:o}")
     if len(a) > MAX_SYNTAX_BYTES or len(b) > MAX_SYNTAX_BYTES:
-        note += " · Syntax coloring limited above 512 KiB"
-    return Rendered(tuple(out_a), tuple(out_b), tuple(starts), note)
+        remarks.append("Syntax coloring limited above 512 KiB")
+    return Rendered(
+        tuple(out_a),
+        tuple(out_b),
+        tuple(starts),
+        " · ".join([note, *remarks]),
+        facts=facts,
+        remark=" · ".join(remarks),
+    )

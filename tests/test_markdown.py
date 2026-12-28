@@ -240,7 +240,7 @@ def test_markdown_opens_formatted_and_switches_to_raw(qtbot, tmp_path, repo):
     assert tab.diff.panes.currentIndex() == 2
     text = tab.diff.formatted.toPlainText()
     assert "Opening with bold text." in text and "**" not in text
-    assert tab.diff.change_count.text() == "1 / 3 changes"
+    assert tab.diff.change_count.text() == "1 / 3"
     qtbot.mouseClick(tab.next_change, LEFT)
     assert tab.diff.change_index == 1
     assert not tab._reviewed
@@ -362,7 +362,7 @@ def test_removed_hints_are_gone(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
     settings = SettingsDialog(window)
-    shortcuts = ShortcutsDialog(window, window.shortcut_steps(), window.shortcut_columns())
+    shortcuts = ShortcutsDialog(window, window.shortcut_columns())
     for dialog in (settings, shortcuts):
         qtbot.addWidget(dialog)
         words = " ".join(label.text() for label in dialog.findChildren(QLabel))
