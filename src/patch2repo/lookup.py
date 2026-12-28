@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 
 from . import cancel
 from .diff import decode, line_changes
+from .glance import Glance, glance
 from .symbols import CodeFile, Declaration, family, is_keyword
 
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
@@ -21,6 +22,8 @@ MAX_FILES = 400
 MAX_REFERENCES = 500
 TIME_LIMIT = 6.0
 CACHED_FILES = 160
+# a name in more files than this is not counted while the mouse rests on it
+COUNTED_FILES = 40
 _NATIVE = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp")
 
 
@@ -195,6 +198,36 @@ class Workspace:
         with self._lock:
             return self._describe(place)
 
+    def glance(self, place: Place) -> Glance | None:
+        """What the card over a name shows."""
+        with self._lock:
+            return glance(self, self._describe(place))
+
+    def uses(self, place: Place) -> str:
+        """How often and in how many files a name is used, in a few words."""
+        with self._lock:
+            found = self._describe(place)
+            if not found.declarations:
+                return ""
+            if not found.declarations[0].local:
+                files = sum(1 for path in self._mentions[found.name] if family(path))
+                if files > COUNTED_FILES:
+                    return f"in {files} files"
+            found = self._with_references(found, self.file(place.path, place.after))
+        used = [r for r in found.references if not r.declaration]
+        if not used:
+            return "no uses"
+        count = f"{len(used)}{'+' if found.limited else ''}"
+        files = len({r.path for r in used})
+        words = f"{count} {'use' if count == '1' else 'uses'}"
+        return (
+            words
+            if found.declarations[0].local
+            else f"{words} in {files} files"
+            if files > 1
+            else f"{words} in 1 file"
+        )
+
     def find(self, place: Place) -> Found:
         """The declarations and every reference of the name at a place."""
         with self._lock:
@@ -314,6 +347,7 @@ class Workspace:
         qualifier = re.search(r"([\w>]+)\s*(::)\s*$", head)
         access = re.search(r"([\w$)\]]*)\s*(?:\.|->|\?\.)\s*$", head)
         around = file.around(offset)
+        scopes = bool(re.match(r"\w+\s*::", text[offset : offset + 200]))
         owner = ""
         for scope in around:
             owner = scope.owner or (scope.short if scope.kind == "class" else owner)
@@ -335,6 +369,7 @@ class Workspace:
             bool(qualifier),
             types,
             _included(file),
+            scopes,
         )
 
     def _types_of(self, file: CodeFile, receiver: str, offset: int, after: bool) -> frozenset:
@@ -429,6 +464,8 @@ class Context:
     qualified: bool
     types: frozenset[str]
     included: frozenset[str]
+    # the name stands before "::", so it can only be a class, an enum or a namespace
+    scopes: bool = False
 
     def score(self, d: Declaration, workspace: Workspace) -> int:
         score = 0
@@ -455,6 +492,8 @@ class Context:
             score += 15
         if d.kind == "class":
             score += 10
+        if self.scopes and d.kind in ("class", "enum", "namespace", "alias"):
+            score += 600
         if d.weak:
             score -= 300
         return score

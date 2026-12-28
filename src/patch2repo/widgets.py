@@ -14,6 +14,7 @@ from PySide6.QtGui import (
     QPainter,
     QTextCharFormat,
     QTextCursor,
+    QTextDocument,
     QTextLayout,
     QTextOption,
 )
@@ -292,6 +293,24 @@ class CodeEditor(QPlainTextEdit):
         self.setTextCursor(QTextCursor(self.document().findBlockByNumber(row)))
         self.centerCursor()
 
+    def find_text(self, text: str, stay: bool = False, back: bool = False) -> bool:
+        """The next place of a text, from the start again after the last one."""
+        cursor = self.textCursor()
+        if stay:
+            cursor.setPosition(cursor.selectionStart())
+            self.setTextCursor(cursor)
+        flags = QTextDocument.FindFlag(0)
+        if back:
+            flags |= QTextDocument.FindFlag.FindBackward
+        if self.find(text, flags):
+            return True
+        end = QTextCursor.MoveOperation.End if back else QTextCursor.MoveOperation.Start
+        self.moveCursor(end)
+        if self.find(text, flags):
+            return True
+        self.setTextCursor(cursor)
+        return False
+
     def current_line_number(self) -> int | None:
         """Nearest real line number at the cursor, skipping alignment gaps."""
         row = self.textCursor().blockNumber()
@@ -305,7 +324,8 @@ class CompareEditor(CodeEditor):
     """One side of the comparison: names react to the mouse, lines take comments."""
 
     pointed = Signal(int, int)
-    asked = Signal(str, int, int)
+    # what, row, column, and whether Shift asks for the other tab
+    asked = Signal(str, int, int, bool)
     menu_wanted = Signal(int, int, QPoint)
     remark_wanted = Signal(int)
 
@@ -414,13 +434,14 @@ class CompareEditor(CodeEditor):
         self.pointed.emit(-1, -1)
         if (
             event.button() == Qt.MouseButton.LeftButton
-            and event.modifiers() == Qt.KeyboardModifier.ControlModifier
+            and event.modifiers() & Qt.KeyboardModifier.ControlModifier
             and self.has_names
         ):
             place = self.place_at(event.position().toPoint())
             if place and self.word(*place):
                 self._set_link(None)
-                self.asked.emit("declaration", *place)
+                other = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                self.asked.emit("declaration", *place, other)
                 event.accept()
                 return
         super().mousePressEvent(event)
@@ -602,7 +623,7 @@ class DiffView(QWidget):
     moved = Signal()
     # side, row and column of a name
     pointed = Signal(bool, int, int)
-    asked = Signal(str, bool, int, int)
+    asked = Signal(str, bool, int, int, bool)
     menu_wanted = Signal(bool, int, int, QPoint)
     remark_wanted = Signal(bool, int)
 
@@ -663,7 +684,7 @@ class DiffView(QWidget):
             after = editor is self.right
             bar.picked.connect(partial(self.show_line, after=after, mark=False))
             editor.pointed.connect(partial(self.pointed.emit, after))
-            editor.asked.connect(lambda what, r, c, a=after: self.asked.emit(what, a, r, c))
+            editor.asked.connect(lambda what, r, c, o, a=after: self.asked.emit(what, a, r, c, o))
             editor.menu_wanted.connect(partial(self.menu_wanted.emit, after))
             editor.remark_wanted.connect(partial(self.remark_wanted.emit, after))
             editor.verticalScrollBar().valueChanged.connect(self._scrolled)

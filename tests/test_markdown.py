@@ -14,6 +14,7 @@ from test_ui import make_window, ready
 from patch2repo.diff import render
 from patch2repo.engine import FileState, repository_image
 from patch2repo.formatted import FormattedView
+from patch2repo.keys import shortcut_columns
 from patch2repo.markdown import changed_words, compare, is_markdown, preview
 from patch2repo.patch import Patch
 
@@ -362,7 +363,7 @@ def test_removed_hints_are_gone(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
     settings = SettingsDialog(window)
-    shortcuts = ShortcutsDialog(window, window.shortcut_columns())
+    shortcuts = ShortcutsDialog(window, shortcut_columns())
     for dialog in (settings, shortcuts):
         qtbot.addWidget(dialog)
         words = " ".join(label.text() for label in dialog.findChildren(QLabel))

@@ -14,8 +14,10 @@ from test_ui import make_window, ready
 
 from patch2repo import cancel
 from patch2repo.engine import Engine
+from patch2repo.keys import shortcut_columns
 from patch2repo.notes import REPORT_NAME
 from patch2repo.patch import Patch
+from patch2repo.schedule import may_start
 from patch2repo.storage import Store
 from patch2repo.window import TAB_COMMIT, MainWindow
 
@@ -333,16 +335,16 @@ def endless_scan(monkeypatch):
 
 def test_tab_and_window_close_during_a_scan(qtbot, two, endless_scan):
     window = open_window(qtbot, two.store, two.archive)
-    qtbot.waitUntil(
-        lambda: window.tab_count() == 2 and all(t._job for t in window.tabs()), timeout=10000
-    )
+    qtbot.waitUntil(lambda: window.tab_count() == 2 and window.tabs()[1].busy(), timeout=10000)
     first, second = window.tabs()
+    # the patch in front goes first
+    assert first._job is not None and second._job is None
     started = time.monotonic()
     assert window.close_tab(first)
     assert time.monotonic() - started < 0.5
     assert window.tabs() == [second]
     qtbot.waitUntil(lambda: endless_scan == ["02-beta.patch"] and not window._retired)
-    assert second._job is not None
+    qtbot.waitUntil(lambda: second._job is not None)
     assert window.close()
     assert not window.isVisible()
     assert endless_scan == ["02-beta.patch", "01-alpha.patch"]
@@ -703,11 +705,9 @@ def test_writes_wait_for_other_jobs_on_the_same_repository(tmp_path):
         ([tab(("check", root))], "write", root, True),
         ([tab(("write", root))], "check", root, False),
     ):
-        host = SimpleNamespace(_job=None, _retired={}, tabs=lambda others=others: others)
-        assert MainWindow.may_start(host, object(), kind, target) is allowed
-    ending = SimpleNamespace(_job=None, _retired={1: ("read", root)}, tabs=lambda: [])
-    assert not MainWindow.may_start(ending, object(), "write", root)
-    assert MainWindow.may_start(ending, object(), "read", root)
+        assert may_start(object(), kind, target, others) is allowed
+    assert not may_start(object(), "write", root, [], [("read", root)])
+    assert may_start(object(), "read", root, [], [("read", root)])
     busy = SimpleNamespace(_job=object(), tabs=lambda: [])
     assert not MainWindow.may_start(busy, object(), "read", root)
 
@@ -720,12 +720,11 @@ def test_a_later_patch_waits_from_its_first_step(tmp_path):
         waits_before=lambda other: True,
         target=lambda: root,
     )
-    host = SimpleNamespace(_job=None, _retired={}, tabs=lambda: [earlier])
     committing, checking = SimpleNamespace(_doing="commit"), SimpleNamespace(_doing="")
-    assert not MainWindow.may_start(host, committing, "read", root)
-    assert not MainWindow.may_start(host, committing, "write", root)
-    assert MainWindow.may_start(host, checking, "read", root)
-    assert MainWindow.may_start(host, committing, "read", str(tmp_path / "x"))
+    assert not may_start(committing, "read", root, [earlier])
+    assert not may_start(committing, "write", root, [earlier])
+    assert may_start(checking, "read", root, [earlier])
+    assert may_start(committing, "read", str(tmp_path / "x"), [earlier])
 
 
 def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):
@@ -739,7 +738,7 @@ def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):
     labels = [b.text().strip() for b in about.findChildren(QPushButton)]
     assert labels == ["GitHub"]
     assert not any("Review a Git patch" in label.text() for label in about.findChildren(QLabel))
-    shortcuts = ShortcutsDialog(window, window.shortcut_columns())
+    shortcuts = ShortcutsDialog(window, shortcut_columns())
     qtbot.addWidget(shortcuts)
     assert not shortcuts.findChildren(QDialogButtonBox)
     settings = SettingsDialog(window, "System")
@@ -788,7 +787,7 @@ def test_edit_the_result_and_save_it_into_the_patch(qtbot, tmp_path, repo, patch
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
     tab.ack.setChecked(True)
-    qtbot.keyClick(window, Qt.Key.Key_F2)
+    qtbot.keyClick(window, Qt.Key.Key_F2, Qt.KeyboardModifier.ControlModifier)
     assert tab._editing is not None
     assert tab.compare_stack.currentIndex() == 1
     assert not tab.apply_button.isEnabled()

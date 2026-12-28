@@ -10,6 +10,7 @@ from test_ui import make_window, ready
 
 from patch2repo.dialogs import ShortcutsDialog
 from patch2repo.history import HistoryDialog
+from patch2repo.keys import shortcut_columns
 from patch2repo.review import TAB_COMMIT, TAB_COMPARE, TAB_NOTES
 from patch2repo.window import KEYS
 
@@ -66,7 +67,7 @@ def test_apply_first_then_commit_and_push_here(qtbot, tmp_path, repo, patch, rem
     applied(qtbot, window, tab)
     head = run(repo, "rev-parse", "HEAD")
     assert tab.once_button.text().strip() == "Commit and push"
-    qtbot.keyClick(window, Qt.Key.Key_Return, Qt.KeyboardModifier.AltModifier)
+    qtbot.keyClick(window, Qt.Key.Key_F4)
     qtbot.waitUntil(lambda: tab.stage == "pushed" and window.idle(), timeout=15000)
     assert run(repo, "rev-parse", "HEAD~1") == head
     entry = window.store.history()[0]
@@ -315,11 +316,9 @@ def test_every_shortcut_is_unique_and_in_the_window(qtbot, tmp_path, repo, patch
     ready(qtbot, window)
     values = list(KEYS.values())
     assert len(values) == len(set(values))
-    listed = {
-        keys for column in window.shortcut_columns() for _, rows in column for _, _, keys in rows
-    }
+    listed = {keys for column in shortcut_columns() for _, rows in column for _, _, keys in rows}
     assert set(KEYS.values()) - {KEYS["help"]} <= listed
-    dialog = ShortcutsDialog(window, window.shortcut_columns())
+    dialog = ShortcutsDialog(window, shortcut_columns())
     qtbot.addWidget(dialog)
     dialog.show()
     assert dialog.width() <= 1280

@@ -1,13 +1,15 @@
 # Validation
 
-This record describes local checks for version **1.10.6** on **2026-12-28**.
+This record describes local checks for version **1.11.0** on **2026-12-28**.
 It does not represent a hosted CI run or native Windows acceptance.
 
 | Check | Result |
 | --- | --- |
 | Environment | Python 3.13 and 3.11, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
-| Regression suite | 923 passed; 2 skipped, on both Python versions |
-| Random use of the window | 3,800 random clicks and keys on patches for two repositories, while files and commits changed outside and helper processes were ended: no error, no hang, no damaged repository |
+| Regression suite | 956 passed; 2 skipped, on both Python versions |
+| Random use of the window | 4,500 random clicks and keys on patches for two repositories, while files and commits changed outside and helper processes were ended: no error, no hang, no damaged repository |
+| Opening a ZIP with 16 patches and 20 saved repositories | First patch readable after 1.4 seconds, 2.2 with 1.10.6. Longest pause 0.15 seconds, 0.34 with 1.10.6. All patches checked after 5.1 seconds, 3.9 with 1.10.6 |
+| Card over a name | 14,000 random names in system headers and the Python library: no error, at most 10 lines of code |
 | **Patch all** in 8 repositories whose push takes 1.5 seconds | 2.4 seconds, 15.1 seconds with 1.10.4 |
 | Longest pause of the window during apply, commit and push | 0.04 seconds |
 | Apply, commit and push of 14 large files | 4 seconds |
@@ -41,7 +43,7 @@ across files and patches, review progress, opt-in confirmation, the one-click ap
 commit and push run, formatted Markdown and its raw text switch, the status bar during a slow and a failed push,
 a patch that does not fit while the server is still being asked, row order, the rail, icon buttons and tooltips,
 the confirmation after a push and the patch that comes next,
-patch tabs, ZIP bundles and folders, undo and its refusals, the history, declarations and references with their window,
+patch tabs, ZIP bundles and folders, undo and its refusals, the history, the card over a name, inspector tabs with their history, the order in which patches are checked, hotkeys that start over at the end,
 the settings window, helper processes that end or never start, work in one repository during a push to another, review comments, comment removal, messages for an agent,
 delivery report parsing and order, commits that leave other staged work alone,
 commit plans with local edits, later edits and ignored files, hook rejections,

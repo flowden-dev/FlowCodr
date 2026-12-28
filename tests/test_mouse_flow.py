@@ -12,6 +12,7 @@ from test_ui import make_window, ready
 from patch2repo.components import SearchField, primary_text
 from patch2repo.dialogs import SettingsDialog, ShortcutsDialog
 from patch2repo.integration import MENU_TEXT
+from patch2repo.keys import shortcut_columns
 from patch2repo.notes import REPORT_NAME
 from patch2repo.theme import stylesheet
 from patch2repo.window import OPTIONS
@@ -200,11 +201,11 @@ def test_settings_have_the_switches_of_the_menu(qtbot, tmp_path, repo, patch):
 def test_shortcut_rows_line_up(qtbot, tmp_path, repo, patch, styled):
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
-    dialog = ShortcutsDialog(window, window.shortcut_columns())
+    dialog = ShortcutsDialog(window, shortcut_columns())
     qtbot.addWidget(dialog)
     dialog.show()
     QApplication.processEvents()
-    groups = window.shortcut_columns()
+    groups = shortcut_columns()
     keys = dialog.findChildren(QLabel, "keycap")
     assert len(keys) == sum(len(rows) for column in groups for _, rows in column)
     # one right edge per column, and no text is cut

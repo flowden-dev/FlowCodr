@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## 1.11.0 (2026-12-28)
+
+### Added
+
+- The card over a name shows the class, the number of an enum value, the comment, the lines around the declaration, the body of a short function, both the definition and the header, and how often the name is used
+- When the patch changes a declaration, the card shows the old one in red. This includes enum values that get another number because of a new value above them
+- **Inspector**: declarations and references open in tabs behind **Log**. Several can be open, each has its own history and can be closed, and they stay while you look at other pages. Every question can go to a new tab or to an open one
+- The card and the search in the file also work inside an inspector
+- Names can be looked up in patches that are already applied
+- A short note over the code when a hotkey starts over at the first patch, file or change
+
+### Changed
+
+- New hotkeys: F1 and F2 for the previous and next patch, F3 for **Patch all**, F4 to apply, commit and push this patch, F5 and F6 for the changes of a file, F7 and F8 for the files, Ctrl+1 to Ctrl+9 for the patches
+- Other hotkeys moved: Alt+1 to Alt+9 for the pages, Ctrl+F1 for the shortcuts, Ctrl+F2 to edit the result, Ctrl+F5 to check, Ctrl+F6 to scan, Ctrl+F7 and Ctrl+F8 to go through the changes of all files
+- F4 asks once when the review is not confirmed
+- The patch in front is checked first, the others follow a few at a time. The window stays responsive while a ZIP with many patches opens
+- Settings can be opened while patches are checked
+- The window for declarations and references is gone
+
+### Fixed
+
+- A name before `::` leads to the class instead of its constructor
+- A repository that is added during a scan is no longer left out of it
+
 ## 1.10.6 (2026-12-28)
 
 ### Added

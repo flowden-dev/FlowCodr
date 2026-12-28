@@ -69,11 +69,7 @@ def test_one_click_and_enter_do_everything(qtbot, tmp_path, parts, answer):  # n
 def test_notes_keep_the_window_open(qtbot, tmp_path, parts, answer):  # noqa: F811
     window = start(qtbot, parts[1], parts[0], count=2)
     answer()
-    qtbot.keyClick(
-        window,
-        Qt.Key.Key_Return,
-        Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
-    )
+    qtbot.keyClick(window, Qt.Key.Key_F3)
     qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=30000)
     assert window.isVisible()
     assert window.current_tab().tabs.currentIndex() == TAB_NOTES

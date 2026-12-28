@@ -1,17 +1,17 @@
 """Looking up names, review comments, comment removal and messages in a patch tab."""
 
+import re
 import zipfile
 
 import pytest
 from conftest import run
-from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
-from PySide6.QtGui import QMouseEvent
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QMenu
 from test_mouse_flow import report
 from test_review_workflow import wait_idle
 from test_ui import make_window, ready
 
-from patch2repo import codetools, dialogs, peek
+from patch2repo import codetools, dialogs, inspector
 from patch2repo.dialogs import CleanupDialog, ProblemDialog
 from patch2repo.patch import Patch
 from patch2repo.review import TAB_COMPARE, TAB_LOG
@@ -91,247 +91,282 @@ def spot(tab, needle, after=True):
 
 
 def answered(tab):
-    popup = tab.tools.popup
-    return popup is not None and popup.found is not None and not tab.tools._jobs
+    page = tab.tools.inspectors.current()
+    return page is not None and page.found is not None and not tab.tools._jobs
 
 
-def look_up(qtbot, tab, what, needle, after=True):
+def look_up(qtbot, tab, what, needle, after=True, other=False):
+    """Ask for a name of the comparison. The answer is on an inspector page."""
     row, column = spot(tab, needle, after)
-    tab.tools.look_up(what, after, row, column + 1)
+    tab.tools.look_up(what, after, row, column + 1, other)
     qtbot.waitUntil(lambda: answered(tab), timeout=10000)
-    return tab.tools.popup
+    return tab.tools.inspectors.current()
 
 
 # names
 
 
-def test_declaration_popup_opens_and_closes_with_a_key(qtbot, window):
+def test_a_name_opens_an_inspector_behind_the_log(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "declaration", "total +=")
-    assert popup.isVisible()
-    assert popup.found.declarations[0].signature == "int total = 0"
-    assert popup.code.lines[popup.code.textCursor().blockNumber()].text.strip() == "int total = 0;"
-    qtbot.keyClick(popup.code, Qt.Key.Key_Escape)
-    assert not popup.isVisible()
+    page = look_up(qtbot, tab, "declaration", "total +=")
+    assert tab.tabs.currentWidget() is page
+    assert tab.tabs.currentIndex() == TAB_LOG + 1
+    assert tab.tabs.tabText(TAB_LOG + 1) == "total"
+    assert page.found.declarations[0].signature == "int total = 0"
+    assert page.code.lines[page.code.textCursor().blockNumber()].text.strip() == "int total = 0;"
+    # Esc leads back to the comparison and the page stays
+    qtbot.keyClick(page.code, Qt.Key.Key_Escape)
     assert tab.tabs.currentIndex() == TAB_COMPARE
     assert tab.current_change().path == "hub.cpp"
+    qtbot.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+    assert tab.tabs.currentWidget() is page
+    assert page.found.name == "total"
+
+
+def test_every_question_from_the_comparison_gets_its_own_page(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    first = look_up(qtbot, tab, "declaration", "total +=")
+    second = look_up(qtbot, tab, "references", "record")
+    pages = tab.tools.inspectors
+    assert pages.pages == [first, second]
+    assert (first.found.name, second.found.name) == ("total", "record")
+    # or it goes to the page that was used last
+    tab.tabs.setCurrentWidget(first)
+    third = look_up(qtbot, tab, "declaration", "record", other=True)
+    assert third is first
+    assert [step.found.name for step in first.steps] == ["total", "record"]
+    assert [step.found.name for step in second.steps] == ["record"]
+    assert tab.tabs.tabToolTip(TAB_LOG + 1).startswith("Inspector Hub::record (Alt+")
+
+
+def test_pages_are_closed_one_by_one(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    pages = tab.tools.inspectors
+    first = look_up(qtbot, tab, "declaration", "total +=")
+    second = look_up(qtbot, tab, "declaration", "record")
+    third = look_up(qtbot, tab, "references", "record")
+    bar = tab.tabs.tabBar()
+    close = bar.tabButton(tab.tabs.indexOf(second), bar.ButtonPosition.RightSide)
+    qtbot.mouseClick(close, LEFT)
+    assert pages.pages == [first, third]
+    assert tab.tabs.currentWidget() is third
+    qtbot.mouseClick(
+        bar, Qt.MouseButton.MiddleButton, pos=bar.tabRect(tab.tabs.indexOf(third)).center()
+    )
+    assert pages.pages == [first]
+    assert tab.tabs.currentWidget() is first
+    # the hotkey closes the page, not the patch
+    qtbot.keyClick(window, Qt.Key.Key_W, Qt.KeyboardModifier.ControlModifier)
+    assert pages.pages == [] and pages.last is None
+    assert tab.tabs.currentIndex() == TAB_COMPARE
+    assert window.tab_count() == 1
+    assert tab.tabs.count() == TAB_LOG + 1
+
+
+def test_the_number_of_pages_has_a_limit(qtbot, window, monkeypatch):
+    monkeypatch.setattr(inspector, "MAX_INSPECTORS", 2)
+    tab = show(qtbot, window, "hub.cpp")
+    look_up(qtbot, tab, "declaration", "total +=")
+    last = look_up(qtbot, tab, "declaration", "record")
+    assert look_up(qtbot, tab, "references", "total +=") is last
+    assert len(tab.tools.inspectors.pages) == 2
 
 
 def test_references_mark_what_the_patch_leaves_alone(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "references", "record")
-    assert popup.untouched_chip.text().strip() == "1 not changed"
+    page = look_up(qtbot, tab, "references", "record")
+    assert page.untouched_chip.text().strip() == "1 not changed"
     # it starts at the forgotten caller
-    assert popup.current().path == "main.cpp"
-    popup.untouched_chip.click()
-    assert [u.path for u in popup._references()] == ["main.cpp"]
-    assert "1 more in comments and text" not in popup.extra.text()
+    assert page.current().path == "main.cpp"
+    page.untouched_chip.click()
+    assert [u.path for u in page._references()] == ["main.cpp"]
+    assert "1 more in comments and text" not in page.extra.text()
     # main.cpp is not part of the patch, so there is nothing to jump to
-    assert not popup.go_button.isEnabled()
-    assert popup.editor_button.isEnabled()
+    assert not page.go_button.isEnabled()
+    assert page.editor_button.isEnabled()
 
 
 def test_a_key_switches_between_declaration_and_references(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "declaration", "record")
-    name = popup.found.name
-    popup._asked("references")
+    page = look_up(qtbot, tab, "declaration", "record")
+    for key, mode in (
+        (Qt.KeyboardModifier.ShiftModifier, "references"),
+        (Qt.KeyboardModifier.NoModifier, "declaration"),
+    ):
+        qtbot.keyClick(page.code, Qt.Key.Key_F12, key)
+        qtbot.waitUntil(lambda: answered(tab), timeout=10000)
+        assert (page.mode, page.found.name) == (mode, "record")
+    assert tab.tools.inspectors.pages == [page]
+    # with Ctrl the same name goes on a page of its own
+    control = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
+    qtbot.keyClick(page.code, Qt.Key.Key_F12, control)
     qtbot.waitUntil(lambda: answered(tab), timeout=10000)
-    assert (popup.mode, popup.found.name) == ("references", name)
-    popup._asked("declaration")
-    qtbot.waitUntil(lambda: answered(tab), timeout=10000)
-    assert (popup.mode, popup.found.name) == ("declaration", name)
+    assert len(tab.tools.inspectors.pages) == 2
+    assert tab.tools.inspectors.current().mode == "references"
+    assert page.mode == "declaration"
 
 
-def test_following_names_inside_the_popup_and_back(qtbot, window):
+def shown_code(qtbot, page):
+    qtbot.waitUntil(lambda: bool(page.code.lines) and page.pages.currentIndex() == 0)
+
+
+def follow(qtbot, tab, needle, what="declaration", other=False):
+    """Look up a name inside the inspector, like a click with Ctrl."""
+    page = tab.tools.inspectors.current()
+    shown_code(qtbot, page)
+    row = next(i for i, line in enumerate(page.code.lines) if needle in line.text)
+    page.ask(what, row, page.code.lines[row].text.index(needle) + 1, other)
+    qtbot.waitUntil(lambda: answered(tab), timeout=10000)
+    return tab.tools.inspectors.current()
+
+
+def test_following_names_and_back(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "declaration", "total +=")
-    qtbot.waitUntil(lambda: bool(popup.code.lines) and popup.pages.currentIndex() == 0)
-    row = next(i for i, line in enumerate(popup.code.lines) if "class Hub" in line.text)
-    popup._asked("references", row, 7)
-    qtbot.waitUntil(lambda: answered(tab) and popup.found.name == "Hub", timeout=10000)
-    assert popup.back_button.isEnabled()
-    popup.back()
-    qtbot.waitUntil(lambda: popup.found.name == "total")
+    page = look_up(qtbot, tab, "declaration", "total +=")
+    assert follow(qtbot, tab, "Hub", "references") is page
+    assert page.found.name == "Hub"
+    page.back()
+    qtbot.waitUntil(lambda: page.found.name == "total")
     # a keyword leads nowhere and keeps the place
-    qtbot.waitUntil(lambda: bool(popup.code.lines) and popup.pages.currentIndex() == 0)
-    popup._asked("declaration", row, 1)
-    qtbot.waitUntil(lambda: "part of the language" in popup.extra.text(), timeout=10000)
-    assert popup.found.name == "total"
+    shown_code(qtbot, page)
+    row = next(i for i, line in enumerate(page.code.lines) if "class Hub" in line.text)
+    page.ask("declaration", row, 1)
+    qtbot.waitUntil(lambda: "part of the language" in page.extra.text(), timeout=10000)
+    assert page.found.name == "total"
+    # a new page leaves this one as it is
+    other = follow(qtbot, tab, "Hub", other=True)
+    assert other is not page
+    assert (page.found.name, other.found.name) == ("total", "Hub")
 
 
-def follow(qtbot, tab, needle, what="declaration"):
-    """Look up a name inside the small window, like a click with Ctrl."""
-    popup = tab.tools.popup
-    qtbot.waitUntil(lambda: bool(popup.code.lines) and popup.pages.currentIndex() == 0)
-    row = next(i for i, line in enumerate(popup.code.lines) if needle in line.text)
-    popup._asked(what, row, popup.code.lines[row].text.index(needle) + 1)
-    qtbot.waitUntil(lambda: answered(tab), timeout=10000)
+def arrows(page) -> tuple[bool, bool]:
+    return page.back_button.isEnabled(), page.forward_button.isEnabled()
 
 
-def arrows(popup) -> tuple[bool, bool]:
-    return popup.back_button.isEnabled(), popup.forward_button.isEnabled()
-
-
-def test_back_and_forward_through_the_names(qtbot, window):
+def test_every_page_keeps_its_own_history(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "references", "record")
-    assert arrows(popup) == (False, False)
-    popup.list.setCurrentRow(popup.list.count() - 1)
-    row = popup.list.currentRow()
+    page = look_up(qtbot, tab, "references", "record")
+    assert arrows(page) == (False, False)
+    assert not page.history_button.isEnabled()
+    page.list.setCurrentRow(page.list.count() - 1)
+    row = page.list.currentRow()
     follow(qtbot, tab, "Hub")
-    assert (popup.found.name, popup.mode) == ("Hub", "declaration")
-    assert arrows(popup) == (True, False)
-    qtbot.mouseClick(popup.back_button, LEFT)
+    assert (page.found.name, page.mode) == ("Hub", "declaration")
+    assert arrows(page) == (True, False)
+    qtbot.mouseClick(page.back_button, LEFT)
     # the first name comes back as it was left
-    assert (popup.found.name, popup.mode, popup.list.currentRow()) == ("record", "references", row)
-    assert arrows(popup) == (False, True)
-    qtbot.keyClick(popup, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
-    assert popup.found.name == "Hub"
-    qtbot.mouseClick(popup.code.viewport(), Qt.MouseButton.BackButton)
-    assert popup.found.name == "record"
-    popup.close()
-    # a new name from the comparison goes behind the current one
-    popup = look_up(qtbot, tab, "declaration", "total +=")
-    assert [step.found.name for step in popup.steps] == ["record", "total"]
-    assert arrows(popup) == (True, False)
-    # the same name again is not a new step
-    popup.close()
-    popup = look_up(qtbot, tab, "references", "total +=")
-    assert [step.found.name for step in popup.steps] == ["record", "total"]
-    assert popup.mode == "references"
-    popup.close()
+    assert (page.found.name, page.mode, page.list.currentRow()) == ("record", "references", row)
+    assert arrows(page) == (False, True)
+    qtbot.keyClick(page.list, Qt.Key.Key_Right, Qt.KeyboardModifier.AltModifier)
+    assert page.found.name == "Hub"
+    qtbot.mouseClick(page.code.viewport(), Qt.MouseButton.BackButton)
+    assert page.found.name == "record"
+    menu = page.history_button.menu()
+    page._fill_history(menu)
+    assert [action.text() for action in menu.actions()] == ["Hub", "Hub::record"]
+    menu.actions()[0].trigger()
+    assert page.found.name == "Hub"
+    # another page starts with an empty history
+    assert arrows(look_up(qtbot, tab, "declaration", "total +=")) == (False, False)
 
 
 def test_a_word_without_a_name_keeps_the_way_back(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
-    look_up(qtbot, tab, "declaration", "record").close()
+    page = look_up(qtbot, tab, "declaration", "record")
     row, column = spot(tab, "void")
-    tab.tools.look_up("declaration", True, row, column + 1)
-    popup = tab.tools.popup
-    qtbot.waitUntil(lambda: not tab.tools._jobs and not popup._timer.isActive(), timeout=10000)
-    assert popup.found is None
-    assert arrows(popup) == (True, False)
-    popup.back()
-    assert popup.found.name == "record"
-    popup.close()
+    tab.tools.look_up("declaration", True, row, column + 1, True)
+    qtbot.waitUntil(lambda: not tab.tools._jobs and not page.searching(), timeout=10000)
+    assert page.found.name == "record"
+    assert "part of the language" in page.extra.text()
 
 
-def test_the_window_for_names_is_large_and_shows_more_code_than_list(qtbot, window):
+def test_the_list_keeps_its_width(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "references", "record")
-    room = window.frameGeometry().intersected(window.screen().availableGeometry())
-    assert popup.width() > room.width() * 0.8
-    assert popup.height() > room.height() * 0.75
-    assert room.contains(popup.geometry())
-    places, code = popup.body.sizes()
-    assert code > 1.5 * places
-    size = popup.size()
-    popup.show_mode("declaration")
-    assert popup.size() == size
-    popup.close()
-
-
-def drag(qtbot, grip, by):
-    start = QPoint(grip.width() // 2, grip.height() // 2)
-    qtbot.mousePress(grip, LEFT, pos=start)
-    event = QMouseEvent(
-        QEvent.Type.MouseMove,
-        QPointF(start + by),
-        QPointF(grip.mapToGlobal(start) + by),
-        LEFT,
-        LEFT,
-        Qt.KeyboardModifier.NoModifier,
-    )
-    QApplication.sendEvent(grip, event)
-    qtbot.mouseRelease(grip, LEFT, pos=start)
-
-
-def test_the_window_for_names_stays_where_the_user_put_it(qtbot, window):
-    tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "references", "record")
-    before = popup.geometry()
-    head = popup.close_button.parentWidget()
-    drag(qtbot, head, QPoint(-40, 25))
-    assert popup.geometry() == before.translated(-40, 25)
-    grips = {grip.edges: grip for grip in popup.grips}
-    drag(qtbot, grips[Qt.Edge.RightEdge | Qt.Edge.BottomEdge], QPoint(-50, -90))
-    assert popup.geometry() == before.translated(-40, 25).adjusted(0, 0, -50, -90)
-    drag(qtbot, grips[Qt.Edge.LeftEdge], QPoint(-20, 0))
-    # it never gets too small to use
-    drag(qtbot, grips[Qt.Edge.TopEdge], QPoint(0, 5000))
-    assert popup.height() == popup.minimumHeight()
-    drag(qtbot, grips[Qt.Edge.TopEdge], QPoint(0, -200))
-    popup.body.moveSplitter(280, 1)
-    area, places = popup.geometry(), popup.body.sizes()[0]
-    popup.close()
-    assert look_up(qtbot, tab, "declaration", "total +=").geometry() == area
-    tab.tools.popup.close()
+    page = look_up(qtbot, tab, "references", "record")
+    page.body.moveSplitter(280, 1)
+    width = page.body.sizes()[0]
+    assert abs(width - 280) < 5
+    assert abs(look_up(qtbot, tab, "references", "total +=").body.sizes()[0] - width) < 5
     qtbot.waitUntil(window.idle, timeout=10000)
     # also after a restart
     again = MainWindow(Store(window.store.folder), "")
     qtbot.addWidget(again)
-    assert again.place("names", 5) == (area.x(), area.y(), area.width(), area.height(), places)
+    assert again.place("inspector", 1) == (width,)
 
 
-@pytest.mark.parametrize("saved", [[-9000, -9000, 900, 600, 300], ["a"], None, [1, 2, 3]])
-def test_a_place_outside_every_screen_is_corrected(qtbot, window, saved):
-    window._places["names"] = saved
+def test_a_new_check_looks_the_names_up_again(qtbot, window, repo):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "references", "record")
-    screen = popup.screen().availableGeometry()
-    title = QRect(popup.pos(), QSize(popup.width(), 36)).intersected(screen)
-    assert title.width() >= 100
-    assert title.height() >= 20
-    popup.close()
-
-
-def test_a_new_check_forgets_the_earlier_names(qtbot, window, repo):
-    tab = show(qtbot, window, "hub.cpp")
-    look_up(qtbot, tab, "declaration", "record").close()
+    page = look_up(qtbot, tab, "references", "record")
+    before = page.found
+    text = (repo / "main.cpp").read_text().replace("    hub.record(1);", "    hub.record(1);\n" * 2)
+    (repo / "main.cpp").write_text(text, newline="\n")
     tab.check()
     wait_idle(qtbot, window)
-    show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "declaration", "total +=")
-    assert [step.found.name for step in popup.steps] == ["total"]
-    popup.close()
+    qtbot.waitUntil(lambda: not tab.tools._jobs, timeout=10000)
+    assert tab.tools.inspectors.pages == [page]
+    tab.tabs.setCurrentWidget(page)
+    qtbot.waitUntil(lambda: len(page.found.references) > len(before.references), timeout=10000)
+    assert [step.found.name for step in page.steps] == ["record"]
 
 
-def test_right_click_menu_in_both_windows(qtbot, window, monkeypatch):
+def test_right_click_menus_offer_the_other_place(qtbot, window, monkeypatch):
     shown = []
 
     class Menu(QMenu):
         def exec(self, *_):
             shown.append([action.text().split("\t")[0] for action in self.actions()])
 
-    for module in (codetools, peek):
+    for module in (codetools, inspector):
         monkeypatch.setattr(module, "QMenu", Menu)
     tab = show(qtbot, window, "hub.cpp")
     row, column = spot(tab, "record")
     tab.tools._menu(True, row, column + 1, QPoint())
-    popup = look_up(qtbot, tab, "declaration", "record")
-    qtbot.waitUntil(lambda: bool(popup.code.lines) and popup.pages.currentIndex() == 0)
-    popup._menu(0, 1, QPoint())
-    assert shown[0][:2] == shown[1][:2] == ["Show declaration", "Find references"]
-    popup.close()
+    page = look_up(qtbot, tab, "declaration", "record")
+    shown_code(qtbot, page)
+    page._menu(0, 1, QPoint())
+    tab.tools._menu(True, row, column + 1, QPoint())
+    names = ["Show declaration", "Find references"]
+    assert [menu[:2] for menu in shown] == [names] * 3
+    assert "Declaration in last inspector" not in shown[0]
+    assert shown[1][3:5] == ["Declaration in new tab", "References in new tab"]
+    assert shown[2][3:5] == ["Declaration in last inspector", "References in last inspector"]
 
 
 def test_enter_jumps_to_the_place_in_the_comparison(qtbot, window):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "declaration", "total +=")
-    popup.go()
+    page = look_up(qtbot, tab, "declaration", "total +=")
+    qtbot.keyClick(page.code, Qt.Key.Key_Return)
     qtbot.waitUntil(lambda: tab.current_change().path == "hub.hpp", timeout=5000)
     qtbot.waitUntil(lambda: tab._active_render is None and window.idle(), timeout=5000)
-    row = tab.diff.focus_row()
-    assert "total" in tab.diff.right.lines[row].text
-    assert not popup.isVisible()
+    assert "total" in tab.diff.right.lines[tab.diff.focus_row()].text
+    assert tab.tabs.currentIndex() == TAB_COMPARE
+    assert tab.tools.inspectors.pages == [page]
+
+
+def test_search_in_the_file_of_an_inspector(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    page = look_up(qtbot, tab, "declaration", "total +=")
+    shown_code(qtbot, page)
+    qtbot.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+    assert page.find_text.isVisible()
+    qtbot.keyClicks(page.find_text, "public")
+    assert page.code.textCursor().selectedText() == "public"
+    qtbot.keyClicks(page.find_text, "x")
+    assert page.find_text.property("missing")
+    qtbot.keyClick(page.find_text, Qt.Key.Key_Escape)
+    assert not page.find_text.isVisible()
+    assert tab.tabs.currentWidget() is page
 
 
 def test_name_from_a_library(qtbot, window, repo):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "declaration", "puts")
-    assert not popup.found.declarations
-    assert "not declared in" in popup.message.text()
+    page = look_up(qtbot, tab, "declaration", "puts")
+    assert not page.found.declarations
+    assert "not declared in" in page.message.text()
+
+
+def plain(text: str) -> str:
+    return re.sub(r"<[^>]*>", "", text)
 
 
 def test_ctrl_click_and_hover(qtbot, window):
@@ -339,14 +374,29 @@ def test_ctrl_click_and_hover(qtbot, window):
     editor = tab.diff.right
     row, column = spot(tab, "record")
     point = editor.viewport().mapFromGlobal(editor.word_area(row, column + 1).center())
-    tab.tools._spot = (True, row, editor.word(row, column + 1))
-    tab.tools._hover()
-    qtbot.waitUntil(lambda: tab.tools.card is not None and tab.tools.card.isVisible(), timeout=8000)
+    hover = tab.tools.hover
+    hover._spot = (editor, row, editor.word(row, column + 1))
+    hover._ask = lambda row, column: tab.tools._place(True, row, column)
+    hover._rested()
+    qtbot.waitUntil(lambda: hover.card is not None and hover.card.isVisible(), timeout=8000)
+    assert plain(hover.card.code.text()) == "void Hub::record(int value, bool force)"
+    assert hover.card.was.text() == "void Hub::record(int value)"
+    assert "keeps the newest value" in hover.card.doc.text()
+    qtbot.waitUntil(lambda: hover.card.uses.text() == "1 use in 1 file", timeout=8000)
     qtbot.mouseClick(editor.viewport(), LEFT, Qt.KeyboardModifier.ControlModifier, point)
     qtbot.waitUntil(lambda: answered(tab), timeout=10000)
-    assert not tab.tools.card.isVisible()
-    assert tab.tools.popup.found.name == "record"
-    tab.tools.popup.close()
+    assert not hover.card.isVisible()
+    page = tab.tools.inspectors.current()
+    assert page.found.name == "record"
+    # the card works in the inspector as well
+    shown_code(qtbot, page)
+    row = next(i for i, line in enumerate(page.code.lines) if "total" in line.text)
+    column = page.code.lines[row].text.index("total")
+    hover._spot = (page.code, row, page.code.word(row, column + 1))
+    hover._ask = page.place_of
+    hover._rested()
+    qtbot.waitUntil(lambda: hover.card.isVisible(), timeout=8000)
+    assert plain(hover.card.code.text()) == "int Hub::total = 0"
 
 
 def test_shortcuts_reach_the_code(qtbot, window):
@@ -359,13 +409,12 @@ def test_shortcuts_reach_the_code(qtbot, window):
     editor.setFocus()
     tab.tools.ask("references")
     qtbot.waitUntil(lambda: answered(tab), timeout=10000)
-    assert tab.tools.popup.found.name == "total"
-    tab.tools.popup.close()
+    assert tab.tools.inspectors.current().found.name == "total"
     # from another page the first press only brings the code back
     tab.tabs.setCurrentIndex(TAB_LOG)
     tab.tools.ask("references")
     assert tab.tabs.currentIndex() == TAB_COMPARE
-    assert not tab.tools.popup.isVisible()
+    assert len(tab.tools.inspectors.pages) == 1
 
 
 def test_files_without_names_say_so(qtbot, window):
@@ -375,17 +424,28 @@ def test_files_without_names_say_so(qtbot, window):
     assert "works in code files only" in tab.status_label.text()
 
 
-def test_applying_closes_the_popup_first(qtbot, window, repo):
+def test_the_inspector_stays_after_the_apply(qtbot, window, repo):
     tab = show(qtbot, window, "hub.cpp")
-    popup = look_up(qtbot, tab, "references", "record")
+    page = look_up(qtbot, tab, "references", "record")
     tab.ack.setChecked(True)
     tab.apply()
     qtbot.waitUntil(lambda: tab._applied and window.idle(), timeout=10000)
-    assert not popup.isVisible()
-    # names still work after the apply
-    popup = look_up(qtbot, tab, "declaration", "record")
-    assert popup.found.declarations
-    popup.close()
+    assert tab.tools.inspectors.pages == [page]
+    assert page.found.name == "record"
+    # names still work
+    assert look_up(qtbot, tab, "declaration", "record").found.declarations
+
+
+def test_a_search_ends_when_files_are_written(qtbot, window, monkeypatch):
+    tab = show(qtbot, window, "hub.cpp")
+    row, column = spot(tab, "record")
+    tab.tools.look_up("references", True, row, column + 1)
+    page = tab.tools.inspectors.current()
+    assert page.searching()
+    tab.tools.stop()
+    assert not page.searching()
+    assert "being written" in page.message.text()
+    qtbot.waitUntil(window.idle, timeout=10000)
 
 
 def test_closing_the_patch_during_a_search(qtbot, window):
@@ -395,6 +455,16 @@ def test_closing_the_patch_during_a_search(qtbot, window):
     window.close_tab(tab)
     qtbot.waitUntil(lambda: window.tab_count() == 0 and window.idle(), timeout=10000)
     qtbot.wait(50)
+
+
+def test_closing_an_inspector_during_a_search(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    row, column = spot(tab, "record")
+    tab.tools.look_up("references", True, row, column + 1)
+    tab.tools.inspectors.close(tab.tools.inspectors.current())
+    qtbot.waitUntil(window.idle, timeout=10000)
+    qtbot.wait(50)
+    assert tab.tabs.count() == TAB_LOG + 1
 
 
 def test_bar_names_the_function(qtbot, window):

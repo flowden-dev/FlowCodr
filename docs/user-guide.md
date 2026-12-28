@@ -41,7 +41,9 @@ The sidebar starts with the repository and four small buttons for it: **Add**, *
 | Amber | The patch is already applied, or it applies in both directions |
 | Outline | The repository could not be checked, for example because the folder is gone |
 
-A single fit is selected and checked automatically. When several repositories fit, the selector gets an amber border and you pick one. Hover a square for details, or click it to select that repository. **Scan** (<kbd>F6</kbd>) repeats the search and **Check** (<kbd>F5</kbd>) rebuilds the preview for the selected repository.
+A single fit is selected and checked automatically. When several repositories fit, the selector gets an amber border and you pick one. Hover a square for details, or click it to select that repository. **Scan** (<kbd>Ctrl</kbd>+<kbd>F6</kbd>) repeats the search and **Check** (<kbd>Ctrl</kbd>+<kbd>F5</kbd>) rebuilds the preview for the selected repository.
+
+The patch in front is checked first and the others follow a few at a time. You can read, switch patches and open the settings meanwhile. A patch you switch to is checked next.
 
 A repository you add in one tab is also checked for the other patches that have none yet.
 
@@ -53,7 +55,15 @@ The left pane is your current file, including uncommitted edits. The right pane 
 
 Each pane's scrollbar doubles as a map of the whole file: red marks on the left lane, green on the right. Click a mark to jump there, or drag the thumb by its left edge.
 
-**Next change** (<kbd>F8</kbd>) in the bottom bar moves to the next change, and the counter beside it shows where you are in the file. At the end of a file it continues into the next file, and when every file is reviewed, into the next patch that still needs a review. The button says where it leads: **Next change**, **Next file**, **Next patch** or **Back to start**. **Previous** (<kbd>Shift</kbd>+<kbd>F8</kbd>) goes back. The change you are on is highlighted in the line-number gutter.
+**Next change** in the bottom bar moves to the next change, and the counter beside it shows where you are in the file. At the end of a file it continues into the next file, and when every file is reviewed, into the next patch that still needs a review. The button says where it leads: **Next change**, **Next file**, **Next patch** or **Back to start**. **Previous** goes back. <kbd>Ctrl</kbd>+<kbd>F8</kbd> and <kbd>Ctrl</kbd>+<kbd>F7</kbd> do the same. The change you are on is highlighted in the line-number gutter.
+
+These keys stay within one thing and start over at its end. A short note over the code tells you when that happens:
+
+| Keys | Move through |
+| --- | --- |
+| <kbd>F1</kbd> / <kbd>F2</kbd> | Open patches |
+| <kbd>F5</kbd> / <kbd>F6</kbd> | Changes in this file |
+| <kbd>F7</kbd> / <kbd>F8</kbd> | Files of this patch |
 
 The file list is a checklist. A file is marked reviewed when you have visited each of its changes, or when you click its circle, click the check above the comparison, press <kbd>Space</kbd> in the list or <kbd>Ctrl</kbd>+<kbd>Space</kbd> anywhere. The bar above the list shows progress, and the icon on the patch's tab shows where it stands. Marks are a navigation aid. The **Changes reviewed** box (<kbd>Alt</kbd>+<kbd>R</kbd>) is the confirmation Apply needs, and it turns cyan once every file is marked. With **Auto-confirm review** on, it is ticked for you at that moment and cleared again when you unmark a file.
 
@@ -77,13 +87,33 @@ The icons in the bar at the left edge of the window belong to the names and line
 
 | What you want | How |
 | --- | --- |
-| Declaration and comment of a name | Hover it |
+| What a name is | Hover it |
 | The declaration with the code around it | <kbd>Ctrl</kbd>+click, <kbd>F12</kbd> or right-click and **Show declaration** |
 | Every place that uses the name | <kbd>Shift</kbd>+<kbd>F12</kbd> or right-click and **Find references** |
 
+![The card over an enum value: its number, the number before the patch and the values around it](images/hover.png)
+
+The card shows the declaration with its class, the comment, the file and line, and how often the name is used. Depending on the name there is more:
+
+- An enum value has its number and its neighbors. When the patch adds a value above it, the old number is there in red.
+- A function shows its body when it is short, and both its definition and its header.
+- A class or an enum shows its first members.
+- Anything the patch changes shows how it was declared before.
+
+### Inspector
+
+**Show declaration** and **Find references** open an inspector, a tab behind **Log** with the name as its title. It stays while you look at other things. <kbd>Ctrl</kbd>+<kbd>I</kbd> switches between the comparison and the inspector you used last, and <kbd>Esc</kbd> also leads back to the comparison.
+
+| Where you are | <kbd>F12</kbd> and <kbd>Shift</kbd>+<kbd>F12</kbd> | With <kbd>Ctrl</kbd> as well |
+| --- | --- | --- |
+| Compare | New tab | Inspector you used last |
+| Inspector | Same tab | New tab |
+
+<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+click works like <kbd>Ctrl</kbd>+<kbd>F12</kbd>, and the right-click menu has all four. Each inspector has its own history: use the arrows at the top left, <kbd>Alt</kbd>+<kbd>←</kbd> and <kbd>Alt</kbd>+<kbd>→</kbd>, the side buttons of your mouse, or the clock for the whole list. Close a tab with its **x**, the middle mouse button or <kbd>Ctrl</kbd>+<kbd>W</kbd>. Up to 12 can be open per patch.
+
 ![References of a function, with the list on the left and the code on the right](images/references.png)
 
-The window opens over the comparison and keeps your place in the review. Drag its title to move it and its edges to resize it. It opens at the same place and size next time, also after a restart. All of it shows the repository as it is after the patch. The list has these marks:
+An inspector shows the repository as it is after the patch. When the patch is checked again, it looks the name up again. The list has these marks:
 
 | Mark | Meaning |
 | --- | --- |
@@ -91,7 +121,7 @@ The window opens over the comparison and keeps your place in the review. Drag it
 | Amber ring | The patch does not change this line. Check whether it should |
 | Cyan braces | A declaration. They are amber when the patch changes another declaration of the name, such as the function but not its header |
 
-Click **… not changed** to see only the amber ones. The arrow keys move through the list. <kbd>Enter</kbd> shows the place in the comparison if its file is part of the patch, otherwise in your editor. You can look up names inside the window in the same three ways. The arrows at the top left, <kbd>Alt</kbd>+<kbd>←</kbd> and <kbd>Alt</kbd>+<kbd>→</kbd>, or the side buttons of your mouse go back and forward through the names you looked up in this patch. <kbd>Esc</kbd> or a click outside closes the window.
+Click **… not changed** to see only the amber ones. The arrow keys move through the list. <kbd>Enter</kbd> shows the place in the comparison if its file is part of the patch, otherwise in your editor. <kbd>Ctrl</kbd>+<kbd>F</kbd> searches in the file on screen.
 
 This works for C, C++, C#, Java, JavaScript, TypeScript, Go, Rust, Python, AutoIt, assembler, SQL and shell or CMake scripts. Patch2Repo reads the code itself and does not compile it, so it needs no project setup. The price is that it can pick the wrong one of several functions with the same name, and it cannot see names that a macro builds. Names from a library are not found unless the library is in the repository. Files Git ignores are left out. For very common names the search stops early and says so.
 
@@ -148,7 +178,7 @@ Required to-do items put a count on the tab. The status bar repeats how many are
 
 ## Edit the result
 
-Press <kbd>F2</kbd> or the pencil above a file to change what the file will look like after the patch. The Compare view turns into an editor with the file's full result. <kbd>Ctrl</kbd>+<kbd>S</kbd> saves your version into the patch, <kbd>Esc</kbd> leaves without saving.
+Press <kbd>Ctrl</kbd>+<kbd>F2</kbd> or the pencil above a file to change what the file will look like after the patch. The Compare view turns into an editor with the file's full result. <kbd>Ctrl</kbd>+<kbd>S</kbd> saves your version into the patch, <kbd>Esc</kbd> leaves without saving.
 
 On save, Patch2Repo rewrites only that file's section of the patch, checks the new patch against the repository and confirms that it produces exactly your text and leaves every other file as before. The patch file is then overwritten. The old bytes go to `patch-edits` in the data folder first. A patch inside a ZIP bundle is replaced inside the archive, and its copy in `changed-files` is updated too. The review confirmation is cleared, so check the change and confirm again before applying. With **Auto-confirm review** on, the edited file counts as reviewed because you wrote it.
 
@@ -247,7 +277,7 @@ The menu next to the main button has four switches, also in **Settings → Commi
 
 The menu also has **Only apply, no commit and push** for the repository of the open patch. Use it for repositories you commit and push in another program. The commit and push switches do not apply there, and **Commit all** leaves them out. **Settings → Repositories** shows the same choice for all saved repositories.
 
-When a change is too small to look at in Visual Studio, click **Apply, commit, push** beside the main button, or press <kbd>Alt</kbd>+<kbd>Enter</kbd>. This patch is then committed and pushed here, with the message from the **Commit** tab and all the usual checks. If you applied it already, the button reads **Commit and push**. The setting stays as it is. The shortcut works in every repository, whatever the switches say.
+When a change is too small to look at in Visual Studio, click **Apply, commit, push** beside the main button, or press <kbd>F4</kbd>. This patch is then committed and pushed here, with the message from the **Commit** tab and all the usual checks. If you applied it already, the button reads **Commit and push**. The setting stays as it is. The shortcut works in every repository, whatever the switches say. If you have not confirmed the review, it asks once and <kbd>Enter</kbd> starts.
 
 Errors, refused commits, failed pushes and patches without a commit always keep the tab open. So does a required to-do item from the report, unless you switch off **Keep the program open for notes** in **Settings → Code-Patcher**. When a bundle has several patches, only its last open tab stays for the reminder.
 
@@ -255,7 +285,7 @@ Errors, refused commits, failed pushes and patches without a commit always keep 
 
 With two or more tabs open, **Patch all**, **Commit all** and **Push all** appear at the top right when they have something to do.
 
-**Patch all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies, commits and pushes every open patch, whether you reviewed it or not. It also does this for repositories set to **Only apply**. One question lists the patches first, and <kbd>Enter</kbd> starts.
+**Patch all** (<kbd>F3</kbd>) applies, commits and pushes every open patch, whether you reviewed it or not. It also does this for repositories set to **Only apply**. One question lists the patches first, and <kbd>Enter</kbd> starts.
 
 - A repository that is behind its server is updated first.
 - A patch that does not fit, has no commit message or has an unsaved edit is named in the question and stays open.
@@ -266,7 +296,7 @@ With two or more tabs open, **Patch all**, **Commit all** and **Push all** appea
 
 **Apply all reviewed patches** in the menu applies every patch whose review you confirmed, in tab order, and commits or pushes each one too when those switches are on. It stops at the first problem and tells you where. Patches for the same repository keep their review when only the earlier ones changed their files.
 
-**Commit all** commits every applied patch with its own message, across all repositories, in tab order. It also pushes each one when the **Push** switch is on. <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> does this when nothing is left to apply.
+**Commit all** commits every applied patch with its own message, across all repositories, in tab order. It also pushes each one when the **Push** switch is on. <kbd>F3</kbd> does this when nothing is left to apply.
 
 **Push all** pushes every committed patch, no matter which program made the commit. If one push fails, the others still run, and the tab with the failed push stays open. The same shortcut does this when nothing is left to commit.
 
@@ -292,7 +322,7 @@ A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `
 
 ## Keyboard shortcuts
 
-<kbd>F1</kbd> opens this window. The menu at the top left only lists what has no button of its own.
+<kbd>Ctrl</kbd>+<kbd>F1</kbd> opens this window. The menu at the top left only lists what has no button of its own.
 
 ![The keyboard shortcuts window](images/shortcuts.png)
 

@@ -7,18 +7,20 @@ import re
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, Signal
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
 from . import icons
-from .diff import MAX_LINES, MAX_SYNTAX_BYTES, Line, character_index, display_text, highlighted
+from .diff import MAX_LINES, MAX_SYNTAX_BYTES, Line, display_text, highlighted
+from .engine import Review
 from .feedback import Remark, dump_remarks, load_remarks, moved, remarks_message
+from .hover import Hover
+from .inspector import Inspectors, add_lookups
 from .jobs import Job
 from .lookup import Found, Place, Workspace, source_text
-from .peek import HoverCard, PeekPopup, RemarkPopup, RemarksPopup
+from .popups import RemarkPopup, RemarksPopup
 from .symbols import chain, family
 
-HOVER_DELAY = 350
 _SPECIAL = re.compile("[\x00-\x08\x0b-\x1f\x7f-\xa0\xad\u200b-\u200f\u2028-\u202e\ufeff]")
 
 
@@ -34,15 +36,12 @@ class CodeTools(QObject):
         self._texts: dict[tuple[str, bool], tuple[Line, ...] | None] = {}
         self._jobs: dict[str, Job] = {}
         self._replaced: set[Job] = set()
-        self.card: HoverCard | None = None
-        self.popup: PeekPopup | None = None
-        self._spot: tuple | None = None
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.setInterval(HOVER_DELAY)
-        self._timer.timeout.connect(self._hover)
+        # counts up when the patch or its files are different from before
+        self.age = 0
+        self.hover = Hover(self)
+        self.inspectors = Inspectors(self, tab.tabs)
         view.pointed.connect(self._pointed)
-        view.asked.connect(self._asked)
+        view.asked.connect(self.look_up)
         view.menu_wanted.connect(self._menu)
         view.remark_wanted.connect(self.write_remark)
 
@@ -50,7 +49,7 @@ class CodeTools(QObject):
 
     def run(self, slot: str, work, done, failed=None):
         """Run a question off the UI thread. A newer one for the same slot replaces it."""
-        self._drop(slot)
+        self.drop(slot)
         job = Job(work, self.tab)
         self._jobs[slot] = job
         self.tab._render_jobs.add(job)
@@ -77,7 +76,7 @@ class CodeTools(QObject):
         job.finished.connect(finished)
         job.start()
 
-    def _drop(self, slot: str):
+    def drop(self, slot: str):
         job = self._jobs.pop(slot, None)
         if job is not None:
             self._replaced.add(job)
@@ -87,17 +86,14 @@ class CodeTools(QObject):
         """End all questions, because files are about to be written."""
         running = list(self._jobs.values())
         for slot in list(self._jobs):
-            self._drop(slot)
+            self.drop(slot)
         for job in running:
             job.wait(250)
-        self.hide_card()
-        if self.popup is not None and self.popup.isVisible():
-            self.popup.close()
+        self.hover.hide()
+        self.inspectors.interrupted()
 
     def forget(self):
         """Read the repository again, because other programs may have changed it."""
-        if self.popup is not None and self.popup.isVisible():
-            return
         self._workspace = None
         self._texts.clear()
 
@@ -114,13 +110,19 @@ class CodeTools(QObject):
             return False
         return True
 
+    def review(self) -> Review | None:
+        """The files on both sides, also of a patch that is only shown because it is applied."""
+        view = self.tab.view
+        return view if isinstance(view, Review) else None
+
     def workspace(self) -> Workspace | None:
-        review, engine = self.tab.review, self.tab.engine
+        review, engine = self.review(), self.tab.engine
         if review is None or engine is None:
             return None
-        if self._workspace is None or self._review is not review:
-            if self.popup is not None and self._review is not review:
-                self.popup.forget()
+        if self._review is not review:
+            self._workspace = None
+            self.age += 1
+        if self._workspace is None:
             self._workspace, self._review = Workspace(engine.git, review), review
             self._texts.clear()
         return self._workspace
@@ -136,7 +138,7 @@ class CodeTools(QObject):
         return (change.new if after else change.old) or change.path
 
     def reads_code(self) -> bool:
-        return bool(self.tab.review and family(self.file()) and not self.view.shows_formatted)
+        return bool(self.review() and family(self.file()) and not self.view.shows_formatted)
 
     def refresh(self):
         """Fit the editors to the file on screen."""
@@ -145,43 +147,11 @@ class CodeTools(QObject):
             editor.has_names = code
         self.show_marks()
 
-    # hover
+    # names
 
     def _pointed(self, after: bool, row: int, column: int):
         editor = self.view.right if after else self.view.left
-        word = editor.word(row, column) if row >= 0 and editor.has_names else None
-        spot = (after, row, word) if word else None
-        if spot == self._spot:
-            return
-        self._spot = spot
-        self.hide_card()
-        self._timer.stop()
-        if spot and not QApplication.activePopupWidget() and self.tab.isActiveWindow():
-            self._timer.start()
-
-    def hide_card(self):
-        self._drop("hover")
-        if self.card is not None:
-            self.card.hide()
-
-    def _hover(self):
-        spot, workspace = self._spot, self.workspace()
-        if spot is None or workspace is None or self.writing():
-            return
-        after, row, word = spot
-        place = self._place(after, row, word[0])
-        if place is None:
-            return
-
-        def done(found: Found):
-            if self._spot != spot or not found.declarations or QApplication.activePopupWidget():
-                return
-            if self.card is None:
-                self.card = HoverCard(self.tab)
-            editor = self.view.right if after else self.view.left
-            self.card.show_found(found, editor.word_area(row, word[0]))
-
-        self.run("hover", lambda: workspace.describe(place), done)
+        self.hover.moved(editor, row, column, partial(self._place, after))
 
     def _place(self, after: bool, row: int, column: int) -> Place | None:
         found = self.view.source_place(after, row, column)
@@ -192,12 +162,23 @@ class CodeTools(QObject):
 
     # declarations and references
 
-    def _asked(self, what: str, after: bool, row: int, column: int):
-        self.look_up(what, after, row, column)
+    def ready(self) -> bool:
+        """Whether names can be looked up now. Says why not."""
+        if self.workspace() is None:
+            self.tab._status("Check required", "warn")
+        elif self.writing():
+            self.tab._status("Not available while files are written", "warn")
+        else:
+            return True
+        return False
 
-    def ask(self, what: str):
-        """A shortcut or the palette: use the name under the mouse or at the cursor."""
-        if not self.tab.review:
+    def ask(self, what: str, other: bool = False):
+        """A hotkey or the palette: use the name under the mouse or at the cursor."""
+        page = self.inspectors.current()
+        if page is not None:
+            page.ask(what, other=other)
+            return
+        if not self.review():
             self.tab._status("Check required", "warn")
             return
         if not self.on_code():
@@ -209,30 +190,34 @@ class CodeTools(QObject):
             self.tab._status("Name lookup works in code files only", "info")
             return
         editor = self.view.focused_editor()
-        other = self.view.left if editor is self.view.right else self.view.right
-        if other.viewport().underMouse():
-            editor = other
+        beside = self.view.left if editor is self.view.right else self.view.right
+        if beside.viewport().underMouse():
+            editor = beside
         row, column = editor.current_place()
         if not editor.word(row, column):
             self.tab._status("No name selected", "info")
             return
-        self.look_up(what, editor is self.view.right, row, column)
+        self.look_up(what, editor is self.view.right, row, column, other)
 
-    def look_up(self, what: str, after: bool, row: int, column: int):
-        self.hide_card()
+    def look_up(self, what: str, after: bool, row: int, column: int, other: bool = False):
+        """Search for a name of the comparison on a new page, or with `other` on the page that
+        was used last."""
+        self.hover.hide()
         place = self._place(after, row, column)
-        if place is None or self.workspace() is None:
-            return
-        if self.writing():
-            self.tab._status("Not available while files are written", "warn")
-            return
-        if self.popup is None:
-            self.popup = PeekPopup(self.tab, self)
-        self.popup.begin(what)
-        self._find(place, self.popup.arrived, self.popup.show_problem)
+        if place is not None and self.ready():
+            (self.inspectors.reuse if other else self.inspectors.open)(what, place)
 
-    def _find(self, place: Place, done, failed):
+    # what the inspector pages need
+
+    def repository_name(self) -> str:
+        review = self.review()
+        return review.repo.root.name if review else "this repository"
+
+    def search(self, page, place: Place, done, failed):
         workspace = self.workspace()
+        if workspace is None:
+            failed("The patch is being checked again.")
+            return
 
         def answered(found: Found):
             if found.problem == "keyword":
@@ -242,22 +227,10 @@ class CodeTools(QObject):
             else:
                 done(found)
 
-        self.run("find", lambda: workspace.find(place), answered, failed)
+        self.run(f"find {id(page)}", lambda: workspace.find(place), answered, failed)
 
-    # what the popup needs
-
-    def repository_name(self) -> str:
-        return self.tab.review.repo.root.name if self.tab.review else "this repository"
-
-    def search(self, path: str, after: bool, line: Line, column: int, done, failed):
-        if self.workspace() is None or line.number is None:
-            failed("The patch is being checked again.")
-            return
-        place = Place(path, line.number, character_index(line.text, column), after)
-        self._find(place, done, failed)
-
-    def load(self, path: str, after: bool, done):
-        """The lines of any file for the popup, with colors."""
+    def load(self, page, path: str, after: bool, done):
+        """The lines of any file, with colors."""
         key, workspace = (path, after), self.workspace()
         if key in self._texts or workspace is None:
             done(self._texts.get(key))
@@ -281,7 +254,12 @@ class CodeTools(QObject):
             self._texts[key] = lines
             done(lines)
 
-        self.run("lines", work, loaded, lambda _: done(None))
+        self.run(f"lines {id(page)}", work, loaded, lambda _: done(None))
+
+    def end(self, page):
+        """A page closes."""
+        self.drop(f"find {id(page)}")
+        self.drop(f"lines {id(page)}")
 
     def can_show(self, path: str, after: bool = True) -> bool:
         return self.tab.index_of(path, after) >= 0
@@ -289,28 +267,26 @@ class CodeTools(QObject):
     def show_place(self, path: str, line: int, after: bool, column: int = -1, name: str = ""):
         self.tab.show_line(path, line, after, column, len(name))
 
+    def show_compare(self):
+        self.tab.tabs.setCurrentIndex(0)
+        self.view.focused_editor().setFocus()
+
     def open_editor(self, path: str, line: int):
         root = self.tab.target()
         if root:
             self.tab.open_file(Path(root).joinpath(*path.split("/")), line)
 
     def dress(self, editor):
-        """The font of the comparison, for the window for names."""
+        """The font of the comparison, for the other places with code."""
         font, family = self.view.right.font(), self.view.right.code_family
         if editor.font() != font:
             editor.set_code_font(font.pointSizeF(), family)
 
-    def place(self) -> tuple[int, ...] | None:
-        """Where the window for names was closed last: left, top, width, height, list width."""
-        return self.tab.host.place("names", 5)
+    def list_width(self, usual: int) -> int:
+        return (self.tab.host.place("inspector", 1) or (usual,))[0]
 
-    def keep_place(self, numbers: list[int]):
-        self.tab.host.keep_place("names", numbers)
-
-    def closed(self):
-        self._drop("find")
-        self._drop("lines")
-        self.view.focused_editor().setFocus()
+    def keep_list_width(self, width: int):
+        self.tab.host.keep_place("inspector", [width])
 
     # menu
 
@@ -319,13 +295,13 @@ class CodeTools(QObject):
         keys = self.tab.host.KEYS
         menu = QMenu(self.tab)
         named = bool(editor.has_names and column >= 0 and editor.word(row, column))
-        for icon, text, what, key in (
-            ("declaration", "Show declaration", "declaration", "declaration"),
-            ("references", "Find references", "references", "references"),
-        ):
-            action = menu.addAction(icons.icon(icon, "signal"), f"{text}\t{keys[key]}")
-            action.setEnabled(named)
-            action.triggered.connect(partial(self.look_up, what, after, row, column))
+        last = self.inspectors.last
+        add_lookups(
+            menu,
+            named,
+            lambda mode, other: self.look_up(mode, after, row, column, other),
+            "in last inspector" if last is not None else "",
+        )
         menu.addSeparator()
         real = 0 <= row < len(editor.lines) and editor.lines[row].number is not None
         exists = row in editor.remarks
@@ -373,7 +349,7 @@ class CodeTools(QObject):
         self.write_remark(after, row)
 
     def write_remark(self, after: bool, row: int):
-        self.hide_card()
+        self.hover.hide()
         editor = self.view.right if after else self.view.left
         if not (0 <= row < len(editor.lines)) or editor.lines[row].number is None:
             return

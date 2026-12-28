@@ -177,7 +177,7 @@ def test_the_menu_beside_the_main_button(qtbot, parts):
     window._update_repo_actions()
     names = [a.text() for a in window.options_menu.actions() if not a.isSeparator()]
     assert names == [
-        "Apply, commit and push\tAlt+Enter",
+        "Apply, commit and push\tF4",
         "Confirm review after viewing all changes",
         "Commit after apply",
         "Push after commit",

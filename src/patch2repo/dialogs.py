@@ -719,9 +719,10 @@ class PatchAllDialog(QDialog):
 
     ROWS = 12
 
-    def __init__(self, window, tabs: list, left_out: list[tuple[str, str]]):
+    def __init__(self, window, tabs: list, left_out: list[tuple[str, str]], single: bool = False):
         super().__init__(window)
-        self.setWindowTitle("Patch all")
+        name = "Patch" if single else "Patch all"
+        self.setWindowTitle(name)
         self.setMinimumWidth(460)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 18)
@@ -760,7 +761,7 @@ class PatchAllDialog(QDialog):
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addStretch()
-        self.accept_button = QPushButton(icons.icon("bolt", "void", None), " Patch all")
+        self.accept_button = QPushButton(icons.icon("bolt", "void", None), f" {name}")
         self.accept_button.setObjectName("patchAll")
         self.accept_button.clicked.connect(self.accept)
         self.cancel_button = QPushButton("Cancel")

@@ -39,7 +39,7 @@ If you would rather check the commit before it leaves your computer, leave the *
 If you commit and push some repositories in Visual Studio or another Git program, tell Patch2Repo once. Tick them in **Settings → Repositories**, or open the menu next to the main button and choose **Only apply, no commit and push** while a patch for that repository is open.
 
 - In these repositories the main button reads **Apply patch** and only changes the files. The commit message is copied, and **Copy** in the **Commit** tab copies it again.
-- For a small change you don't want to open Visual Studio for, click **Apply, commit, push** beside it or press <kbd>Alt</kbd>+<kbd>Enter</kbd>. This patch then goes all the way with its commit message. The setting does not change.
+- For a small change you don't want to open Visual Studio for, click **Apply, commit, push** beside it or press <kbd>F4</kbd>. This patch then goes all the way with its commit message. The setting does not change.
 - All other repositories follow the switches above. One ZIP can contain both kinds, and **Apply all reviewed patches** in the menu treats each one correctly.
 - Leave the window open while you commit. Patch2Repo notices your commit and push, and with the **Close the tab** switch on, the tab closes by itself.
 
@@ -111,7 +111,7 @@ Markdown opens formatted, with the changes marked. Click the Markdown button abo
 
 ### Understand the code
 
-Hover a name to see where it is declared and what its comment says. <kbd>Ctrl</kbd>+click opens the declaration in a small window, and <kbd>Shift</kbd>+<kbd>F12</kbd> lists every place that uses the name. An amber ring means the patch does not change that place, which is how you spot a forgotten caller. <kbd>Esc</kbd> closes the window.
+Hover a name to see what it is, where it is declared and what its comment says. <kbd>Ctrl</kbd>+click opens the declaration in an inspector tab, and <kbd>Shift</kbd>+<kbd>F12</kbd> lists every place that uses the name. An amber ring means the patch does not change that place, which is how you spot a forgotten caller. <kbd>Esc</kbd> leads back to the comparison, and the tab stays for later.
 
 ### Send comments back
 
@@ -142,14 +142,17 @@ Click the pencil above the file, correct the result on screen and click **Save t
 
 ## Shortcuts worth learning
 
-These five cover a whole patch. Hover any button to see its shortcut, or press <kbd>F1</kbd> for the full list.
+Hover any button to see its shortcut, or press <kbd>Ctrl</kbd>+<kbd>F1</kbd> for the full list.
 
 | Shortcut | Same as |
 | --- | --- |
-| <kbd>F8</kbd> / <kbd>Shift</kbd>+<kbd>F8</kbd> | **Next change** / **Previous** |
+| <kbd>F1</kbd> / <kbd>F2</kbd> | Previous and next patch |
+| <kbd>F3</kbd> | **Patch all**, later **Commit all** and **Push all** |
+| <kbd>F4</kbd> | Apply, commit and push this patch |
+| <kbd>F5</kbd> / <kbd>F6</kbd> | Previous and next change in the file |
+| <kbd>F7</kbd> / <kbd>F8</kbd> | Previous and next file |
 | <kbd>Alt</kbd>+<kbd>R</kbd> | The review box |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | The main button |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | **Patch all**, later **Commit all** and **Push all** |
 | <kbd>Ctrl</kbd>+<kbd>Q</kbd> | **Close** |
 
 The [user guide](user-guide.md) describes everything else.

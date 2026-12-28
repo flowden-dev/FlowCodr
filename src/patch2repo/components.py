@@ -11,6 +11,7 @@ from PySide6.QtCore import (
     QElapsedTimer,
     QEvent,
     QPoint,
+    QPropertyAnimation,
     QRect,
     QRectF,
     QSize,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -53,7 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
-from .theme import MONO_FAMILY, RESOURCES, C
+from .theme import MONO_FAMILY, RESOURCES, UI_FAMILY, C
 
 ROLE_INDEX = Qt.ItemDataRole.UserRole
 ROLE_INFO = Qt.ItemDataRole.UserRole + 1
@@ -1120,6 +1122,71 @@ class DropOverlay(QWidget):
             QRect(0, center.y() - 4, self.width(), 30),
             Qt.AlignmentFlag.AlignCenter,
             "Drop to review",
+        )
+
+
+class Notice(QWidget):
+    """A word that appears over the code for a moment, such as when a search starts over."""
+
+    SHOWN, FADE = 1000, 180
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self._icon, self._text = "", ""
+        self._font = QFont(UI_FAMILY)
+        self._font.setPointSizeF(10.5)
+        self._effect = QGraphicsOpacityEffect(self)
+        self.setGraphicsEffect(self._effect)
+        self._fade = QPropertyAnimation(self._effect, b"opacity", self)
+        self._fade.setDuration(self.FADE)
+        self._fade.finished.connect(self._faded)
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setInterval(self.SHOWN)
+        self._timer.timeout.connect(self._leave)
+        self.hide()
+
+    def text(self) -> str:
+        return self._text if self.isVisible() else ""
+
+    def say(self, text: str, icon: str = ""):
+        self._text, self._icon = text, icon
+        wide = QFontMetrics(self._font).horizontalAdvance(text) + (26 if icon else 0) + 36
+        room = self.parentWidget().rect()
+        self.setGeometry((room.width() - wide) // 2, max(12, room.height() // 6), wide, 38)
+        self._fade.stop()
+        self._effect.setOpacity(1.0)
+        self._timer.start()
+        self.show()
+        self.raise_()
+        self.update()
+
+    def _leave(self):
+        if not self.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration):
+            self.hide()
+            return
+        self._fade.setStartValue(1.0)
+        self._fade.setEndValue(0.0)
+        self._fade.start()
+
+    def _faded(self):
+        self.hide()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(QPen(QColor(C.SIGNAL_LINE), 1))
+        painter.setBrush(QColor(C.RAISED))
+        painter.drawRoundedRect(QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6)
+        left = 18
+        if self._icon:
+            icons.icon(self._icon, "signal").paint(painter, QRect(16, 11, 16, 16))
+            left += 24
+        painter.setFont(self._font)
+        painter.setPen(QColor(C.TEXT))
+        painter.drawText(
+            self.rect().adjusted(left, 0, -8, 0), Qt.AlignmentFlag.AlignVCenter, self._text
         )
 
 

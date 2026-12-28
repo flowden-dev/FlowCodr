@@ -178,15 +178,19 @@ runs as administrator and Patch2Repo does not, the file still opens, but the lin
 
 At 100%, 150% and 200% scaling and on a second screen, hover names near all edges of the window: the
 card must stay inside it and never cover the name. Open declarations and references with Ctrl+click, the
-right mouse button, F12 and Shift+F12. Move the window by its title and resize it at every edge and corner.
-Close it, restart the app and confirm that it comes back at the same place, also on the second screen.
-Unplug that screen: the window must open on the first one. Go back and forward with the arrows, Alt+Left
-and Alt+Right, and the side buttons of the mouse. Esc must close it and return to the same place.
+right mouse button, F12 and Shift+F12. The declaration must
+open in a new tab behind Log. In an inspector, F12 must stay in the tab and Ctrl+F12 open another one. Go back
+and forward with the arrows, Alt+Left and Alt+Right, and the side buttons of the mouse. Esc must lead back to
+the comparison, and the inspector must still be there with its history.
+
+Press F1 to F8 with one and with several patches open. At each end a short note must appear and disappear.
+Open a ZIP with ten or more patches from Explorer: the first patch must be readable within a moment, and the
+settings must open while the others are still checked.
 
 Apply a patch, then click Undo apply with one of its files open in Visual Studio. Repeat with the
 file locked by another program: nothing may change. Undo from the history after closing the patch.
 
-In a repository set to Only apply, press Alt+Enter on the main keyboard and on the keypad. Open a
+In a repository set to Only apply, press F4. Open a
 report with a required to-do and confirm that the list opens after the push and that Close
 is beside the main button.
 

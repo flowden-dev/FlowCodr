@@ -66,6 +66,7 @@ flowchart LR
 | `engine.py` | Checks, sandbox preview, repository detection, guarded apply, commit and push |
 | `notes.py` | Delivery report and format-patch commit message parsing |
 | `symbols.py` | Scopes and declarations of one source file, without a compiler |
+| `glance.py` | What the hover card says about a declaration: value, old version, lines around it |
 | `lookup.py` | Declarations and references in the repository with the patch on top |
 | `cleanup.py` | Finds and removes the comments a patch adds |
 | `feedback.py` | Review comments and the messages for the author of a patch |
@@ -82,16 +83,20 @@ flowchart LR
 | `widgets.py` | Code editor, gutters, synchronized diff panes |
 | `overview.py` | Integrated change scrollbars, cached markers and count rendering |
 | `components.py` | Status bar, switch, number stepper, scan strip, repository picker, file checklist, code tools for the rail, notes and commit views |
-| `peek.py` | Windows on top of the code: hover card, declarations, references, comments |
+| `hover.py` | The hover card and its timing |
+| `inspector.py` | Inspector pages with declarations and references, and their tabs |
+| `popups.py` | Small windows for review comments |
 | `codetools.py` | Connects a comparison with name lookups and review comments |
 | `dialogs.py` | Settings, About, keyboard shortcuts, new comments and problem dialogs |
 | `history.py` | The list of applied patches |
+| `schedule.py` | Which jobs of the open patches may run at the same time |
+| `keys.py` | All hotkeys and the list in the shortcut window |
 | `jobs.py` | A cancellable background job, and the thread that saves preferences |
 | `review.py` | One patch tab: background jobs, review state, apply, commit and push |
 | `window.py` | Patch tabs, job coordination between tabs, batch actions, settings |
 | `app.py` | Arguments, startup, styling and single-instance handoff |
 
-`patch`, `binary`, `git`, `engine`, `notes`, `sources`, `storage`, `diff`, `markdown`, `symbols`, `lookup`, `cleanup`, `feedback`, `comparison`, `helpers` and `visualstudio` import no Qt widgets.
+`patch`, `binary`, `git`, `engine`, `notes`, `sources`, `storage`, `diff`, `markdown`, `symbols`, `lookup`, `glance`, `schedule`, `keys`, `cleanup`, `feedback`, `comparison`, `helpers` and `visualstudio` import no Qt widgets.
 
 Preference connections commit or roll back within a scope and close immediately.
 Related settings are committed together; live UI settings change only after the
@@ -107,9 +112,15 @@ may run next to the jobs of other tabs:
 | Job | Waits while another tab runs |
 | --- | --- |
 | Write (apply, commit, push) | Any scan, or any job on the same repository |
-| Scan of all saved repositories | Any write |
+| Scan of all saved repositories | Any write, and its turn (see below) |
 | Check of one repository | A write to that repository |
 | Draft parsing | Nothing |
+
+The rules are in `schedule.py`. A scan starts Git for every saved repository, so many at once
+would leave no processor time for the window. The patch in front scans first, then up to
+`CHECK_LANES` others, and a patch the user switches to takes its turn at once. The scans of a bundle share what
+they learned about a repository (`Engine._scan_state`) while its index, branch and configuration stay the same.
+The check that follows asks Git again. Patch all does not use this queue.
 
 A commit and a push change no files, so meanwhile the tab can still be read, and names can be looked up
 (`files=False`). A waiting job starts as soon as the blocking job finishes. Window-wide jobs (Git
@@ -126,6 +137,14 @@ before it is applied. Batch apply, batch commit, batch push and Patch all call t
 methods. `_batch_next` starts up to `BATCH_LANES` tabs, one per repository, and waits for
 each tab's whole apply, commit and push chain before the next patch of that repository.
 During a run no tab scans all repositories, because a scan waits for every write.
+
+## Names in the code
+
+`Workspace` answers from the review and the working folder in a background job. `glance` picks
+what the hover card shows and returns plain data, `hover` paints it. The number of uses comes from a
+second job, so it never delays the card. `CodeTools.age` counts up when a tab gets another review. An
+inspector page compares it with the age of its answer when it is shown and looks the name up again.
+Each page runs its jobs in a slot of its own, so two pages can search at the same time.
 
 ## Updates from the server
 
@@ -227,7 +246,7 @@ Rendering a file comparison runs in
 separate render jobs that never block the UI. Each render carries a generation
 number and the review it was built from; results for a stale generation or a
 replaced review are dropped. After a file renders, the next visible file is
-prefetched into the eight-entry cache, so F8 across files is usually instant.
+prefetched into the eight-entry cache, so the next file is usually instant.
 
 Review progress is per file: a file counts as reviewed when every change block has
 been shown or the user marks it. Progress resets on every check, patch load and

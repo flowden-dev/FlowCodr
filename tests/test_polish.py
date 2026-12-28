@@ -130,7 +130,7 @@ def test_the_pages_have_the_usual_order(qtbot, tmp_path, repo, patch):
     shown = [i for i in range(tab.tabs.count()) if tab.tabs.isTabVisible(i)]
     assert len(shown) == 4
     for number, i in enumerate(shown):
-        assert tab.tabs.tabToolTip(i) == f"{names[i]} (Ctrl+{number + 1})"
+        assert tab.tabs.tabToolTip(i) == f"{names[i]} (Alt+{number + 1})"
         tab.set_page(number)
         assert tab.tabs.currentIndex() == i
 

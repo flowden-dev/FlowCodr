@@ -362,6 +362,8 @@ def history_mark(git_dir: Path, branch: str, upstream: str) -> tuple:
     return tuple(mark)
 
 
+# how long a scan trusts what an earlier one learned about a repository, in seconds
+SCAN_MEMORY = 30
 MAX_PREVIEW_IMAGE = 8 * 1024 * 1024
 
 
@@ -487,6 +489,35 @@ class Engine:
     def __init__(self, git: Git, data_dir: Path):
         self.git = git
         self.data_dir = data_dir
+        self._scanned: dict[str, tuple[float, tuple, RepoState]] = {}
+
+    def _scan_state(self, folder: Path) -> RepoState:
+        """Like repo_state, but the patches of a bundle share the answers. Only good enough to
+        pick a repository, the check that follows asks Git again."""
+
+        def mark(state: RepoState) -> tuple:
+            index = (state.git_dir / "index").stat()
+            config = (state.git_dir / "config").stat()
+            return (
+                index.st_mtime_ns,
+                index.st_size,
+                config.st_mtime_ns,
+                history_mark(state.git_dir, "", ""),
+            )
+
+        key = str(folder)
+        try:
+            asked, seen, state = self._scanned[key]
+            if time.monotonic() - asked < SCAN_MEMORY and mark(state) == seen:
+                return state
+        except (KeyError, OSError):
+            pass
+        state = self.repo_state(folder)
+        try:
+            self._scanned[key] = time.monotonic(), mark(state), state
+        except OSError:
+            self._scanned.pop(key, None)
+        return state
 
     def repo_state(self, folder: Path) -> RepoState:
         def questions(place: Path) -> list:
@@ -660,7 +691,7 @@ class Engine:
             if missing:
                 score = sum((folder / p).exists() for p in patch.paths)
                 return Candidate(folder, "conflict", f"{missing} does not exist here.", score)
-            repo = self.repo_state(folder)
+            repo = self._scan_state(folder)
             validate_boundaries(repo, patch.paths)
             score = 0
             for p in patch.paths:

@@ -31,6 +31,7 @@ from patch2repo.components import ROLE_LABEL, mono
 from patch2repo.dialogs import CleanupDialog, SettingsDialog, ShortcutsDialog, UpdateDialog
 from patch2repo.engine import Engine
 from patch2repo.history import HistoryDialog
+from patch2repo.keys import shortcut_columns
 from patch2repo.storage import HistoryEntry, Store
 from patch2repo.theme import C
 from patch2repo.updates import Incoming, UpdateState
@@ -74,6 +75,41 @@ private:
     std::size_t count = 0;
 };
 """,
+    "src/sensor_hub.hpp": """#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <vector>
+
+namespace hub {
+
+enum class Channel { Temperature, Pressure, Humidity };
+
+// what happened to a recorded sample
+enum class Outcome : std::uint8_t {
+    Stored,   // waits for the next drain
+    Dropped,  // the buffer was full
+};
+
+struct Sample {
+    double time;
+    Channel channel;
+    double value;
+};
+
+class SensorHub {
+public:
+    Outcome record(const Sample& sample);
+    std::vector<Sample> drain();
+    double average(Channel channel) const;
+
+private:
+    std::vector<Sample> history;
+    std::atomic<int> dropped{0};
+};
+
+}  // namespace hub
+""",
     "src/sensor_hub.cpp": """#include "ring_buffer.hpp"
 #include "sensor_hub.hpp"
 
@@ -83,9 +119,12 @@ namespace hub {
 
 static RingBuffer<Sample, 256> pending;
 
-void SensorHub::record(const Sample& sample) {
-    if (!pending.push(sample))
+Outcome SensorHub::record(const Sample& sample) {
+    if (!pending.push(sample)) {
         ++dropped;
+        return Outcome::Dropped;
+    }
+    return Outcome::Stored;
 }
 
 std::vector<Sample> SensorHub::drain() {
@@ -182,10 +221,17 @@ CHANGED = {
         "    std::size_t count = 0;\n    // shared by the sensor thread and the UI\n"
         "    mutable std::mutex guard;\n",
     ),
+    "src/sensor_hub.hpp": FILES["src/sensor_hub.hpp"].replace(
+        "    Dropped,  // the buffer was full\n",
+        "    Ignored,  // the value is not a number\n    Dropped,  // the buffer was full\n",
+    ),
     "src/sensor_hub.cpp": FILES["src/sensor_hub.cpp"]
+    .replace("#include <chrono>\n", "#include <chrono>\n#include <cmath>\n")
     .replace(
-        "    if (!pending.push(sample))\n        ++dropped;",
-        "    history.push_back(sample);\n    if (!pending.push(sample))\n        dropped.fetch_add(1, std::memory_order_relaxed);",
+        "    if (!pending.push(sample)) {\n        ++dropped;",
+        "    if (std::isnan(sample.value))\n        return Outcome::Ignored;\n"
+        "    history.push_back(sample);\n    if (!pending.push(sample)) {\n"
+        "        dropped.fetch_add(1, std::memory_order_relaxed);",
     )
     .replace(
         "    return sum / seen;",
@@ -552,7 +598,7 @@ def main():
             shots.append(target)
 
         def save_dialogs():
-            shortcuts = ShortcutsDialog(window, window.shortcut_columns())
+            shortcuts = ShortcutsDialog(window, shortcut_columns())
             shortcuts.show()
             save("shortcuts.png", shortcuts)
             shortcuts.close()
@@ -612,14 +658,26 @@ def main():
                 state["step"] = 1.6
             elif step == 1.6:
                 hub.diff.navigate(1)
+                window.activateWindow()
+                row, column = spot(hub, "Outcome::Dropped", "Dropped")
+                hub.tools.hover.moved(
+                    hub.diff.right, row, column + 1, lambda *at: hub.tools._place(True, *at)
+                )
+                state["step"] = 1.65
+            elif step == 1.65:
+                card = hub.tools.hover.card
+                if card is None or not card.isVisible() or not card.uses.text():
+                    return
+                save_popup("hover.png", card)
+                hub.tools.hover.hide()
                 hub.tools.look_up("references", True, *spot(hub, "pending.push", "push"))
                 state["step"] = 1.7
             elif step == 1.7:
-                popup = hub.tools.popup
-                if popup.found is None or popup.pages.currentIndex() != 0:
+                page = hub.tools.inspectors.current()
+                if page.found is None or page.pages.currentIndex() != 0:
                     return
-                save_popup("references.png", popup)
-                popup.close()
+                save("references.png")
+                hub.tools.show_compare()
                 save_comments(hub)
                 save_cleanup(hub)
                 for key in ONE_CLICK:
@@ -667,7 +725,7 @@ def main():
         timer.start(120)
         QTimer.singleShot(60000, app.quit)
         app.exec()
-    if len(shots) < 16:
+    if len(shots) < 17:
         print("Screenshot capture did not complete.", file=sys.stderr)
         return 1
     for shot in shots:

@@ -24,8 +24,9 @@ Patch2Repo is a Windows app for working with `.patch` files. Open one from Explo
 - Finds the right repository by testing the patch against all the ones you saved
 - Shows a side-by-side diff with syntax highlighting and a map of all changes in the scrollbar
 - Shows Markdown files formatted, changes included, with a button for the raw text
-- Walks through every change, file and patch with a single button or <kbd>F8</kbd>
-- Explains the code while you review: hover a name for its declaration and comment, <kbd>Ctrl</kbd>+click to open it, and find every reference in the repository, including the places the patch does not touch
+- Walks through every change, file and patch with a single button, or with <kbd>F1</kbd> to <kbd>F8</kbd>
+- Explains the code while you review: hover a name for its declaration, value, comment and the lines around it, and see what it was before the patch
+- Keeps declarations and references open in inspector tabs with their own history, including the places the patch does not touch
 - Collects your review comments and copies them as one message for the author of the patch
 - Takes out the code comments a patch adds, in one file or everywhere, without changing code
 - Applies, commits and pushes in one click, or step by step if you prefer

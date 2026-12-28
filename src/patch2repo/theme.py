@@ -238,6 +238,7 @@ QTabBar {{ qproperty-drawBase: 0; background: transparent; }}
 QTabBar::tab {{ background: transparent; color: {C.DIM}; font-size: 9pt; padding: 8px 12px 8px 10px; border: 0; border-bottom: 2px solid transparent; }}
 QTabBar::tab:selected {{ color: {C.TEXT}; border-bottom-color: {C.SIGNAL}; }}
 QTabBar::tab:hover:!selected {{ color: {C.TEXT}; }}
+QTabBar::tear {{ width: 0; border: 0; image: none; }}
 QTabBar::tab:disabled {{ color: {C.LINE_STRONG}; }}
 QTabBar#patches::tab {{ font-size: 9pt; padding: 9px 6px 9px 10px; min-width: 60px; max-width: 240px; }}
 QTabBar#patches::tab:selected {{ background: {C.PANEL}; }}
@@ -288,10 +289,13 @@ QScrollArea > QWidget > QWidget {{ background: transparent; }}
 QFrame#popup {{ background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; border-radius: 6px; }}
 QFrame#popup QLabel {{ background: transparent; }}
 QWidget#popupHead {{ background: {C.RAISED}; border-top-left-radius: 5px; border-top-right-radius: 5px; border-bottom: 1px solid {C.LINE_STRONG}; }}
-QWidget#popupFoot {{ background: {C.RAISED}; border-bottom-left-radius: 5px; border-bottom-right-radius: 5px; border-top: 1px solid {C.LINE_STRONG}; }}
 QLabel#popupTitle {{ font-family: {m}; font-size: 9.75pt; color: {C.TEXT}; }}
 QLabel#hoverDoc {{ color: {C.DIM}; }}
 QLabel#hoverPlace {{ font-family: {m}; font-size: 9pt; color: {C.DIM}; }}
+QLabel#hoverWas {{ font-family: {m}; font-size: 9pt; color: {C.REMOVED}; }}
+QWidget#inspectorHead {{ background: {C.PANEL}; border-bottom: 1px solid {C.LINE}; }}
+QWidget#inspectorFoot {{ background: {C.PANEL}; border-top: 1px solid {C.LINE}; }}
+QToolButton#closePage {{ padding: 1px; margin-right: 4px; border-radius: 3px; min-height: 0; }}
 QListWidget#places {{ border: 0; border-right: 1px solid {C.LINE}; background: {C.PANEL}; }}
 QListWidget#places::item {{ padding: 0; }}
 QToolButton#chip, QToolButton#chipWarn {{ font-size: 9pt; color: {C.DIM}; border-radius: 4px; padding: 1px 8px 1px 6px; min-height: 18px; }}

@@ -6,7 +6,7 @@ import time
 
 import pytest
 from conftest import run
-from PySide6.QtCore import QObject, Qt, QTimer
+from PySide6.QtCore import QObject, QTimer
 from test_code_tools import hub, look_up, show  # noqa: F401
 from test_code_tools import window as shown  # noqa: F401
 from test_finish import remote  # noqa: F401
@@ -297,5 +297,4 @@ def test_the_saved_font_is_used_from_the_start(qtbot, tmp_path, repo, patch):
         assert editor.font().pointSizeF() == 15
     tab.tools.look_up("declaration", True, 0, 5)
     qtbot.waitUntil(lambda: not tab.tools._jobs, timeout=10000)
-    assert tab.tools.popup.code.font().pointSizeF() == 15
-    qtbot.keyClick(tab.tools.popup.code, Qt.Key.Key_Escape)
+    assert tab.tools.inspectors.current().code.font().pointSizeF() == 15

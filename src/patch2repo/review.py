@@ -84,11 +84,14 @@ from .engine import (
 from .feedback import Subject, looks_like_error, misfit_message, problem_message
 from .formatted import FormattedView, decode_images
 from .helpers import Turn
+from .inspector import Inspector
 from .jobs import Job
+from .keys import PAGE_KEY
 from .markdown import is_markdown, preview
 from .overview import ChangeCountDelegate, counts_html
 from .patch import Patch, PatchError
 from .preview import Preview
+from .schedule import same_root
 from .sources import Source, save_patch
 from .storage import path_key
 from .theme import C
@@ -148,10 +151,6 @@ def same_patch(backup: Path, patch: Patch) -> bool:
         return read_recovery(backup).patch == patch.data
     except PatchError:
         return False
-
-
-def same_root(a, b) -> bool:
-    return bool(a and b) and path_key(a) == path_key(b)
 
 
 class ReviewTab(QWidget):
@@ -214,6 +213,7 @@ class ReviewTab(QWidget):
         self._wrote = ""
         self._needs_target = False
         self._revalidate_wanted = False
+        self._rescan_wanted = False
         self._last_backup: Path | None = None
         self._editing: tuple[int, object] | None = None
         self._doing = ""
@@ -225,6 +225,7 @@ class ReviewTab(QWidget):
         self._history_id = 0
         self._pending_line: tuple[int, bool, int, int] | None = None
         self._left_shown = ""
+        self._dock_fits = False
         self._build()
         self.host.apply_view_settings(self)
         self.commit_panel.set_message(self.notes.commit if self.notes else "")
@@ -760,6 +761,9 @@ class ReviewTab(QWidget):
 
     def _fit_dock(self):
         """Keep every button of the bottom bar reachable, with icons only if it has to be."""
+        self._dock_fits = self.isVisible()
+        if not self._dock_fits:
+            return
         layout = self.dock.layout()
         for button, text in self._shrinking:
             if button.text() != f" {text}":
@@ -883,6 +887,12 @@ class ReviewTab(QWidget):
 
     def job_scope(self) -> tuple[str, str] | None:
         return (self._job_kind, self._job_root) if self._job is not None else None
+
+    def waits_for_check(self) -> bool:
+        """Whether this patch still has to be compared with the repositories."""
+        return self.view is None and (
+            self._pending is not None or self._job_kind in ("scan", "check")
+        )
 
     def ready_to_apply(self) -> bool:
         return bool(
@@ -1109,8 +1119,9 @@ class ReviewTab(QWidget):
         self.source_view.setReadOnly(
             busy or not self._draft_editable or not self._source_editing or self._applied
         )
-        self.declaration_button.setEnabled(bool(self.review) and not editing)
-        self.references_button.setEnabled(bool(self.review) and not editing)
+        named = self.tools.review() is not None and not editing
+        self.declaration_button.setEnabled(named)
+        self.references_button.setEnabled(named)
         self.remark_button.setEnabled(bool(self.review) and file_ready and not editing)
         self.remarks_button.setEnabled(bool(self.tools.remarks))
         self.cleanup_button.setEnabled(
@@ -1318,6 +1329,8 @@ class ReviewTab(QWidget):
         if self._revalidate_wanted and not self.busy() and self._editing is None:
             self._revalidate_wanted = False
             self.revalidate()
+        if self._rescan_wanted and not self.busy():
+            self.repos_changed()
 
     def queued_write(self) -> bool:
         return self._pending is not None and self._pending[6]
@@ -1444,6 +1457,16 @@ class ReviewTab(QWidget):
             self.repos.setProperty("attention", attention)
             self.repos.style().unpolish(self.repos)
             self.repos.style().polish(self.repos)
+
+    def repos_changed(self):
+        """The list of repositories is another one, so a patch without a match looks again."""
+        self._rescan_wanted = self.busy()
+        if self._rescan_wanted:
+            return
+        if self._needs_target and self.review is None:
+            self.detect()
+        else:
+            self.refresh_repos()
 
     def _pick_repo(self, path):
         if self.busy() or self._applied:
@@ -1724,6 +1747,7 @@ class ReviewTab(QWidget):
         self._misfit = ""
         if not keep_progress:
             self.host.save_later(lambda: self.store.remember(review.repo.root))
+        self.tools.inspectors.refresh()
         # a legacy history entry may name a subfolder; bind the selector to Git's root
         with QSignalBlocker(self.repos):
             index = self.repos.currentIndex()
@@ -2105,12 +2129,24 @@ class ReviewTab(QWidget):
         )
         self.tabs.setTabText(TAB_NOTES, f"Notes  {required}" if required else "Notes")
         self.tabs.setTabVisible(TAB_NOTES, bool(notes and notes.from_report))
+        self.name_pages()
+
+    def name_pages(self):
+        """The tooltip of every page has its hotkey, which depends on the pages before it."""
         number = 0
         for i in range(self.tabs.count()):
             if self.tabs.isTabVisible(i):
                 number += 1
-                name = "Notes" if i == TAB_NOTES else self.tabs.tabText(i)
-                self.tabs.setTabToolTip(i, f"{name} (Ctrl+{number})")
+                page = self.tabs.widget(i)
+                if isinstance(page, Inspector):
+                    name = " ".join(("Inspector", page.heading())).strip()
+                else:
+                    name = "Notes" if i == TAB_NOTES else self.tabs.tabText(i)
+                keys = f" ({PAGE_KEY}+{number})" if number < 10 else ""
+                self.tabs.setTabToolTip(i, name + keys)
+
+    def switch_inspector(self):
+        self.tools.inspectors.toggle()
 
     def reports_switched(self):
         """Reports were switched on or off in the settings. A message of the user stays."""
@@ -2474,7 +2510,7 @@ class ReviewTab(QWidget):
     def show_line(self, path: str, line: int, after=True, column: int = -1, length: int = 0):
         """Show a line of any file of the patch in the comparison."""
         index = self.index_of(path, after)
-        if index < 0 or not self.review or self._editing is not None:
+        if index < 0 or not self.view or self._editing is not None:
             return
         self.tabs.setCurrentIndex(TAB_COMPARE)
         self._pending_line = (line, after, column, length)
@@ -2566,6 +2602,35 @@ class ReviewTab(QWidget):
                 "Continued at the first file" if direction > 0 else "Continued at the last file"
             )
 
+    def step_change(self, direction: int):
+        """The hotkeys stay in the file on screen and start over at its end."""
+        if not self.can_read() or self._active_render is not None:
+            return
+        self.tabs.setCurrentIndex(TAB_COMPARE)
+        count = len(self.diff.changes)
+        if not count:
+            self.host.notice.say("No changes")
+            return
+        wrapped = self.diff.at_edge(direction)
+        self.diff.navigate(direction)
+        if wrapped and count == 1:
+            self.host.notice.say("Only change")
+        elif wrapped:
+            self.host.notice.say("First change" if direction > 0 else "Last change", "wrap")
+
+    def step_file(self, direction: int):
+        rows = self._visible_rows()
+        if not rows or not self.patch:
+            return
+        self.tabs.setCurrentIndex(TAB_COMPARE)
+        if len(rows) == 1 and self._current in rows:
+            self.host.notice.say("Only file")
+        elif self._current == rows[-1 if direction > 0 else 0]:
+            self._select_file(rows[0 if direction > 0 else -1])
+            self.host.notice.say("First file" if direction > 0 else "Last file", "wrap")
+        else:
+            self._step_file(direction)
+
     def _next_label(self) -> str:
         """Where the Next button leads from here. Mirrors _step_change."""
         if self.diff.changes and not self.diff.at_edge(1):
@@ -2579,6 +2644,9 @@ class ReviewTab(QWidget):
         label = self._next_label() if self.view and self.patch else NEXT_LABELS[0]
         if self.next_change.text().strip() != label:
             self.next_change.setText(f" {label}")
+            # the button leads through all files, the plain hotkeys stay in one
+            keys = {"Next change": "next_change", "Next file": "next_file"}.get(label, "next_step")
+            self.next_change.setToolTip(f"{label} ({self.host.KEYS[keys]})")
 
     def start_review(self):
         """Continue here after the previous patch: first unreviewed file, first change."""
@@ -2617,6 +2685,10 @@ class ReviewTab(QWidget):
         self.file_filter.selectAll()
 
     def focus_find(self):
+        page = self.tools.inspectors.current()
+        if page is not None:
+            page.focus_find()
+            return
         self.tabs.setCurrentIndex(TAB_COMPARE)
         self.find_text.show()
         self.find_button.hide()
@@ -2670,6 +2742,10 @@ class ReviewTab(QWidget):
         return Path(root).joinpath(*relative.split("/")), line
 
     def _open_in_editor(self):
+        page = self.tools.inspectors.current()
+        if page is not None:
+            page.open_editor()
+            return
         target = self._current_file()
         if not target:
             return
@@ -3652,6 +3728,11 @@ class ReviewTab(QWidget):
         super().resizeEvent(event)
         self._update_steps()
         self._fit_dock()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if not self._dock_fits:
+            self._fit_dock()
 
     def eventFilter(self, watched, event):
         if watched is self.files.viewport() and event.type() == QEvent.Type.MouseButtonPress:

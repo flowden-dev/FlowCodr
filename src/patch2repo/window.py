@@ -8,6 +8,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
+from functools import partial
 from itertools import count
 from pathlib import Path
 
@@ -28,8 +29,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import icons
-from .components import DropOverlay, EmptyState, ToolButton, linked_options
+from . import icons, schedule
+from .components import DropOverlay, EmptyState, Notice, ToolButton, linked_options
 from .engine import AlreadyUndone, Engine, read_recovery
 from .git import Git, GitError
 from .integration import (
@@ -42,6 +43,7 @@ from .integration import (
     update_menu,
 )
 from .jobs import Job, Writer
+from .keys import KEYS, PAGE_KEY, PATCH_KEY, key_name, shortcut_columns
 from .patch import Patch, PatchError
 from .review import (
     TAB_COMMIT,
@@ -51,7 +53,7 @@ from .review import (
     TAB_SOURCE,
     ReviewTab,
 )
-from .review import same_root as _same_root
+from .schedule import same_root
 from .sources import Expanded, Source, expand, is_patch_name, natural_key
 from .storage import HistoryEntry, Store, path_key
 from .theme import RESOURCES, code_family
@@ -73,45 +75,6 @@ __all__ = [
 MAX_TABS = 30
 APP_NAME = "Patch2Repo"
 
-KEYS = {
-    "open": "Ctrl+O",
-    "open_folder": "Ctrl+Shift+O",
-    "save_copy": "Ctrl+Shift+S",
-    "settings": "Ctrl+,",
-    "scan": "F6",
-    "check": "F5",
-    "next_change": "F8",
-    "prev_change": "Shift+F8",
-    "next_file": "Alt+Down",
-    "prev_file": "Alt+Up",
-    "mark": "Ctrl+Space",
-    "find": "Ctrl+F",
-    "goto_file": "Ctrl+P",
-    "whitespace": "Alt+W",
-    "raw_text": "Alt+M",
-    "editor": "Ctrl+E",
-    "reveal": "Ctrl+Shift+E",
-    "copy_commit": "Ctrl+Shift+C",
-    "confirm": "Alt+R",
-    "declaration": "F12",
-    "references": "Shift+F12",
-    "remark": "Ctrl+M",
-    "copy_remarks": "Ctrl+Shift+M",
-    "cleanup": "Ctrl+Shift+K",
-    "agent": "Ctrl+Shift+A",
-    "edit_result": "F2",
-    "save_edit": "Ctrl+S",
-    "apply": "Ctrl+Return",
-    "through": "Alt+Return",
-    "undo": "Ctrl+Shift+Z",
-    "finish": "Ctrl+Q",
-    "history": "Ctrl+H",
-    "apply_all": "Ctrl+Shift+Return",
-    "next_tab": "Ctrl+Tab",
-    "prev_tab": "Ctrl+Shift+Tab",
-    "close_tab": "Ctrl+W",
-    "help": "F1",
-}
 READY = "Ready"
 STILL_WORKING = "Writing in progress, closing not possible yet"
 WATCH_INTERVAL = 1500
@@ -123,6 +86,8 @@ OPTIONS = (
     ("push_after_commit", "Push after commit", False),
     ("close_after_apply", "Close the tab when done", False),
 )
+# milliseconds for the mouse, the keyboard and the first patch between two new tabs
+OPEN_PAUSE = 25
 # patches of Patch all that run at the same time
 BATCH_LANES = 8
 RAIL_WIDTH = 48
@@ -134,11 +99,6 @@ class HistoryNote:
     """A line of the history. Its number is known once it is saved."""
 
     id: int = 0
-
-
-def key_name(action: str) -> str:
-    """The shortcut as it is printed on the keyboard."""
-    return KEYS[action].replace("Return", "Enter")
 
 
 def short_name(name: str) -> str:
@@ -245,6 +205,7 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(self.empty)
         layout.addWidget(self.stack, 1)
         self.overlay = DropOverlay(root)
+        self.notice = Notice(root)
         # otherwise the first button of the header gets it
         root.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         root.setFocus()
@@ -351,10 +312,10 @@ class MainWindow(QMainWindow):
 
         return call
 
-    def _ask_code(self, what: str):
+    def _ask_code(self, what: str, other: bool = False):
         tab = self.current_tab()
         if tab is not None:
-            tab.tools.ask(what)
+            tab.tools.ask(what, other)
 
     def _build_actions(self):
         """The menu holds what has no button of its own. Everything else is a hotkey only."""
@@ -391,13 +352,17 @@ class MainWindow(QMainWindow):
         on_tab, on_tools = self._on_tab, self._on_tools
         for name, keys, slot in (
             ("Save patch copy", KEYS["save_copy"], on_tab("_save_copy")),
-            ("Close patch", KEYS["close_tab"], self.close_current),
+            ("Close patch or inspector", KEYS["close_tab"], self.close_front),
             ("Check again", KEYS["check"], on_tab("check")),
             ("Scan all repositories", KEYS["scan"], on_tab("detect")),
-            ("Next change", KEYS["next_change"], on_tab("_step_change", 1)),
-            ("Previous change", KEYS["prev_change"], on_tab("_step_change", -1)),
-            ("Next file", KEYS["next_file"], on_tab("_step_file", 1)),
-            ("Previous file", KEYS["prev_file"], on_tab("_step_file", -1)),
+            ("Previous patch", KEYS["prev_patch"], lambda: self.step_patch(-1)),
+            ("Next patch", KEYS["next_patch"], lambda: self.step_patch(1)),
+            ("Previous change", KEYS["prev_change"], on_tab("step_change", -1)),
+            ("Next change", KEYS["next_change"], on_tab("step_change", 1)),
+            ("Previous file", KEYS["prev_file"], on_tab("step_file", -1)),
+            ("Next file", KEYS["next_file"], on_tab("step_file", 1)),
+            ("Previous change in all files", KEYS["prev_step"], on_tab("_step_change", -1)),
+            ("Next change in all files", KEYS["next_step"], on_tab("_step_change", 1)),
             ("Mark file reviewed", KEYS["mark"], on_tab("_toggle_mark")),
             ("Find in code", KEYS["find"], on_tab("focus_find")),
             ("Filter files", KEYS["goto_file"], on_tab("focus_filter")),
@@ -415,6 +380,17 @@ class MainWindow(QMainWindow):
             ("Save the edit", KEYS["save_edit"], on_tab("save_edit")),
             ("Show declaration", KEYS["declaration"], lambda: self._ask_code("declaration")),
             ("Find references", KEYS["references"], lambda: self._ask_code("references")),
+            (
+                "Declaration in other tab",
+                KEYS["declaration_other"],
+                lambda: self._ask_code("declaration", True),
+            ),
+            (
+                "References in other tab",
+                KEYS["references_other"],
+                lambda: self._ask_code("references", True),
+            ),
+            ("Compare or inspector", KEYS["inspector"], on_tab("switch_inspector")),
             ("Comment on this line", KEYS["remark"], on_tools("ask_remark")),
             ("Copy your comments", KEYS["copy_remarks"], on_tools("copy_remarks")),
             ("Remove new code comments", KEYS["cleanup"], on_tab("remove_comments")),
@@ -424,18 +400,16 @@ class MainWindow(QMainWindow):
             ("Confirm review", KEYS["confirm"], on_tab("toggle_ack")),
             ("Next step", KEYS["apply"], self.primary),
             ("Next step (keypad)", "Ctrl+Enter", self.primary),
-            ("Apply, commit and push now", KEYS["through"], on_tab("go_through")),
-            ("Apply, commit and push now (keypad)", "Alt+Enter", on_tab("go_through")),
+            ("Apply, commit and push", KEYS["through"], self.patch_one),
             ("Undo apply", KEYS["undo"], on_tab("undo_apply")),
             ("All patches", KEYS["apply_all"], self.next_batch_step),
-            ("All patches (keypad)", "Ctrl+Shift+Enter", self.next_batch_step),
             ("History", KEYS["history"], self.show_history),
             ("Close patch or window", KEYS["finish"], lambda: self.finish()),
-            ("Next patch", KEYS["next_tab"], lambda: self._step_tab(1)),
-            ("Next patch", "Ctrl+PgDown", lambda: self._step_tab(1)),
-            ("Previous patch", KEYS["prev_tab"], lambda: self._step_tab(-1)),
-            ("Previous patch", "Ctrl+PgUp", lambda: self._step_tab(-1)),
-            *((f"Page {i + 1}", f"Ctrl+{i + 1}", on_tab("set_page", i)) for i in range(5)),
+            *(
+                (f"Patch {i}", f"{PATCH_KEY}+{i}", partial(self.show_patch, i - 1))
+                for i in range(1, 10)
+            ),
+            *((f"Page {i}", f"{PAGE_KEY}+{i}", on_tab("set_page", i - 1)) for i in range(1, 10)),
         ):
             add(None, name, keys, slot)
 
@@ -471,16 +445,27 @@ class MainWindow(QMainWindow):
         if index >= 0:
             self.tab_bar.setCurrentIndex(index)
 
-    def _step_tab(self, direction: int):
-        count = self.tab_bar.count()
-        if count > 1:
-            self.tab_bar.setCurrentIndex((self.tab_bar.currentIndex() + direction) % count)
+    def step_patch(self, direction: int):
+        """The patch beside this one. Says so when it starts over at the other end."""
+        count, index = self.tab_bar.count(), self.tab_bar.currentIndex()
+        if not count:
+            return
+        self.tab_bar.setCurrentIndex((index + direction) % count)
+        if count == 1:
+            self.notice.say("Only patch")
+        elif not 0 <= index + direction < count:
+            self.notice.say("First patch" if direction > 0 else "Last patch", "wrap")
+
+    def show_patch(self, index: int):
+        if index < self.tab_bar.count():
+            self.tab_bar.setCurrentIndex(index)
 
     def _current_changed(self, index: int):
         tab = self._tab_at(index)
         self.stack.setCurrentWidget(tab if tab is not None else self.empty)
         self.rail_tools.setCurrentWidget(tab.palette_bar if tab else self.rail_tools.widget(0))
         self._update_chrome()
+        self._resume_waiting()
 
     def _add_tab(self, source) -> ReviewTab:
         tab = ReviewTab(self, source)
@@ -572,6 +557,15 @@ class MainWindow(QMainWindow):
         self.commit_all_button.setToolTip(
             f"Commit every applied patch with its message ({key_name('apply_all')})"
         )
+
+    def close_front(self):
+        """The inspector in front, otherwise the patch."""
+        tab = self.current_tab()
+        page = tab.tools.inspectors.current() if tab is not None else None
+        if page is not None:
+            tab.tools.inspectors.close(page)
+        else:
+            self.close_current()
 
     def close_current(self):
         tab = self.current_tab()
@@ -668,7 +662,7 @@ class MainWindow(QMainWindow):
         return [
             (entry.id, Path(entry.backup))
             for entry in entries
-            if entry.patch == patch.name and not entry.undone and _same_root(entry.repository, root)
+            if entry.patch == patch.name and not entry.undone and same_root(entry.repository, root)
         ][:5]
 
     def update_history(self, note: HistoryNote | int, **changes):
@@ -746,13 +740,13 @@ class MainWindow(QMainWindow):
     def changes_files(self, root) -> bool:
         """Something writes files of this repository right now. Commits and pushes do not."""
         return (self._job is not None and self._job_vital) or any(
-            tab.changes_files() and _same_root(tab.target(), root) for tab in self.tabs()
+            tab.changes_files() and same_root(tab.target(), root) for tab in self.tabs()
         )
 
     def stop_code_tools(self, root: str):
         """Nothing may hold a file open while Git writes to the same repository."""
         for tab in self.tabs():
-            if _same_root(tab.target(), root):
+            if same_root(tab.target(), root):
                 tab.tools.stop()
 
     # shared state for tabs
@@ -874,16 +868,20 @@ class MainWindow(QMainWindow):
                 self.store_update_state(job.value)
                 if returning and before and before[0].head != job.value.head:
                     self._repository_written(None, str(root))
-            for tab in self.tabs():
+            for tab in self._tabs_of(key):
                 tab._controls()
                 tab.update_check_ended()
             self._update_chrome()
 
         job.finished.connect(finished)
-        for tab in self.tabs():
+        for tab in self._tabs_of(key):
             tab._controls()
         self._update_chrome()
         job.start()
+
+    def _tabs_of(self, key: str) -> list[ReviewTab]:
+        """The patches for one repository."""
+        return [tab for tab in self.tabs() if path_key(tab.target() or "") == key]
 
     def _show_update_state(self, key: str):
         found = self._update_states.get(key)
@@ -1044,10 +1042,7 @@ class MainWindow(QMainWindow):
         for tab in self.tabs():
             if tab is source:
                 continue
-            if tab._needs_target and tab.review is None and not tab.busy():
-                tab.detect()
-            else:
-                tab.refresh_repos()
+            tab.repos_changed()
         self._update_empty_state()
 
     def _status(self, text, tone="info"):
@@ -1071,45 +1066,12 @@ class MainWindow(QMainWindow):
     # coordination between tabs
 
     def may_start(self, tab, kind: str, root: str) -> bool:
-        """Writes run alone per repository, so a push here does not hold up an apply elsewhere.
-        Scans read every repository and wait for all writes."""
         if self._job is not None:
             return False
-        if kind == "local":
-            return True
-        if kind == "write" and any(
-            scope == "scan" or _same_root(place, root) for scope, place in self._retired.values()
-        ):
-            return False
-        for other in self.tabs():
-            if other is tab:
-                continue
-            if kind == "write" and other.looks_at(root):
+        if kind == "scan" and self._batch is None:
+            if not schedule.has_check_lane(tab, self.tabs(), self.current_tab()):
                 return False
-            if (
-                (kind in ("check", "write") or getattr(tab, "_doing", ""))
-                and other.waits_before(tab)
-                and _same_root(other.target(), root)
-            ):
-                return False
-            scope = other.job_scope()
-            if scope is None or scope[0] == "local":
-                continue
-            other_kind, other_root = scope
-            if kind == "write":
-                if other_kind == "scan" or (
-                    other_kind != "check"
-                    and (not root or not other_root or _same_root(other_root, root))
-                ):
-                    return False
-            elif kind == "scan":
-                if other_kind == "write":
-                    return False
-            elif other_kind == "check":
-                continue
-            elif other_kind == "write" and (not root or _same_root(other_root, root)):
-                return False
-        return True
+        return schedule.may_start(tab, kind, root, self.tabs(), self._retired.values())
 
     def retire(self, job: Job):
         """Take over a cancelled read of a window that closes."""
@@ -1145,27 +1107,31 @@ class MainWindow(QMainWindow):
             states.pop(path, None)
 
     def job_finished(self, tab=None):
-        for other in self.tabs():
-            if other._pending is not None:
-                other.resume()
+        self._resume_waiting()
         self._update_chrome()
         if self._batch is not None and self._batch["queue"]:
             QTimer.singleShot(0, self._batch_next)
+
+    def _resume_waiting(self):
+        """Start waiting work whose turn has come, the patch in front before the others."""
+        front = self.current_tab()
+        for tab in sorted(self.tabs(), key=lambda tab: tab is not front):
+            tab.resume()
 
     def _repository_written(self, writer, root: str):
         for tab in self.tabs():
             if tab is writer:
                 continue
             if tab._applied:
-                if tab.review is not None and _same_root(tab.review.repo.root, root):
+                if tab.review is not None and same_root(tab.review.repo.root, root):
                     tab.look_outside(force=True)
                 continue
-            if tab.review is not None and _same_root(tab.review.repo.root, root):
+            if tab.review is not None and same_root(tab.review.repo.root, root):
                 tab.revalidate()
             elif tab.review is None and tab._needs_target:
                 if self._batch is None:
                     tab.revalidate()
-                elif _same_root(tab.target(), root) and not tab.busy():
+                elif same_root(tab.target(), root) and not tab.busy():
                     # a scan reads every repository, so it would wait for all other patches
                     tab.check()
                 else:
@@ -1177,7 +1143,7 @@ class MainWindow(QMainWindow):
                 return ""
             if (
                 not other._applied
-                and _same_root(other.target(), tab.target())
+                and same_root(other.target(), tab.target())
                 and other.patch
                 and tab.patch
                 and not set(other.patch.paths).isdisjoint(tab.patch.paths)
@@ -1234,10 +1200,25 @@ class MainWindow(QMainWindow):
     def _patchable(self) -> list:
         return [t for t in self.tabs() if not t.nothing_left() and not t.patch_all_problem()]
 
+    def patch_one(self):
+        """Apply, commit and push the patch in front. A confirmed review is the answer to the
+        question already."""
+        tab = self.current_tab()
+        if tab is None or self._batch is not None or self._job is not None or self.asking:
+            return
+        if tab.busy():
+            self._status("Not available during a check", "warn")
+        elif tab.can_go_through() or not tab.has_message():
+            tab.go_through()
+        elif tab.nothing_left():
+            self._status("Nothing left to do")
+        elif problem := tab.patch_all_problem():
+            self._status(f"{problem[0].upper()}{problem[1:]}", "warn")
+        else:
+            self._ask_to_patch([tab], [], single=True)
+
     def patch_all(self):
         """Apply, commit and push everything that is open after one question."""
-        from .dialogs import PatchAllDialog
-
         if self._batch is not None or self._job is not None or self.asking:
             return
         if self._loader is not None or any(tab.busy() for tab in self.tabs()):
@@ -1252,7 +1233,12 @@ class MainWindow(QMainWindow):
             for tab in self.tabs()
             if tab not in tabs and not tab.nothing_left()
         ]
-        dialog = PatchAllDialog(self, tabs, left_out)
+        self._ask_to_patch(tabs, left_out)
+
+    def _ask_to_patch(self, tabs: list, left_out: list, single: bool = False):
+        from .dialogs import PatchAllDialog
+
+        dialog = PatchAllDialog(self, tabs, left_out, single)
         self.asking = True
         try:
             accepted = dialog.exec() == QDialog.DialogCode.Accepted
@@ -1325,7 +1311,7 @@ class MainWindow(QMainWindow):
             for state in open_questions:
                 touched = set()
                 for tab in tabs:
-                    if _same_root(tab.review.repo.root, state.root):
+                    if same_root(tab.review.repo.root, state.root):
                         touched |= state.paths & set(tab.patch.paths)
                 items.append((state, "", sorted(touched)))
             choice, stop = self.ask_update(kind, items)
@@ -1779,7 +1765,7 @@ class MainWindow(QMainWindow):
         if next(steps, None) is None:
             self._loaded(job)
         else:
-            QTimer.singleShot(0, lambda: self._open_each(job, steps))
+            QTimer.singleShot(OPEN_PAUSE, lambda: self._open_each(job, steps))
 
     def _opened(self, expanded: Expanded, path: Path):
         """Opens one patch per step."""
@@ -1865,9 +1851,6 @@ class MainWindow(QMainWindow):
         return normalize_kinds(self.store.get("menu_kinds", ["files", "archives", "folders"]))
 
     def settings(self, page: str = ""):
-        if self._job is not None or any(tab.busy() for tab in self.tabs()):
-            self._status("Settings not available during a check", "warn")
-            return
         from .dialogs import SettingsDialog
 
         dialog = SettingsDialog(self, page)
@@ -1955,8 +1938,10 @@ class MainWindow(QMainWindow):
                 self.repos_changed()
 
         def start():
-            # Install and Remove close the window too and run first
-            if self._job is not None:
+            # Install and Remove close the window too and run first. a patch that is being
+            # applied or pushed keeps the settings it started with
+            writing = self._batch is not None or any(tab.must_finish() for tab in self.tabs())
+            if self._job is not None or writing:
                 QTimer.singleShot(50, self, start)
                 return
             self._run("Saving settings…", save_settings, done, failed)
@@ -2007,68 +1992,10 @@ class MainWindow(QMainWindow):
 
         self._run("Updating Explorer integration…", work, done)
 
-    def shortcut_columns(self):
-        """Three columns of (title, rows); each row is (icon, action, keys)."""
-        review = (
-            ("chevron-down", "Next change", KEYS["next_change"]),
-            ("chevron-up", "Previous change", KEYS["prev_change"]),
-            ("chevrons-down", "Next file", KEYS["next_file"]),
-            ("chevrons-up", "Previous file", KEYS["prev_file"]),
-            ("check-circle", "Mark file reviewed", KEYS["mark"]),
-            ("search", "Find in code", KEYS["find"]),
-            ("filter", "Filter files", KEYS["goto_file"]),
-            ("pilcrow", "Show spaces and tabs", KEYS["whitespace"]),
-            ("markdown", "Raw Markdown text", KEYS["raw_text"]),
-        )
-        selected = (
-            ("edit", "Edit the result", KEYS["edit_result"]),
-            ("save", "Save the edit", KEYS["save_edit"]),
-            ("code", "Open in editor", KEYS["editor"]),
-            ("folder-search", "Show in Explorer", KEYS["reveal"]),
-        )
-        code = (
-            ("declaration", "Show declaration", KEYS["declaration"]),
-            ("references", "Find references", KEYS["references"]),
-            ("arrow-left", "Back and forward in names", "Alt+← →"),
-            ("comment-plus", "Comment on this line", KEYS["remark"]),
-            ("comments", "Copy your comments", KEYS["copy_remarks"]),
-            ("comment-off", "Remove new code comments", KEYS["cleanup"]),
-            ("agent", "Copy a problem for Claude", KEYS["agent"]),
-        )
-        finish = (
-            ("check", "Confirm review", KEYS["confirm"]),
-            ("bolt", "Apply, commit or push", KEYS["apply"]),
-            ("upload", "Apply, commit and push now", KEYS["through"]),
-            ("undo", "Undo apply", KEYS["undo"]),
-            ("commit", "Copy commit message", KEYS["copy_commit"]),
-            ("bolt", "Patch all", KEYS["apply_all"]),
-            ("power", "Close patch or window", KEYS["finish"]),
-        )
-        patches = (
-            ("chevron-right", "Next patch", KEYS["next_tab"]),
-            ("chevron-left", "Previous patch", KEYS["prev_tab"]),
-            ("folder-open", "Open patches or a ZIP", KEYS["open"]),
-            ("folder", "Open a folder", KEYS["open_folder"]),
-            ("save", "Save a copy", KEYS["save_copy"]),
-            ("x", "Close patch", KEYS["close_tab"]),
-        )
-        app = (
-            ("shield-check", "Check again", KEYS["check"]),
-            ("scan", "Scan all repositories", KEYS["scan"]),
-            ("history", "History", KEYS["history"]),
-            ("sliders", "Settings", KEYS["settings"]),
-            ("columns", "Switch view", "Ctrl+1…5"),
-        )
-        return (
-            (("Review", review), ("Selected file", selected)),
-            (("Code", code), ("Finish", finish)),
-            (("Patches", patches), ("Repository and app", app)),
-        )
-
     def help(self):
         from .dialogs import ShortcutsDialog
 
-        dialog = ShortcutsDialog(self, self.shortcut_columns())
+        dialog = ShortcutsDialog(self, shortcut_columns())
         dialog.exec()
         dialog.deleteLater()
 
