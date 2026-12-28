@@ -95,7 +95,8 @@ def test_preview_failure_shows_selected_repo_only(qtbot, tmp_path, repo, patch, 
     assert str(repo) in tab.diagnostics.toPlainText()
     assert "File changed" in tab.diagnostics.toPlainText()
     assert tab.repos.currentData(ROLE_STATUS) == "failed"
-    assert tab.file_dir.text() == "Preview could not be built"
+    # the code can still be read
+    assert tab.review is None and tab.preview is not None
     assert not tab.apply_button.isEnabled()
     monkeypatch.setattr(window.engine, "review", original_review)
     tab.check()

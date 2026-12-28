@@ -426,13 +426,13 @@ class StatusBanner(QFrame):
         self._slot = None
         row.addWidget(self.icon)
         row.addWidget(self.label, 1)
-        row.addWidget(self.action)
         row.addWidget(self.result_icon)
         row.addWidget(self.result)
         row.addWidget(self.track)
         row.addWidget(self.activity)
         row.addWidget(self.elapsed)
         row.addWidget(self.spinner)
+        row.addWidget(self.action)
         self.tone = ""
         self.background = ""
         self._frame = 0
@@ -635,10 +635,10 @@ class Switch(QCheckBox):
 
 
 class ScanStrip(QWidget):
-    """A row of indicator cells, one per scanned repository."""
+    """Rows of indicator cells, one per scanned repository. The rows are always full."""
 
     picked = Signal(str)
-    CELL, GAP, COLUMNS = 8, 3, 13
+    CELL, GAP, COLUMNS, ROWS = 8, 3, 13, 2
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -665,13 +665,12 @@ class ScanStrip(QWidget):
         self.update()
 
     def sizeHint(self):
-        columns = min(len(self.cells), self.COLUMNS)
         return QSize(
-            columns * (self.CELL + self.GAP) + 4, self._rows() * (self.CELL + self.GAP) + 6
+            self.COLUMNS * (self.CELL + self.GAP) + 4, self._rows() * (self.CELL + self.GAP) + 6
         )
 
     def _rows(self) -> int:
-        return max(1, -(-len(self.cells) // self.COLUMNS))
+        return max(self.ROWS, -(-len(self.cells) // self.COLUMNS))
 
     def _rect(self, i: int) -> QRect:
         row, column = divmod(i, self.COLUMNS)
@@ -692,6 +691,10 @@ class ScanStrip(QWidget):
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(C.RAISED))
+        for i in range(len(self.cells), self._rows() * self.COLUMNS):
+            painter.drawRoundedRect(QRectF(self._rect(i)), 2, 2)
         for i, (path, _name, status, _reason) in enumerate(self.cells):
             rect = QRectF(self._rect(i))
             # most repositories do not fit a patch, which is nothing to warn about

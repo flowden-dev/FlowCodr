@@ -128,7 +128,7 @@ Click the pencil above the file, correct the result on screen and click **Save t
 | The main button is gray | Review the remaining files, or tick the review box |
 | No repository fits | Add the right one, or apply the earlier patch first if the parts build on each other |
 | The patch does not fit your code any more | Click **Copy for Claude** in the bar at the bottom and paste the message into your chat |
-| It does not build after the apply | Copy the build output, click the stars at the left edge and then **Copy message** |
+| It does not build after the apply | Copy the build output, choose **Copy a problem for Claude** in the menu and click **Copy message** |
 | You want the files back | Click **Undo apply**. It works until you change, stage or commit one of them |
 | Several repositories fit | Pick one in the list or click its green square |
 | It says the repository has an update | Click **Update and apply**, or **Apply only** if you want to stay on your version |

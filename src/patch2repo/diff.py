@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 from pygments import lex
@@ -47,6 +47,16 @@ class Rendered:
     # size, encoding and line endings before and after, and what is special about them
     facts: tuple[str, str] = ("", "")
     remark: str = ""
+
+
+@dataclass(frozen=True)
+class Part:
+    """A changed piece of a file whose other lines are unknown."""
+
+    old_start: int
+    old: bytes
+    new_start: int
+    new: bytes
 
 
 def line_changes(before: str, after: str) -> list[tuple[int, int, int, int]]:
@@ -292,3 +302,41 @@ def render(before: FileState, after: FileState, filename: str, encoding: str = "
         facts=facts,
         remark=" · ".join(remarks),
     )
+
+
+def render_parts(parts: tuple[Part, ...], filename: str, encoding: str = "Auto") -> Rendered:
+    """The changed pieces of a file below each other, with the line numbers of the file."""
+    if not parts:
+        line = (Line("Content not in the patch", None),)
+        return Rendered(line, line, (), "", True)
+    if encoding == "Auto":
+        # every piece alone could look like another encoding
+        encoding = "utf-8"
+        for part in parts:
+            try:
+                (part.old + part.new).decode("utf-8")
+            except UnicodeDecodeError:
+                encoding = "cp1252"
+                break
+    left: list[Line] = []
+    right: list[Line] = []
+    starts: list[int] = []
+    remarks = ["Only the changed parts, the full file was not found"]
+    for i, part in enumerate(parts):
+        if i or max(part.old_start, part.new_start) > 1:
+            left.append(Line("⋯", None, "gap"))
+            right.append(Line("⋯", None, "gap"))
+        shown = render(FileState("", part.old), FileState("", part.new), filename, encoding)
+        starts += [len(left) + start for start in shown.changes]
+        for rows, lines, first in (
+            (left, shown.left, part.old_start),
+            (right, shown.right, part.new_start),
+        ):
+            rows += [
+                replace(line, number=line.number + first - 1) if line.number else line
+                for line in lines
+            ]
+        if shown.remark and shown.remark not in remarks:
+            remarks.append(shown.remark)
+    remark = " · ".join(remarks)
+    return Rendered(tuple(left), tuple(right), tuple(starts), remark, remark=remark)

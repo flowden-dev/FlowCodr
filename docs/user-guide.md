@@ -174,11 +174,15 @@ When another open patch targets the same repository, it is checked again after e
 
 **Undo apply** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Z</kbd>) puts back the files from before, byte for byte, and brings the review back. It is offered until the patch is committed. If one of the files was changed, staged or committed since, or the repository is on another branch, nothing happens and the status bar says why. You can also undo from the [history](#history), after the patch was closed.
 
+### Reading a patch that does not fit
+
+You can click through the files of any patch, also when it is already applied, fits none of your repositories or you have not added one yet. **Before patch** and **After patch** show the whole file if the app finds it in the history of your repositories, in your current files or in the `changed-files` folder of a ZIP made with the code-patcher skill. Otherwise you see the changed parts with their line numbers, and an amber line says so. The patch can only be applied when it fits.
+
 ### When a patch does not fit or does not build
 
 **Copy for Claude** appears in the status bar when a patch does not fit. It copies one message with Git's error, the part of the patch that fails, and your current code at that place. Paste it into the chat with the author of the patch.
 
-For a failed build or another problem, copy the output first, then click the stars at the left edge (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>). Output that looks like an error is filled in for you, otherwise describe the problem. The message contains the code around every place in the repository that the output names, and what the patch changes there.
+For a failed build or another problem, copy the output first, then choose **Copy a problem for Claude** in the menu (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>). Output that looks like an error is filled in for you, otherwise describe the problem. The message contains the code around every place in the repository that the output names, and what the patch changes there.
 
 Paths outside the repository are shortened, so your user name does not end up in the message. Read it before you send it if your code is private.
 
@@ -300,7 +304,9 @@ A `before_sha256` of `null` means the file did not exist; an `after_sha256` of `
 
 **Commit** holds the switches described above and one that copies the commit message after Apply.
 
-**Code-Patcher** decides what happens with the `__README.html` report in a ZIP or beside a patch. With **Use reports** off, the app ignores it: there is no **Notes** tab, the patches open by name, and you write the commit message yourself. With **Keep the program open for notes** off, **Close the tab** also closes a patch whose report has open to-do items, and the window with the last one.
+With **Use changed files** in **Code-Patcher** off, the `changed-files` folder is ignored when you read a patch that does not fit.
+
+**Code-Patcher** also decides what happens with the `__README.html` report in a ZIP or beside a patch. With **Use reports** off, the app ignores it: there is no **Notes** tab, the patches open by name, and you write the commit message yourself. With **Keep the program open for notes** off, **Close the tab** also closes a patch whose report has open to-do items, and the window with the last one.
 
 **Repositories** lists the saved repositories with two boxes each. **Add** saves another one, up to 50. A folder inside a repository adds the whole repository. **Check for updates** asks the server for new commits before a patch is applied. **Only apply** is for repositories you commit and push in another program. **Remove** takes the selected ones off the list, **Remove missing** those that were moved or deleted. None of them changes the folders themselves.
 

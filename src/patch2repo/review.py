@@ -88,6 +88,7 @@ from .jobs import Job
 from .markdown import is_markdown, preview
 from .overview import ChangeCountDelegate, counts_html
 from .patch import Patch, PatchError
+from .preview import Preview
 from .sources import Source, save_patch
 from .storage import path_key
 from .theme import C
@@ -167,6 +168,8 @@ class ReviewTab(QWidget):
         self.patch: Patch | None = None
         self.notes = self._notes_in_use()
         self.review = None
+        # what is on screen while no repository fits
+        self.preview = None
         self._job: Job | None = None
         self._job_kind = ""
         self._job_root = ""
@@ -602,12 +605,6 @@ class ReviewTab(QWidget):
             f"Remove new code comments ({keys['cleanup']})",
             self.remove_comments,
         )
-        self.palette_bar.add_gap()
-        self.agent_button = add(
-            "agent",
-            f"Copy a problem for Claude ({keys['agent']})",
-            self.copy_for_agent,
-        )
 
     def _build_edit_page(self):
         page = QWidget(self.compare_stack)
@@ -850,7 +847,32 @@ class ReviewTab(QWidget):
 
     def can_read(self) -> bool:
         """The comparison stays usable while the patch is checked again, committed or pushed."""
-        return bool(self.review and self.patch) and self._editing is None
+        return bool(self.view and self.patch) and self._editing is None
+
+    @property
+    def view(self):
+        """Where the comparison comes from. A preview is only for reading."""
+        return self.review or self.preview
+
+    def _show_preview(self, review=None):
+        """The files without a repository that fits, or of a patch that is already in."""
+        if not self.patch or self.review or self._draft_dirty:
+            return
+        if review is None:
+            target = self.target()
+            roots = dict.fromkeys(filter(None, (target, *self.host.saved_repos())))
+            review = Preview(
+                self.source,
+                self.patch,
+                self.engine.git if self.engine else None,
+                tuple(Path(root) for root in roots),
+                self.host.option("use_changed_files"),
+            )
+        self.preview = review
+        self._render_generation += 1
+        self._render_cache.clear()
+        self.tabs.setCurrentIndex(TAB_COMPARE)
+        self._select_file(max(0, self._current))
 
     def changes_files(self) -> bool:
         """The running work writes files of the repository, and not only its history."""
@@ -1094,7 +1116,6 @@ class ReviewTab(QWidget):
         self.cleanup_button.setEnabled(
             not locked and bool(self.review) and not self._applied and not self._draft_dirty
         )
-        self.agent_button.setEnabled(not locked and has_patch and bool(self.target()))
         self.undo_button.setVisible(
             self._applied and self._stage == "applied" and bool(self._last_backup)
         )
@@ -1347,7 +1368,7 @@ class ReviewTab(QWidget):
             self._paint_state(i)
 
     def _invalidate_review(self, message):
-        self.review = None
+        self.review = self.preview = None
         self._render_generation += 1
         self._render_cache.clear()
         self._reset_review_progress()
@@ -1457,7 +1478,7 @@ class ReviewTab(QWidget):
     def detect(self):
         if self.busy() or not self.patch or not self.engine or self._draft_dirty or self._applied:
             return
-        self.review = None
+        self.review = self.preview = None
         self._settled = False
         self._misfit = ""
         self.ack.setChecked(False)
@@ -1469,7 +1490,7 @@ class ReviewTab(QWidget):
                 "No repository added",
                 "warn",
             )
-            self.tabs.setCurrentIndex(TAB_SOURCE)
+            self._show_preview()
             self._controls()
             return
 
@@ -1502,7 +1523,7 @@ class ReviewTab(QWidget):
                     f"{len(matches)} repositories match, selection required",
                     "warn",
                 )
-                self.diff.clear("Several repositories match")
+                self._show_preview()
             else:
                 applied = [c for c in candidates if c.status == "applied"]
                 if len(applied) == 1:
@@ -1526,12 +1547,13 @@ class ReviewTab(QWidget):
                         candidates[0].reason if candidates else "",
                     )
                     return
-                self.tabs.setCurrentIndex(TAB_LOG)
+                self._show_preview()
                 self._look_for_updates()
 
         def failed(error):
             self._needs_target = True
             self._status(str(error).splitlines()[0], "error")
+            self._show_preview()
 
         noun = "repository" if len(repos) == 1 else "repositories"
         self._run(
@@ -1598,7 +1620,7 @@ class ReviewTab(QWidget):
         if not path:
             self._status("No repository selected", "warn")
             return
-        self.review = None
+        self.review = self.preview = None
         self._settled = False
         self._misfit = ""
         self._render_generation += 1
@@ -1619,13 +1641,11 @@ class ReviewTab(QWidget):
             if isinstance(error, AlreadyApplied):
                 self.pick_up(root)
                 return
-            self._show_file_header(None, "Preview could not be built")
             with QSignalBlocker(self.repos):
                 index = self.repos.currentIndex()
                 self.repos.setItemData(index, "failed", ROLE_STATUS)
                 self.repos.setItemData(index, str(error), Qt.ItemDataRole.ToolTipRole)
             self.repos.update()
-            self.diff.clear("No preview")
             self._mismatch(str(error).splitlines()[0], str(error), "error")
 
         self._run(
@@ -1656,15 +1676,13 @@ class ReviewTab(QWidget):
             review, plan, commit, ahead, backup = result
             if commit and not (plan.upstream and ahead):
                 self._settled = True
-                self.diff.clear("Already applied")
-                self._show_file_header(None, "Already applied")
                 self._status(
                     f"Already applied and pushed to {plan.upstream}"
                     if plan.upstream
                     else f"Already applied and committed to {plan.branch}",
                     "ok",
                 )
-                self.tabs.setCurrentIndex(TAB_LOG)
+                self._show_preview(review)
                 return
             self._accept_review(review)
             self._history_id, self._last_backup = backup
@@ -1688,10 +1706,8 @@ class ReviewTab(QWidget):
 
         def failed(error):
             self._settled = True
-            self.diff.clear("Already applied")
-            self._show_file_header(None, "Already applied")
             self._status("Already applied, commit state unknown", "warn")
-            self.tabs.setCurrentIndex(TAB_LOG)
+            self._show_preview()
 
         self._run(
             f"Checking the commits in {name}…",
@@ -1703,7 +1719,7 @@ class ReviewTab(QWidget):
         )
 
     def _accept_review(self, review, keep_progress: bool = False):
-        self.review = review
+        self.review, self.preview = review, None
         self._needs_target = False
         self._misfit = ""
         if not keep_progress:
@@ -1767,10 +1783,10 @@ class ReviewTab(QWidget):
                 self._status(f"Matches {state.name}, {news}")
                 self._ready_shown = True
         else:
-            self.diff.clear("No preview")
             self._status(f"Does not match {state.name}, {news}", "warn")
             self._offer_agent(self._misfit)
-            self.tabs.setCurrentIndex(TAB_LOG)
+            if self.preview is None:
+                self._show_preview()
 
     def _mismatch(self, text: str, problem: str, tone: str = "warn"):
         """The patch does not fit. New commits on the server are the usual reason, so the
@@ -1780,12 +1796,12 @@ class ReviewTab(QWidget):
             self._misfit = problem or text
             name = Path(self.target()).name
             self._status(f"Checking {name} for updates…", "busy")
-            self.diff.clear(f"Checking {name} for updates…")
             self._awaiting = text, tone
+            self._show_preview()
             return
         self._status(text, tone)
         self._offer_agent(problem)
-        self.tabs.setCurrentIndex(TAB_LOG)
+        self._show_preview()
 
     def _unmatched_text(self) -> str:
         waiting = self.host.earlier_open_patch(self)
@@ -1807,10 +1823,8 @@ class ReviewTab(QWidget):
         """The server had nothing new, could not be asked, or is not asked any more."""
         if self._awaiting and not self.busy() and not self.host.update_running(self.target()):
             text, tone = self._awaiting
-            self.diff.clear("No preview")
             self._status(text, tone)
             self._offer_agent(self._misfit)
-            self.tabs.setCurrentIndex(TAB_LOG)
 
     def _show_update_button(self, locked: bool):
         root = self.target()
@@ -2055,7 +2069,6 @@ class ReviewTab(QWidget):
                 self.pick_up(root)
                 return
             self._invalidate_review("No preview")
-            self._show_file_header(None, "Preview could not be built")
             self._needs_target = True
             self._mismatch(misfit_text(error), str(error))
 
@@ -2069,6 +2082,13 @@ class ReviewTab(QWidget):
         )
 
     # patch loading
+
+    def refresh_preview(self):
+        """Look the files up again after the setting for the bundled copies changed."""
+        if isinstance(self.preview, Preview) and not self.busy():
+            page = self.tabs.currentIndex()
+            self._show_preview()
+            self.tabs.setCurrentIndex(page)
 
     def _notes_in_use(self):
         return self.source.notes if self.host.option("use_reports") else self.source.plain
@@ -2109,7 +2129,7 @@ class ReviewTab(QWidget):
     def _loaded(self, patch, scan: bool = True):
         edited = self.patch is not None
         self.patch = patch
-        self.review = None
+        self.review = self.preview = None
         self._settled = False
         self._misfit = ""
         self._render_generation += 1
@@ -2175,7 +2195,7 @@ class ReviewTab(QWidget):
             self.detect()
         elif self.host.git_missing():
             self._status("Git not found", "warn")
-            self.tabs.setCurrentIndex(TAB_SOURCE)
+            self._show_preview()
         else:
             self._status("Looking for Git…", "busy")
         self._controls()
@@ -2346,7 +2366,7 @@ class ReviewTab(QWidget):
         with QSignalBlocker(self.mark_button):
             self.mark_button.setChecked(index in self._reviewed)
         self._controls()
-        if not self.review:
+        if not self.view:
             self.diff.clear("No preview")
             return
         encoding = self.encoding.currentText()
@@ -2357,11 +2377,11 @@ class ReviewTab(QWidget):
             self._show_rendered(index, self._render_cache[key], start)
             self._prefetch(index)
             return
-        generation, review = self._render_generation, self.review
+        generation, view = self._render_generation, self.view
         self.diff.clear("Preparing comparison…", keep_picture=True)
 
         def shown(job):
-            if generation != self._render_generation or self.review is not review:
+            if generation != self._render_generation or self.view is not view:
                 return
             self._active_render = None
             if job.error is not None:
@@ -2382,21 +2402,25 @@ class ReviewTab(QWidget):
     def _render(self, key, shown=None) -> Job:
         """Compare one file in the background. `shown` gets the job when somebody waits for it."""
         running = self._rendering.get(key)
-        if running is not None and running.review is self.review:
+        if running is not None and running.view is self.view:
             running.waiting = shown
             running.turn.urgent = True
             return running
         index, encoding = key
-        work, turn = Comparison.of(self.review, index, encoding), Turn(shown is not None)
+        view, turn = self.view, Turn(shown is not None)
 
         def compared():
+            if isinstance(view, Preview):
+                work = view.comparison(index, encoding)
+            else:
+                work = Comparison.of(view, index, encoding)
             rendered = helpers.compare(work, turn)
             if rendered.formatted is None:
                 return rendered
             return dataclasses.replace(rendered, formatted=decode_images(rendered.formatted))
 
         job = Job(compared, self)
-        job.review, job.turn, job.waiting = self.review, turn, shown
+        job.view, job.turn, job.waiting = view, turn, shown
         self._rendering[key] = job
         self._render_jobs.add(job)
 
@@ -2407,7 +2431,7 @@ class ReviewTab(QWidget):
             if self._rendering.get(key) is job:
                 del self._rendering[key]
             job.deleteLater()
-            if job.error is None and self.review is job.review:
+            if job.error is None and self.view is job.view:
                 self._cache(key, job.value)
             if job.waiting is not None:
                 job.waiting(job)
@@ -2478,6 +2502,7 @@ class ReviewTab(QWidget):
     def _show_rendered(self, index, rendered, start="first"):
         change = self.patch.files[index]
         counts = None if change.binary else (change.removed, change.added)
+        self.diff.old_label.setText("Current file" if self.review else "Before patch")
         self.diff.show_render(rendered, counts, start)
         self._seen.add(index)
         if not self.diff.changes:
@@ -2490,7 +2515,7 @@ class ReviewTab(QWidget):
 
     def _prefetch(self, index):
         """Have the next file ready before somebody asks for it."""
-        if not self.review or not self.patch or self._rendering:
+        if not self.view or not self.patch or self._rendering:
             return
         following = next((i for i in self._visible_rows() if i > index), None)
         key = (following, self.encoding.currentText())
@@ -2551,7 +2576,7 @@ class ReviewTab(QWidget):
         return "Next patch" if self.host.next_patch(self) else "Back to start"
 
     def update_next_label(self):
-        label = self._next_label() if self.review and self.patch else NEXT_LABELS[0]
+        label = self._next_label() if self.view and self.patch else NEXT_LABELS[0]
         if self.next_change.text().strip() != label:
             self.next_change.setText(f" {label}")
 

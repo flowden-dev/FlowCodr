@@ -624,7 +624,6 @@ def test_palette_follows_the_state(qtbot, tmp_path, repo, hub):
     # an applied patch cannot be changed any more
     assert not tab.cleanup_button.isEnabled()
     assert tab.references_button.isEnabled()
-    assert tab.agent_button.isEnabled()
     assert KEYS["cleanup"] in tab.cleanup_button.toolTip()
 
 

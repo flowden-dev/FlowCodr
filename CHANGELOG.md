@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 1.10.6 (2026-12-28)
+
+### Added
+
+- Every file of a patch can be read, even when the patch is already applied, fits no repository or no repository was added. The whole file comes from the Git history, the working files or the `changed-files` folder of a delivery ZIP. Without them the changed parts of the patch are shown with their line numbers
+- **Use changed files** in **Settings → Code-Patcher**, on by default
+
+### Changed
+
+- A patch that does not fit or is already applied opens on **Compare**. The log still has the details
+- **Copy for Claude** is only in the status bar, at its right end. While the patch fits, the menu has **Copy a problem for Claude**
+- The squares of the repository scan always fill two lines, with room for 26 repositories. A third line follows after that
+
 ## 1.10.5 (2026-12-28)
 
 ### Changed

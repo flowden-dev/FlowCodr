@@ -58,6 +58,7 @@ flowchart LR
 | --- | --- |
 | `sources.py` | Patch files, ZIP bundles and folders to patches, report order |
 | `patch.py` | Immutable patch, strict paths, supported format inventory |
+| `preview.py` | A patch without a repository that fits: whole files from the bundle, the history or the working files, else its hunks |
 | `binary.py` | Bounded validation of Git binary payloads |
 | `git.py` | Git discovery, shell-free processes, environment, timeouts |
 | `updates.py` | Compares a branch with its server and fast-forwards it |
@@ -257,6 +258,18 @@ the other pages. `_update_finish` shows either the main button or **Close**, nev
 `SettingsDialog` has no Save button. `MainWindow.settings` compares `values()` from before and after, and
 saves in one transaction when something changed. A field that does not work, such as a wrong Git path, keeps its old value
 and is named in the status bar, so it never costs the other changes.
+
+## Reading a patch that does not fit
+
+`ReviewTab.view` is what the comparison shows: the `review`, or else the `preview`. Only a `review` can be
+marked, edited or applied, so a `preview` never leads to a write. A patch that is already committed uses the
+review from `Engine.pick_up` as its preview. Every other one gets a `Preview`, which looks a file up on a
+worker thread when it is opened.
+
+The order is: a copy from `changed-files` whose Git object name is in the patch, a version from the object
+store of a saved repository (`cat-file --batch-check` once per repository), another copy from
+`changed-files`, and the working file of the selected repository. The second side always follows from the
+hunks, and a file that disagrees with them is not used. What is left are `Part`s, drawn by `render_parts`.
 
 ## Status and progress
 

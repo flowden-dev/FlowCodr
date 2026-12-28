@@ -76,6 +76,11 @@ REPORT_SWITCHES = (
         "Keep the program open for notes",
         "Required to-do items stay on screen after the last step",
     ),
+    (
+        "use_changed_files",
+        "Use changed files",
+        "Full code from the changed-files folder when no repository fits",
+    ),
 )
 
 

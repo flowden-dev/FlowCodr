@@ -7,7 +7,7 @@ import marshal
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
-from .diff import MAX_SYNTAX_BYTES, Line, Rendered, render
+from .diff import MAX_SYNTAX_BYTES, Line, Part, Rendered, render, render_parts
 from .engine import FileState, repository_image
 from .markdown import compare, is_markdown
 from .symbols import family, outline
@@ -25,6 +25,8 @@ class Comparison:
     # for the pictures in Markdown: the repository, and the files of the patch by side
     root: Path | None = None
     pictures: dict[bool, dict[str, bytes | None]] = field(default_factory=dict)
+    # instead of whole files, when only the patch itself is known
+    parts: tuple[Part, ...] | None = None
 
     @classmethod
     def of(cls, review, index: int, encoding: str) -> Comparison:
@@ -52,6 +54,8 @@ class Comparison:
 
 
 def compared(work: Comparison) -> Rendered:
+    if work.parts is not None:
+        return render_parts(work.parts, work.path, work.encoding)
     rendered = render(work.before, work.after, work.path, work.encoding)
     if not is_markdown(work.path):
         old = work.before.path or work.path

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QLabel, QPushButton
 
 from patch2repo import cancel
 from patch2repo.dialogs import UpdateDialog
-from patch2repo.review import TAB_LOG
+from patch2repo.review import TAB_COMPARE
 from patch2repo.storage import Store
 from patch2repo.updates import Incoming, UpdateState, check
 from patch2repo.window import MainWindow
@@ -934,7 +934,8 @@ def test_the_mismatch_is_shown_when_the_server_has_no_answer(
     assert "match" in tab.status_label.text()
     assert "behind" not in tab.status_label.text()
     assert tab.state()[2] != "working"
-    assert tab.tabs.currentIndex() == TAB_LOG
+    assert tab.tabs.currentIndex() == TAB_COMPARE
+    assert tab.preview is not None
 
 
 def test_switching_the_check_off_shows_the_mismatch(qtbot, team, opened, slow_server):

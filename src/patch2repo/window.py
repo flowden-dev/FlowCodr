@@ -126,7 +126,7 @@ OPTIONS = (
 # patches of Patch all that run at the same time
 BATCH_LANES = 8
 RAIL_WIDTH = 48
-REPORT_OPTIONS = (("use_reports", True), ("stay_for_notes", True))
+REPORT_OPTIONS = (("use_reports", True), ("stay_for_notes", True), ("use_changed_files", True))
 
 
 @dataclass
@@ -365,6 +365,22 @@ class MainWindow(QMainWindow):
         add(menu, "Add repository…", None, self.add_repo, "folder-plus")
         menu.addSeparator()
         add(menu, "Apply all reviewed patches", None, self.apply_all, "layers")
+        report = add(
+            menu,
+            "Copy a problem for Claude",
+            KEYS["agent"],
+            self._on_tab("copy_for_agent"),
+            "agent",
+        )
+
+        def opened():
+            # the status bar has the button while a patch does not fit
+            tab = self.current_tab()
+            report.setVisible(bool(tab and tab.target() and not tab.status.action.isVisible()))
+
+        menu.aboutToShow.connect(opened)
+        # a hidden action would lose its hotkey
+        menu.aboutToHide.connect(lambda: report.setVisible(True))
         menu.addSeparator()
         add(menu, "Settings…", KEYS["settings"], lambda: self.settings(), "sliders")
         add(menu, "Keyboard shortcuts", KEYS["help"], self.help, "keyboard")
@@ -402,7 +418,6 @@ class MainWindow(QMainWindow):
             ("Comment on this line", KEYS["remark"], on_tools("ask_remark")),
             ("Copy your comments", KEYS["copy_remarks"], on_tools("copy_remarks")),
             ("Remove new code comments", KEYS["cleanup"], on_tab("remove_comments")),
-            ("Copy a problem for Claude", KEYS["agent"], on_tab("copy_for_agent")),
             ("Open in editor", KEYS["editor"], on_tab("_open_in_editor")),
             ("Show in Explorer", KEYS["reveal"], on_tab("_reveal_file")),
             ("Copy commit message", KEYS["copy_commit"], on_tab("_copy_commit")),
@@ -1913,12 +1928,15 @@ class MainWindow(QMainWindow):
                 action.blockSignals(True)
                 action.setChecked(self._options[key])
                 action.blockSignals(False)
+            bundled = self.option("use_changed_files")
             for key, default in REPORT_OPTIONS:
                 self._options[key] = values.get(key, default) is True
             for tab in self.tabs():
                 self.apply_view_settings(tab)
                 tab.reports_switched()
                 tab.settings_saved(new_git)
+                if self.option("use_changed_files") != bundled:
+                    tab.refresh_preview()
                 tab._controls()
             current = self.current_tab()
             if warnings:

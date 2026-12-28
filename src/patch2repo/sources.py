@@ -336,6 +336,42 @@ def _changed_file_members(names, prefix: str, path: str) -> list[str]:
     return nested if len(nested) == 1 else []
 
 
+def changed_files(source: Source, path: str) -> tuple[bytes, ...]:
+    """The finished file as a delivery bundle has it under changed-files. With several
+    repositories in one bundle there can be more than one, so the caller has to compare."""
+    found = []
+    if source.file is not None:
+        bundle = source.file.parent / "changed-files"
+        try:
+            places = [bundle, *(e for e in sorted(bundle.iterdir()) if e.is_dir())]
+            for place in places:
+                target = place.joinpath(*path.split("/"))
+                if target.is_file() and target.resolve().is_relative_to(bundle.resolve()):
+                    with target.open("rb") as stream:
+                        data = stream.read(MAX_PATCH_BYTES + 1)
+                    if len(data) <= MAX_PATCH_BYTES:
+                        found.append(data)
+        except OSError:
+            pass
+    elif source.archive is not None:
+        prefix = source.member.rpartition("/")[0]
+        prefix = f"{prefix}/changed-files/" if prefix else "changed-files/"
+        depth = f"{prefix}{path}".count("/")
+        try:
+            with zipfile.ZipFile(source.archive) as archive:
+                for info in archive.infolist():
+                    name = _member_name(info)
+                    if name is None or not name.startswith(prefix):
+                        continue
+                    if name == prefix + path or (
+                        name.endswith(f"/{path}") and name.count("/") == depth + 1
+                    ):
+                        found.append(_read_member(archive, info, MAX_PATCH_BYTES))
+        except (OSError, zipfile.BadZipFile, EOFError, RuntimeError, PatchError):
+            pass
+    return tuple(found)
+
+
 def save_patch(source: Source, data: bytes, edits: dict[str, bytes], keep: Path) -> Path:
     """Write an edited patch back where it came from, after keeping the old bytes in keep.
 
