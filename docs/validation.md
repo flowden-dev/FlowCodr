@@ -1,13 +1,14 @@
 # Validation
 
-This record describes local checks for version **1.10.4** on **2026-12-27**.
+This record describes local checks for version **1.10.5** on **2026-12-28**.
 It does not represent a hosted CI run or native Windows acceptance.
 
 | Check | Result |
 | --- | --- |
 | Environment | Python 3.13 and 3.11, Git 2.43.0, PySide6 6.8.3; Linux x86_64 |
-| Regression suite | 871 passed; 2 skipped, on both Python versions |
+| Regression suite | 875 passed; 2 skipped, on both Python versions |
 | Random use of the window | 5,700 random clicks and keys on patches for two repositories, while files and commits changed outside and helper processes were ended: no error, no hang, no damaged repository |
+| **Patch all** in 8 repositories whose push takes 1.5 seconds | 2.4 seconds, 15.1 seconds with 1.10.4 |
 | Longest pause of the window during apply, commit and push | 0.04 seconds |
 | Apply, commit and push of 14 large files | 4 seconds |
 | Second repository during a push of 4 seconds | Pushed after 1.4 seconds |
@@ -44,7 +45,7 @@ patch tabs, ZIP bundles and folders, undo and its refusals, the history, declara
 the settings window, helper processes that end or never start, work in one repository during a push to another, review comments, comment removal, messages for an agent,
 delivery report parsing and order, commits that leave other staged work alone,
 commit plans with local edits, later edits and ignored files, hook rejections,
-pushes to a local remote, batch apply and commit across repositories, rechecks of
+pushes to a local remote, batch apply and commit across repositories, **Patch all** in several repositories side by side, rechecks of
 other tabs, bundles that are applied, closed and committed later, several patches for one
 repository without waiting, closing during reads, commits and pushes from other programs, update
 checks and fast-forwards with a teammate, a refused, silent and missing server, updates that stop halfway, job coordination between tabs, settings migration from Patch to Repo,

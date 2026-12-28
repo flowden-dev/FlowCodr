@@ -26,6 +26,7 @@ MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_INDEX_OUTPUT = 64 * 1024 * 1024
 LOCK_WAIT = 3.0
+WHERE = ("rev-parse", "--show-toplevel", "--absolute-git-dir", "--revs-only", "HEAD")
 AGAINST_HEAD = ("diff", "--name-only", "-z", "--no-renames", "HEAD")
 
 
@@ -494,22 +495,27 @@ class Engine:
                     place, "ls-files", "--stage", "-z", max_output=MAX_INDEX_OUTPUT
                 ),
                 lambda: self.git.run(place, "config", "--null", "--list"),
-                lambda: self.git.run(place, "rev-parse", "--verify", "--quiet", "HEAD"),
                 lambda: self.git.run(place, "symbolic-ref", "--quiet", "--short", "HEAD"),
             ]
 
         places, *answers = together(
-            lambda: self.git.run(folder, "rev-parse", "--show-toplevel", "--absolute-git-dir"),
+            lambda: self.git.run(folder, *WHERE),
             *questions(folder),
         )
         lines = places.require().stdout.splitlines()
-        if len(lines) != 2:
+        if len(lines) not in (2, 3):
             raise PatchError("Git returned an unexpected repository location.")
-        root, git_dir = (Path(os.fsdecode(line)).resolve(strict=True) for line in lines)
+        root, git_dir = (Path(os.fsdecode(line)).resolve(strict=True) for line in lines[:2])
         if _wait_for_lock(git_dir / "index.lock") or root != Path(folder).resolve():
             # another program was writing, or this is a folder inside the repository
-            answers = together(*questions(root))
-        listing, config, head_result, branch = answers
+            places, *answers = together(
+                lambda: self.git.run(root, *WHERE),
+                *questions(root),
+            )
+            lines = places.require().stdout.splitlines()
+        # there is no third line before the first commit
+        head = lines[2] + b"\n" if len(lines) > 2 else b""
+        listing, config, branch = answers
         entries = listing.require().stdout
         boundaries = set()
         for entry in entries.split(b"\0"):
@@ -539,8 +545,6 @@ class Engine:
             sparse = self.git.run(root, "config", "--bool", "core.sparseCheckout").require()
             if sparse.stdout.strip() == b"true":
                 raise PatchError("Sparse checkouts are unsupported. Use a full working tree.")
-        if head_result.code not in (0, 1):
-            head_result.require()
         if branch.code not in (0, 1):
             branch.require()
         attributes_file = None
@@ -560,7 +564,7 @@ class Engine:
         return RepoState(
             root,
             git_dir,
-            head_result.stdout,
+            head,
             branch.stdout,
             hashlib.sha256(entries).hexdigest(),
             hashlib.sha256(config).hexdigest(),
@@ -686,7 +690,9 @@ class Engine:
             )
         )
 
-    def review(self, folder: Path, patch: Patch) -> Review:
+    def review(self, folder: Path, patch: Patch, settled: bool = True) -> Review:
+        """What the patch does here. With `settled` off the caller makes sure itself that
+        nothing changed meanwhile."""
         repo = self.repo_state(folder)
         validate_boundaries(repo, patch.paths)
         paths = patch.paths
@@ -728,6 +734,11 @@ class Engine:
                 )
             self.attributes(sandbox, patch, repo.git_dir, repo.attributes_file, repo.filter_drivers)
             after = snapshot(sandbox, patch.paths)
+        if before == after:
+            raise PatchError("The patch produces no working-file changes.")
+        if not settled:
+            dirty = self.local_changes(repo, before)
+            return Review(patch, repo, before, after, diagnostics, attributes, dirty)
         state, rules, dirty = together(
             lambda: self.repo_state(repo.root),
             lambda: self.attributes(repo.root, patch, filters=repo.filter_drivers),
@@ -740,8 +751,6 @@ class Engine:
             or snapshot(repo.root, support_paths) != support
         ):
             raise PatchError("Repository changed during preview. Run Check again.")
-        if before == after:
-            raise PatchError("The patch produces no working-file changes.")
         return Review(patch, repo, before, after, diagnostics, attributes, dirty)
 
     def pick_up(self, folder: Path, patch: Patch) -> tuple[Review, CommitPlan, bool]:
@@ -965,10 +974,10 @@ class Engine:
         changed = (set(existing) - tracked) | different
         return tuple(p for p in paths if p in changed)
 
-    def commit_plan(self, review: Review) -> CommitPlan:
+    def commit_plan(self, review: Review, state: RepoState | None = None) -> CommitPlan:
         root, paths = review.repo.root, review.patch.paths
         repo, identity, upstream, tracked, differing = together(
-            lambda: self.repo_state(root),
+            lambda: state or self.repo_state(root),
             lambda: self.git.run(root, "var", "GIT_COMMITTER_IDENT"),
             lambda: self.git.run(
                 root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
@@ -1161,13 +1170,15 @@ class Engine:
 
     def push(self, root: Path, expected: str = "") -> Pushed:
         """Push the current branch to its upstream. Never forces and never sets an upstream."""
-        repo, upstream = together(
-            lambda: self.repo_state(root),
+        current, upstream = together(
+            lambda: self.git.run(root, "symbolic-ref", "--quiet", "--short", "HEAD"),
             lambda: self.git.run(
                 root, "rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"
             ),
         )
-        branch = repo.branch.decode("utf-8", "replace").strip()
+        if current.code not in (0, 1):
+            current.require()
+        branch = current.stdout.decode("utf-8", "replace").strip()
         if not branch:
             raise CommitError("No branch to push, HEAD is detached.")
         if expected and branch != expected:
@@ -1180,7 +1191,7 @@ class Engine:
                 f"No upstream branch for {branch}. Publish it once from your Git client, "
                 f"or run git push -u origin {branch}."
             )
-        result = self.git.run(repo.root, "push", "--porcelain", timeout=180, prompts=True)
+        result = self.git.run(root, "push", "--porcelain", timeout=180, prompts=True)
         if result.code:
             detail = result.detail
             if "[rejected]" in detail or "non-fast-forward" in detail or "fetch first" in detail:
@@ -1232,7 +1243,8 @@ class Engine:
 
     def apply(self, review: Review, known: dict[str, tuple[str, int]] | None = None) -> Applied:
         with repository_lock(self.data_dir, review.repo.root):
-            fresh = self.review(review.repo.root, review.patch)
+            # checked once more after the recovery copy, right before the write
+            fresh = self.review(review.repo.root, review.patch, settled=False)
             if not still_reviewed(review, fresh, known):
                 raise Outdated(
                     "The files changed since your review. Nothing was applied. Review the new result."

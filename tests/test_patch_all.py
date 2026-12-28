@@ -3,7 +3,7 @@
 import pytest
 from conftest import run
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 from test_flow_after_push import bundle  # noqa: F401
 from test_reports import parts, switch  # noqa: F401
 from test_tabs import diff, open_window
@@ -197,23 +197,126 @@ def test_a_repository_that_cannot_be_pushed_is_left_alone(qtbot, tmp_path, answe
     assert good.on_server()[0] == "Part 1"
 
 
-def test_a_failed_commit_stops_the_rest(qtbot, tmp_path, parts, answer):  # noqa: F811
+def hook(repo, name, text):
+    folder = repo.parent / f"{repo.name}-hooks"
+    folder.mkdir(exist_ok=True)
+    file = folder / name
+    file.write_text(f"#!/bin/sh\n{text}\n")
+    file.chmod(0o755)
+    run(repo, "config", "core.hooksPath", str(folder))
+    return file
+
+
+def test_a_failed_commit_does_not_stop_other_repositories(qtbot, tmp_path, parts, answer):  # noqa: F811
     window = start(qtbot, parts[1], parts[0], count=2)
+    beta, alpha = window.tabs()
+    refuse = hook(tmp_path / "beta", "pre-commit", "echo no >&2; exit 1")
+    answer()
+    window.patch_all()
+    qtbot.waitUntil(lambda: window._batch is None and window.tab_count() == 1, timeout=30000)
+    qtbot.waitUntil(window.idle, timeout=10000)
+    assert window.isVisible()
+    assert window.current_tab() is beta
+    assert beta.stage == "applied"
+    assert "Commit failed" in beta.status_label.text()
+    assert on_server(tmp_path / "alpha")
+    refuse.unlink()
+    window.next_batch_step() if window.tab_count() > 1 else beta.go_through()
+    qtbot.waitUntil(lambda: beta.stage == "pushed" and window.idle(), timeout=30000)
+    assert on_server(tmp_path / "beta")
+
+
+def test_a_failure_stops_later_parts_for_the_same_repository(
+    qtbot,
+    tmp_path,
+    team,  # noqa: F811
+    answer,
+):
+    patches = [team.patch({5 + 20 * i: f"part {i}"}) for i in range(2)]
+    window = start(qtbot, store_of(tmp_path, team), folder_of(tmp_path, patches), count=2)
+    messages(window)
     first, second = window.tabs()
-    hooks = tmp_path / "no-hooks"
-    hook = hooks / "pre-commit"
-    hook.write_text("#!/bin/sh\necho no >&2\nexit 1\n")
-    hook.chmod(0o755)
+    hook(team.repo, "pre-commit", "exit 1")
     answer()
     window.patch_all()
     qtbot.waitUntil(lambda: window._batch is None and window.idle(), timeout=30000)
-    assert window.isVisible() and window.tab_count() == 2
-    assert window.current_tab() is first
     assert (first.stage, second.stage) == ("applied", "review")
-    hook.unlink()
+    assert window.current_tab() is first
+
+
+def test_repositories_run_side_by_side_and_parts_in_order(qtbot, tmp_path, answer):
+    """Every push waits until the other repository pushes too, so one after another fails."""
+    one, two = Team(tmp_path, "one"), Team(tmp_path, "two")
+    for team_, other in ((one, "two"), (two, "one")):
+        run(team_.repo, "mv", "main.txt", f"{team_.repo.name}.txt")
+        run(team_.repo, "commit", "-qm", "Rename")
+        run(team_.repo, "push", "-q")
+        hook(
+            team_.repo,
+            "pre-push",
+            f"touch ../{team_.repo.name}.here\n"
+            f"for i in $(seq 100); do [ -e ../{other}.here ] && exit 0; sleep 0.1; done; exit 1",
+        )
+    folder = tmp_path / "several"
+    folder.mkdir()
+    for i, data in enumerate([one.patch({5: "a"}, "one.txt"), one.patch({25: "b"}, "one.txt")]):
+        (folder / f"{i}-one.patch").write_bytes(data)
+    (folder / "2-two.patch").write_bytes(two.patch({5: "c"}, "two.txt"))
+    store = store_of(tmp_path, one, two)
+    window = start(qtbot, store, folder, count=3)
+    messages(window)
+    shown = window.current_tab()
+    switched = []
+    window.tab_bar.currentChanged.connect(switched.append)
+    seen = []
+    answer()
     window.patch_all()
-    qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=30000)
+    qtbot.waitUntil(
+        lambda: (
+            seen.append(window._batch and len(window._batch["active"])) or not window.isVisible()
+        ),
+        timeout=30000,
+    )
+    assert max(n or 0 for n in seen) == 2
+    assert one.on_server()[:2] == ["Part 1", "Part 0"]
+    assert two.on_server()[0] == "Part 2"
+    assert shown is not None and len(switched) <= 3
+
+
+def test_only_one_question_at_a_time(qtbot, tmp_path, parts, answer, monkeypatch):  # noqa: F811
+    """Both files had other edits before, so both commits ask."""
+    window = start(qtbot, parts[1], parts[0], count=2)
+    for tab in window.tabs():
+        root = tab.review.repo.root
+        body = (root / "main.cpp").read_text()
+        (root / "main.cpp").write_text(body + "// my own line\n")
+        tab.check()
+    qtbot.waitUntil(lambda: window.idle() and all(t.review for t in window.tabs()), timeout=20000)
+    messages(window)
+    open_, most = [], []
+
+    def ask(*args):
+        open_.append(1)
+        most.append(len(open_))
+        qtbot.wait(400)
+        open_.pop()
+        return QMessageBox.StandardButton.Yes
+
+    monkeypatch.setattr(QMessageBox, "question", ask)
+    answer()
+    window.patch_all()
+    qtbot.waitUntil(lambda: window._batch is None and window.idle(), timeout=30000)
+    assert most == [1, 1]
     assert on_server(tmp_path / "alpha") and on_server(tmp_path / "beta")
+
+
+def test_closing_a_tab_does_not_hang_the_run(qtbot, tmp_path, parts, answer):  # noqa: F811
+    parts[1].set("stay_for_notes", False)
+    window = start(qtbot, parts[1], parts[0], count=2)
+    answer()
+    window.patch_all()
+    window.close_tab(window.tabs()[1])
+    qtbot.waitUntil(lambda: not window.isVisible() or window._batch is None, timeout=30000)
 
 
 def test_repositories_for_other_programs_are_included(qtbot, tmp_path, parts, answer):  # noqa: F811

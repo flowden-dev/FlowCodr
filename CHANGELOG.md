@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 1.10.5 (2026-12-28)
+
+### Changed
+
+- **Patch all** works in up to eight repositories at the same time. Patches for the same repository still run in order
+- A failed patch no longer stops the other repositories, only later patches for its own. The tab with the problem comes to the front
+- Apply, commit and push start Git about a third less often
+- The status bar counts the finished patches, and the open tab stays in front while **Patch all** runs
+
 ## 1.10.4 (2026-12-27)
 
 ### Added

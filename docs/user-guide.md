@@ -249,12 +249,13 @@ Errors, refused commits, failed pushes and patches without a commit always keep 
 
 With two or more tabs open, **Patch all**, **Commit all** and **Push all** appear in the header when they have something to do.
 
-**Patch all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies, commits and pushes every open patch in tab order, whether you reviewed it or not. It also does this for repositories set to **Only apply**. One question lists the patches first, and <kbd>Enter</kbd> starts.
+**Patch all** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd>) applies, commits and pushes every open patch, whether you reviewed it or not. It also does this for repositories set to **Only apply**. One question lists the patches first, and <kbd>Enter</kbd> starts.
 
 - A repository that is behind its server is updated first.
 - A patch that does not fit, has no commit message or has an unsaved edit is named in the question and stays open.
 - A repository whose server cannot be reached, or that is not in sync with it, is not touched.
-- Any other problem stops the run, and the tab with the problem comes to the front.
+- Up to eight repositories are worked on at the same time. Patches for the same repository run in tab order.
+- Any other problem stops the later patches for that repository. The others go on, and the tab with the problem comes to the front.
 - When everything is through, the app closes, whatever **Close the tab** says. With **Keep the program open for notes** on, it stays open for the to-do list of a report.
 
 **Apply all reviewed patches** in the menu applies every patch whose review you confirmed, in tab order, and commits or pushes each one too when those switches are on. It stops at the first problem and tells you where. Patches for the same repository keep their review when only the earlier ones changed their files.

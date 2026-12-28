@@ -3267,7 +3267,9 @@ class ReviewTab(QWidget):
         def work():
             applied = engine.apply(review, host.known_states(review.repo.root))
             try:
-                plan = engine.commit_plan(applied.review or review) if applied.verified else None
+                # verified means that the repository is still in the state of the review
+                now = applied.review or review
+                plan = engine.commit_plan(now, now.repo) if applied.verified else None
             except Exception as exc:
                 logging.getLogger("patch2repo").warning("Commit plan after apply: %s", exc)
                 plan = None
@@ -3305,7 +3307,8 @@ class ReviewTab(QWidget):
             message = f"Applied {count} {files} to {review.repo.root.name}"
             copied = ""
             text = self.commit_panel.message().strip()
-            if text and self.store.get("copy_commit_on_apply", True) is True:
+            alone = not host.in_batch()
+            if text and alone and self.store.get("copy_commit_on_apply", True) is True:
                 QApplication.clipboard().setText(text)
                 copied = ", commit message copied"
             if self._chain:
@@ -3388,6 +3391,12 @@ class ReviewTab(QWidget):
                 self.look_outside(force=True)
                 return
             self.commit_panel.show_problem("\n".join(plan.warnings), "warn")
+            if plan.warnings and self.host.asking:
+                # another patch of Patch all is asking right now
+                self._asking = True
+                QTimer.singleShot(100, self, lambda: self._asking and planned(plan))
+                return
+            self._asking = False
             if plan.warnings and not self._confirm_commit(plan):
                 self._status("Commit cancelled", "info")
                 self._chain_end(False)
@@ -3542,13 +3551,17 @@ class ReviewTab(QWidget):
         self.host.progress_seen(self)
 
     def _confirm_commit(self, plan: CommitPlan) -> bool:
-        answer = QMessageBox.question(
-            self,
-            "Commit anyway?",
-            f"{self.title()} → {plan.branch}\n\n" + "\n\n".join(plan.warnings),
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
-            QMessageBox.StandardButton.Cancel,
-        )
+        self.host.asking = True
+        try:
+            answer = QMessageBox.question(
+                self,
+                "Commit anyway?",
+                f"{self.title()} → {plan.branch}\n\n" + "\n\n".join(plan.warnings),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                QMessageBox.StandardButton.Cancel,
+            )
+        finally:
+            self.host.asking = False
         return answer == QMessageBox.StandardButton.Yes
 
     def push(self, chained: bool = False):

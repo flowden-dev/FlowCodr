@@ -126,6 +126,8 @@ OPTIONS = (
     ("push_after_commit", "Push after commit", False),
     ("close_after_apply", "Close the tab when done", False),
 )
+# patches of Patch all that run at the same time
+BATCH_LANES = 8
 REPORT_OPTIONS = (("use_reports", True), ("stay_for_notes", True))
 
 
@@ -600,7 +602,13 @@ class MainWindow(QMainWindow):
             tab.status.set_result(*(("", "") if tab._applied else self._result))
             asking = tab.shows_updates() and self.update_running(tab.target())
             tab.status.set_background(
-                "Loading…" if loading else "Checking for updates…" if asking else ""
+                "Loading…"
+                if loading
+                else self._batch_progress()
+                if self._batch
+                else "Checking for updates…"
+                if asking
+                else ""
             )
         if not loading and self.empty.status.working:
             self.empty.show_status(READY)
@@ -650,8 +658,9 @@ class MainWindow(QMainWindow):
         self._retire(tab.abandon())
         if self._batch and tab in self._batch["queue"]:
             self._batch["queue"].remove(tab)
-        if self._batch and self._batch["active"] is tab:
-            self._batch["active"] = None
+        if self._batch and tab in self._batch["active"]:
+            self._batch["active"].remove(tab)
+            QTimer.singleShot(0, self._batch_next)
         index = self._index_of(tab)
         if index >= 0:
             if tab is self.current_tab() and tab._applied and self._batch is None:
@@ -1207,7 +1216,7 @@ class MainWindow(QMainWindow):
             if other._pending is not None:
                 other.resume()
         self._update_chrome()
-        if self._batch is not None and self._batch.get("active") is None:
+        if self._batch is not None and self._batch["queue"]:
             QTimer.singleShot(0, self._batch_next)
 
     def _repository_written(self, writer, root: str):
@@ -1221,7 +1230,13 @@ class MainWindow(QMainWindow):
             if tab.review is not None and _same_root(tab.review.repo.root, root):
                 tab.revalidate()
             elif tab.review is None and tab._needs_target:
-                tab.revalidate()
+                if self._batch is None:
+                    tab.revalidate()
+                elif _same_root(tab.target(), root) and not tab.busy():
+                    # a scan reads every repository, so it would wait for all other patches
+                    tab.check()
+                else:
+                    self._batch["rescan"] = True
 
     def earlier_open_patch(self, tab) -> str:
         for other in self.tabs():
@@ -1339,7 +1354,7 @@ class MainWindow(QMainWindow):
         engine = self.engine
 
         def work():
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            with ThreadPoolExecutor(max_workers=8) as pool:
                 jobs = [
                     pool.submit(copy_context().run, check_updates, engine, Path(root), True)
                     for root in due
@@ -1411,8 +1426,11 @@ class MainWindow(QMainWindow):
             "kind": kind,
             "decisions": decisions or {},
             "checked": checked,
-            "queue": deque(tabs),
-            "active": None,
+            "queue": list(tabs),
+            "active": [],
+            "stopped": [],
+            "left": 0,
+            "rescan": False,
             "done": [],
             "skipped": [],
             "failed": [],
@@ -1422,50 +1440,73 @@ class MainWindow(QMainWindow):
         self._update_batch_buttons()
         self._batch_next()
 
+    def _batch_progress(self) -> str:
+        batch = self._batch
+        through = len(batch["done"]) + len(batch["skipped"]) + len(batch["stopped"])
+        return f"{through + len(batch['failed'])} of {batch['total']} patches"
+
+    def in_batch(self) -> bool:
+        return self._batch is not None
+
+    def _lane(self, tab) -> str:
+        """Patches for the same repository run in order, all others side by side."""
+        root = tab.patch_root() or tab.target()
+        return path_key(root) if root else f"tab {id(tab)}"
+
     def _batch_next(self):
         batch = self._batch
-        if batch is None or batch["active"] is not None:
+        if batch is None:
             return
-        while batch["queue"]:
-            tab = batch["queue"][0]
+        taken = {self._lane(tab) for tab in batch["active"]}
+        for tab in list(batch["queue"]):
+            if len(batch["active"]) >= BATCH_LANES:
+                break
             if tab not in self.tabs():
-                batch["queue"].popleft()
+                batch["queue"].remove(tab)
                 continue
+            lane = self._lane(tab)
+            if lane in taken:
+                continue
+            taken.add(lane)
             if tab.busy():
-                return
-            batch["queue"].popleft()
-            self.select_tab(tab)
-            if batch["kind"] == "apply" and not tab.ready_to_apply():
-                batch["skipped"].append(tab.title())
                 continue
-            if batch["kind"] == "commit" and not tab.can_commit():
-                batch["skipped"].append(tab.title())
-                continue
-            if batch["kind"] == "push" and not tab.can_push():
-                # a push of the same branch from another tab already took its commit along
-                if tab.stage == "pushed":
-                    batch["done"].append(tab)
-                continue
-            if batch["kind"] == "patch":
-                if tab.nothing_left():
-                    batch["done"].append(tab)
-                    continue
-                if self._prepare_patch(batch, tab):
+            batch["queue"].remove(tab)
+            if self._batch_start(batch, tab):
+                if self._batch is not batch:
                     return
-                if not self._can_be_pushed(tab) or tab.patch_all_problem():
-                    batch["skipped"].append(tab.title())
-                    continue
-            batch["active"] = tab
-            step = tab.patch_now if batch["kind"] == "patch" else getattr(tab, batch["kind"])
-            started = step()
-            if self._batch is not batch or batch["active"] is not tab:
-                return
-            if not started:
-                batch["active"] = None
+            else:
+                taken.discard(lane)
+        self._update_chrome()
+        if not batch["queue"] and not batch["active"]:
+            self._finish_batch()
+
+    def _batch_start(self, batch: dict, tab) -> bool:
+        """Whether the repository of the patch is busy now."""
+        kind = batch["kind"]
+        fits = {"apply": tab.ready_to_apply, "commit": tab.can_commit, "push": tab.can_push}
+        if kind == "patch":
+            if tab.nothing_left():
+                batch["done"].append(tab)
+                return False
+            if self._prepare_patch(batch, tab):
+                return True
+            if not self._can_be_pushed(tab) or tab.patch_all_problem():
                 batch["skipped"].append(tab.title())
-                continue
-            return
-        self._finish_batch()
+                return False
+        elif not fits[kind]():
+            # a push of the same branch from another tab already took its commit along
+            if kind != "push":
+                batch["skipped"].append(tab.title())
+            elif tab.stage == "pushed":
+                batch["done"].append(tab)
+            return False
+        batch["active"].append(tab)
+        step = tab.patch_now if kind == "patch" else getattr(tab, kind)
+        if step() or tab not in batch["active"]:
+            return True
+        batch["active"].remove(tab)
+        batch["skipped"].append(tab.title())
+        return False
 
     def _try_again(self, batch: dict, tab) -> bool:
         """Put a patch back in front, for example after an update changed its files."""
@@ -1473,7 +1514,7 @@ class MainWindow(QMainWindow):
         if tries >= 3:
             return False
         batch["tries"][tab] = tries + 1
-        batch["queue"].appendleft(tab)
+        batch["queue"].insert(0, tab)
         return True
 
     def _prepare_patch(self, batch: dict, tab) -> bool:
@@ -1500,10 +1541,15 @@ class MainWindow(QMainWindow):
         tab._status(f"Not applied: {state.name} {reason}", "warn")
         return False
 
-    def _finish_batch(self, stopped=None, reason: str = ""):
+    def _finish_batch(self):
         batch, self._batch = self._batch, None
         if batch is None:
             return
+        stopped, reason = batch["stopped"][0] if batch["stopped"] else (None, "")
+        if batch["rescan"]:
+            for tab in self.tabs():
+                if tab.review is None and tab._needs_target and not tab.nothing_left():
+                    tab.revalidate()
         everything = batch["kind"] == "patch"
         if everything:
             verb = "Pushed" if all(t.stage == "pushed" for t in batch["done"]) else "Committed"
@@ -1525,7 +1571,7 @@ class MainWindow(QMainWindow):
             names = ", ".join(t.title() for t in batch["failed"][:5])
             message = f"{verb} {done} of {batch['total']}, failed: {names}"
         elif stopped is not None:
-            left = len(batch["queue"])
+            left = batch["left"]
             message = f"{verb} {done} of {batch['total']}, stopped at {stopped.title()}: {reason}"
             if left:
                 message += f", {left} not started"
@@ -1541,7 +1587,7 @@ class MainWindow(QMainWindow):
             else:
                 tab.diagnostics.appendPlainText(message)
         self._update_batch_buttons()
-        if everything and stopped is None:
+        if everything:
             self._close_everything(batch)
             return
         self._close_finished(batch["done"])
@@ -1553,18 +1599,18 @@ class MainWindow(QMainWindow):
         if self._batch is not None or self._closing_done:
             return
         if any(tab.busy() for tab in self.tabs()):
-            QTimer.singleShot(100, lambda: self._close_everything(batch))
+            QTimer.singleShot(100, self, lambda: self._close_everything(batch))
             return
         settled = [t for t in self.tabs() if t.nothing_left() and t not in batch["done"]]
         self._close_finished([*settled, *batch["done"]], always=True)
-        if not batch["skipped"]:
+        if not batch["skipped"] and not batch["stopped"]:
             self._show_left_to_do(batch["done"])
 
     def _chain_finished(self, tab, success: bool):
         self._close_warned = False
         batch = self._batch
-        if batch is not None and batch["active"] is tab:
-            batch["active"] = None
+        if batch is not None and tab in batch["active"]:
+            batch["active"].remove(tab)
             if success or batch["kind"] == "push":
                 batch["done" if success else "failed"].append(tab)
                 QTimer.singleShot(0, self._batch_next)
@@ -1574,12 +1620,20 @@ class MainWindow(QMainWindow):
                 batch["skipped"].append(tab.title())
                 QTimer.singleShot(0, self._batch_next)
             else:
-                reason = tab.status.label.text().split("\n")[0]
-                self._finish_batch(tab, reason)
+                batch["stopped"].append((tab, tab.status.label.text().split("\n")[0]))
+                self._leave_out_after(batch, tab)
+                QTimer.singleShot(0, self._batch_next)
             return
         if success and batch is None:
             self._close_finished([tab])
             self._show_left_to_do([tab])
+
+    def _leave_out_after(self, batch: dict, failed):
+        """What is started runs to its end. Patch all goes on in the other repositories."""
+        lane = self._lane(failed)
+        keep = [t for t in batch["queue"] if batch["kind"] == "patch" and self._lane(t) != lane]
+        batch["left"] += len(batch["queue"]) - len(keep)
+        batch["queue"] = keep
 
     def progress_seen(self, tab):
         """A tab noticed a commit or push made elsewhere."""

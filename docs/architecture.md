@@ -121,8 +121,10 @@ and confirmation stay; otherwise the review starts over. An Apply that was click
 earlier waits in the tab and runs the same comparison inside the engine, so it needs no
 second click. Tabs that found no fitting
 repository scan again, which is how a numbered part becomes ready after the part
-before it is applied. Batch apply, batch commit and Patch all call the same tab methods one
-after another and wait for each tab's whole apply, commit and push chain.
+before it is applied. Batch apply, batch commit, batch push and Patch all call the same tab
+methods. `_batch_next` starts up to `BATCH_LANES` tabs, one per repository, and waits for
+each tab's whole apply, commit and push chain before the next patch of that repository.
+During a run no tab scans all repositories, because a scan waits for every write.
 
 ## Updates from the server
 
