@@ -31,7 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons, schedule
-from .builder import Report
+from .buildmodel import Report
 from .buildpage import BuildView, state_words
 from .builds import Builds, Ticket
 from .components import DropOverlay, EmptyState, Notice, ToolButton, linked_options
@@ -1332,7 +1332,7 @@ class MainWindow(QMainWindow):
         if tab is not None:
             root = tab.target()
             if not root or not self.builds.plan(root).solution:
-                tab.status.note("No Visual Studio solution" if root else "No repository", "warn")
+                tab.status.note("Nothing to build" if root else "No repository", "warn")
                 return
             self.show_builds(root)
         elif not self.shows_builds():

@@ -8,8 +8,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
 
 from . import cancel
-from .builder import Report
 from .buildlog import causes
+from .buildmodel import Report
 from .engine import eol_hint, snapshot
 from .guard import amount
 from .lookup import source_text
@@ -512,6 +512,8 @@ def problem_message(
 
 def _opening(report: Report, subject: Subject, patch: Patch | None) -> str:
     memory = report.stopped == "memory"
+    if report.python:
+        return _python_opening(report, subject, patch)
     if patch is None:
         if memory:
             return "The build of my project fills the memory of my computer. Fix the cause."
@@ -524,9 +526,18 @@ def _opening(report: Report, subject: Subject, patch: Patch | None) -> str:
     return f"I applied {name} and now the build {what}. Find the cause and fix it."
 
 
+def _python_opening(report: Report, subject: Subject, patch: Patch | None) -> str:
+    step = f"the step `{report.failed_mode}`" if report.failed_mode else "the checks"
+    what = f"{step} needs too much memory" if report.stopped == "memory" else f"{step} fails"
+    if patch is None:
+        return f"On my computer {what}. Find the cause and fix it."
+    did = "tested" if subject.stage == "review" else "applied"
+    return f"I {did} your patch `{subject.patch}` and {what}. Find the cause and fix it."
+
+
 def _build_facts(report: Report) -> str:
-    mode = report.failed_mode or ", ".join(m.replace("|", " ") for m in report.modes)
-    row = f"- Build: `{mode}` of `{report.solution}`"
+    mode = report.failed_mode or ", ".join(m.replace("|", " ").strip() for m in report.modes)
+    row = f"- {'Step' if report.python else 'Build'}: `{mode}` of `{report.solution}`"
     return f"{row} with {report.studio}" if report.studio else row
 
 

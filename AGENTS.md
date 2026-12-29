@@ -21,6 +21,7 @@ Builds
 - Every compiler runs inside `guard.Container`. Nothing may start one without a memory limit
 - A build and a write never touch the same repository at the same time (`Builds.holds`, `may_build`)
 - Changed project settings become a patch. Never write a `.vcxproj` directly
+- A path from Windows has backslashes. Never put one into a regular expression or its replacement, use `re.escape` or a function
 - Never end programs the build did not start, such as a running Visual Studio
 
 Everything

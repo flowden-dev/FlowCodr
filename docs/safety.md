@@ -25,7 +25,7 @@ What FlowCodr checks, what it refuses, and what it never does.
 
 - A test build runs in a copy in the data folder. The repository is only read for it.
 - Nothing in a repository changes while a build reads it. An apply waits, and a build waits for an apply.
-- Building runs the build steps of your projects, exactly as Visual Studio would. Only build code you trust. A test build leaves out post-build events, the VMProtect step and your own program.
+- Building runs the build steps of your projects, exactly as Visual Studio would, and testing a Python project runs its code. Only build code you trust. A test build leaves out post-build events and your own program.
 - MSBuild and everything it starts run in one Windows job object with a memory limit and low priority. When the build ends or the app closes, all of them end. Visual Studio itself is not touched.
 - Changed project settings go through a patch, so nothing is written without a review.
 

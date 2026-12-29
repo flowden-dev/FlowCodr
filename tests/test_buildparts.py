@@ -7,8 +7,8 @@ import time
 import pytest
 
 from flowcodr import guard, hazards
-from flowcodr.builder import Report
 from flowcodr.buildlog import Problem, Reader, causes
+from flowcodr.buildmodel import Report
 from flowcodr.feedback import Subject, build_message
 
 GB = guard.GB
@@ -78,8 +78,8 @@ C:\w\a.cpp(3): Fehler C2143: Syntaxfehler: Es fehlt ";" vor "}" [C:\w\app.vcxpro
 def test_results_and_phases():
     reader = understood("  Generating code\n  app.vcxproj -> C:\\work\\bin\\app.exe\n")
     assert reader.outputs == ["C:\\work\\bin\\app.exe"]
-    reader.feed("  VMProtect Ultimate v 3.9 build 1")
-    assert reader.phase == "Protecting"
+    reader.feed("  Generating code")
+    assert reader.phase == "Linking"
     reader.feed("cl : fatal error C1060: compiler is out of heap space")
     assert reader.ran_out_of_memory()
 

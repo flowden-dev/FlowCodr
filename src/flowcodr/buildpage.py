@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import logging
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QRectF, QSignalBlocker, QSize, Qt, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QPainter
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QFrame,
@@ -29,14 +30,16 @@ from PySide6.QtWidgets import (
 )
 
 from . import guard, icons
-from .builder import Report, Setup, State, reports
+from .builder import reports, setup_for, solutions
+from .buildmodel import Report, Setup, State
 from .builds import Ticket
-from .buildsetup import Facts, ProjectPage, SetupPage, look_at
+from .buildsetup import Facts, SetupPage, look_at, small_button
 from .buildview import OutputView, ProblemsView
 from .components import ROLE_INFO, IconLabel, SearchField, StatusBanner, mono
 from .history import when_text
 from .jobs import Job
 from .keys import PAGE_KEY
+from .projectpage import ProjectPage
 from .solution import Mode
 from .storage import path_key
 from .theme import C
@@ -48,14 +51,13 @@ SIDEBAR_WIDTH = 300
 def mode_words(modes) -> str:
     """`Release x64`, or a count when there are several."""
     modes = [str(Mode.parse(key)) for key in modes]
-    return modes[0] if len(modes) == 1 else f"{len(modes)} configurations"
+    return " and ".join(modes) if len(modes) < 3 else f"{len(modes)} configurations"
 
 
 def state_words(state: State) -> str:
     """The step of a running build in a few words."""
-    words = (
-        f"{state.phase} {state.mode}" if state.phase in ("Building", "Compiling") else state.phase
-    )
+    named = state.phase in ("Building", "Compiling", "Running")
+    words = f"{state.phase} {state.mode}" if named else state.phase
     if state.steps > 1 and state.step:
         words += f" ({state.step} of {state.steps})"
     return words.strip()
@@ -65,6 +67,8 @@ def progress_words(state: State) -> str:
     parts = []
     if state.compiled:
         parts.append("1 file" if state.compiled == 1 else f"{state.compiled} files")
+    if state.phase == "Running" and state.file:
+        parts.append(state.file)
     if state.quiet >= 60:
         parts.append(f"no output for {state.quiet // 60} min")
     return ", ".join(parts)
@@ -78,16 +82,32 @@ class Row:
     line: str
 
 
+@dataclass(frozen=True)
+class Head:
+    """The name above a group of repositories."""
+
+    text: str
+
+
 class RepoDelegate(QStyledItemDelegate):
     """How the last build went, the name, and one quiet line."""
 
     def sizeHint(self, option, index):
-        return QSize(200, 48)
+        return QSize(200, 34 if isinstance(index.data(ROLE_INFO), Head) else 48)
 
     def paint(self, painter, option, index):
         row = index.data(ROLE_INFO)
         rect = option.rect
         painter.save()
+        if isinstance(row, Head):
+            small = QFont(painter.font())
+            small.setPointSizeF(9)
+            painter.setFont(small)
+            painter.setPen(QColor(C.DIM))
+            place = rect.adjusted(12, 0, -12, -6)
+            painter.drawText(place, Qt.AlignmentFlag.AlignBottom, row.text)
+            painter.restore()
+            return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         chosen = bool(option.state & QStyle.StateFlag.State_Selected)
         if chosen:
@@ -171,6 +191,8 @@ class BuildView(QWidget):
         self.host = host
         self.builds = host.builds
         self.root = ""
+        # the repository to show once the search has found it
+        self._wished = ""
         self._facts: dict[str, Facts] = {}
         self._stamps: dict[str, tuple | None] = {}
         self._look: Job | None = None
@@ -202,10 +224,17 @@ class BuildView(QWidget):
         column = QVBoxLayout(side)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
-        head = QLabel("Repositories")
-        head.setObjectName("cardTitle")
-        head.setContentsMargins(12, 14, 12, 8)
-        column.addWidget(head)
+        head = QHBoxLayout()
+        head.setContentsMargins(12, 10, 8, 0)
+        self.list_title = QLabel("Repositories")
+        self.list_title.setObjectName("cardTitle")
+        self.list_title.setMinimumHeight(24)
+        head.addWidget(self.list_title, 1)
+        self.more_button = small_button("plus", "Add to the list", self._show_more)
+        # it is the first button of the view and would take the focus when the view opens
+        self.more_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        head.addWidget(self.more_button)
+        column.addLayout(head)
         self.list = QListWidget()
         self.list.setObjectName("buildRepos")
         self.list.setItemDelegate(RepoDelegate(self.list))
@@ -214,6 +243,8 @@ class BuildView(QWidget):
         self.list.setAccessibleName("Repositories")
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.currentItemChanged.connect(self._repo_picked)
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._repo_menu)
         column.addWidget(self.list, 1)
         self.splitter.addWidget(side)
         self.pages = QTabWidget()
@@ -222,11 +253,13 @@ class BuildView(QWidget):
         self.problems = ProblemsView()
         self.problems.open_requested.connect(self.host.open_code)
         self.output = OutputView()
-        self.setup_page = SetupPage()
+        self.setup_page = SetupPage(self.builds)
         self.setup_page.edited.connect(self._setup_edited)
         self.setup_page.refresh_wanted.connect(lambda: self._look_at(True))
+        self.setup_page.solution_wanted.connect(self._choose_solution)
         self.project_page = ProjectPage()
         self.project_page.edited.connect(self._controls)
+        self.project_page.refresh_wanted.connect(lambda: self._look_at(True))
         for page, icon_name, name in (
             (self.problems, "alert", "Problems"),
             (self.output, "terminal", "Output"),
@@ -323,10 +356,15 @@ class BuildView(QWidget):
     def opened(self, root: str = ""):
         """The view comes to the front, for a certain repository if one is given."""
         if root:
-            self.root = str(root)
+            self.root = self._wished = str(root)
         self.builds.look(self.host.saved_repos(), again=True)
         # files may have changed while the view was away
+        self._stamps.clear()
         self._fill_list(again=True)
+        if QApplication.focusWidget() is None or not self.pages.isAncestorOf(
+            QApplication.focusWidget()
+        ):
+            self.list.setFocus()
 
     def _solutions_found(self):
         if self.host.shows_builds():
@@ -341,10 +379,9 @@ class BuildView(QWidget):
             job.deleteLater()
             if job.abandoned:
                 return
-            if job.error is None:
-                done(job.value)
-            else:
-                done(None)
+            if job.error is not None:
+                logging.getLogger("flowcodr").error("%s\n%s", job.error, job.trace)
+            done(job.value if job.error is None else job.error)
 
         job.finished.connect(finished)
         job.start()
@@ -360,7 +397,8 @@ class BuildView(QWidget):
             return Row(root, "play", "signal", f"Test: {words}" if ticket.test else words)
         report = self.builds.report(root)
         if report is None:
-            return Row(root, "hammer", "dim", self.builds.plan(root).solution)
+            plan = self.builds.plan(root)
+            return Row(root, "code" if plan.python else "hammer", "dim", plan.solution)
         if report.stopped == "cancelled":
             icon, tone, words = "ring", "dim", "Cancelled"
         elif report.ok:
@@ -371,30 +409,56 @@ class BuildView(QWidget):
             icon, tone = "x-circle", "error"
         return Row(root, icon, tone, f"{words}, {when_text(report.started)}")
 
-    def _fill_list(self, again: bool = False):
-        roots = [root for root in self.host.saved_repos() if self.builds.plan(root).solution]
+    def _rows(self) -> list[Row | Head]:
+        """The repositories by kind. The title of the list names the first one."""
+        roots = [root for root in self.host.saved_repos() if self.builds.shown(root)]
         roots.sort(key=lambda root: Path(root).name.casefold())
-        known = [self.list.item(i).data(ROLE_INFO).root for i in range(self.list.count())]
-        if known != roots:
-            with QSignalBlocker(self.list):
+        kinds = {"Visual Studio": [], "Python": []}
+        for root in roots:
+            kinds["Python" if self.builds.plan(root).python else "Visual Studio"].append(root)
+        used = [name for name, members in kinds.items() if members]
+        self.list_title.setText(used[0] if len(used) > 1 else "Repositories")
+        rows = []
+        for name in used:
+            if rows:
+                rows.append(Head(name))
+            rows += [self._row(root) for root in kinds[name]]
+        return rows
+
+    def _fill_list(self, again: bool = False):
+        rows = self._rows()
+
+        def key(row):
+            return row.root if isinstance(row, Row) else row
+
+        known = [self.list.item(i).data(ROLE_INFO) for i in range(self.list.count())]
+        with QSignalBlocker(self.list):
+            if list(map(key, known)) != list(map(key, rows)):
                 self.list.clear()
-                for root in roots:
+                for row in rows:
                     item = QListWidgetItem()
-                    item.setToolTip(root)
+                    item.setData(ROLE_INFO, row)
+                    if isinstance(row, Head):
+                        item.setFlags(Qt.ItemFlag.NoItemFlags)
+                    else:
+                        item.setToolTip(row.root)
                     self.list.addItem(item)
-                    item.setData(ROLE_INFO, self._row(root))
-        for i, root in enumerate(roots):
-            self.list.item(i).setData(ROLE_INFO, self._row(root))
-        self.stack.setCurrentIndex(0 if roots else 1)
+            for i, row in enumerate(rows):
+                self.list.item(i).setData(ROLE_INFO, row)
+        places = {path_key(row.root): i for i, row in enumerate(rows) if isinstance(row, Row)}
+        self.stack.setCurrentIndex(0 if places else 1)
         searching = self.builds.looking
-        self.empty_text.setText(
-            "Looking for solutions" if searching else "No Visual Studio solution"
-        )
+        self.empty_text.setText("Looking for solutions" if searching else "Nothing to build")
         self.add_button.setVisible(not searching)
-        keys = [path_key(root) for root in roots]
-        wanted = keys.index(path_key(self.root)) if path_key(self.root) in keys else 0
-        if roots:
-            same = self.list.currentRow() == wanted and self.root == roots[wanted]
+        self.more_button.setVisible(bool(self._left_out()))
+        if self._wished and path_key(self._wished) in places:
+            self.root, self._wished = self._wished, ""
+        elif not searching:
+            self._wished = ""
+        if places:
+            wanted = places.get(path_key(self.root), min(places.values()))
+            root = rows[wanted].root
+            same = self.list.currentRow() == wanted and self.root == root
             with QSignalBlocker(self.list):
                 self.list.setCurrentRow(wanted)
                 # a view that gets the focus has a current row that is not selected
@@ -405,12 +469,80 @@ class BuildView(QWidget):
             self.root = ""
         self._controls()
 
+    def _left_out(self) -> list[str]:
+        """Saved repositories that are not in the list."""
+        roots = [r for r in self.host.saved_repos() if not self.builds.shown(r) and Path(r).name]
+        return sorted(roots, key=lambda root: Path(root).name.casefold())
+
+    def _show_more(self):
+        menu = QMenu(self)
+        for root in self._left_out():
+            action = menu.addAction(Path(root).name, lambda root=root: self._add(root))
+            action.setToolTip(root)
+        menu.exec(self.more_button.mapToGlobal(self.more_button.rect().bottomLeft()))
+        menu.deleteLater()
+
+    def _add(self, root: str):
+        """Put a repository on the list, also one that only has a solution of an example."""
+        saved = self.builds.setup(root)
+        if saved.solution:
+            self.builds.save_setup(root, replace(saved, hidden=False))
+            self._pick(root)
+            return
+
+        def work():
+            names = solutions(Path(root))
+            return setup_for(Path(root), names[0], Setup()) if names else None
+
+        def done(found):
+            if isinstance(found, Setup) and found.ready:
+                self.builds.save_setup(root, found)
+                self._pick(root)
+            else:
+                self.status.note(f"Nothing to build in {Path(root).name}", "warn")
+
+        self.run(work, done)
+
+    def _pick(self, root: str):
+        self.root = root
+        self._fill_list(again=True)
+
+    def _repo_menu(self, point):
+        item = self.list.itemAt(point)
+        row = item.data(ROLE_INFO) if item is not None else None
+        if not isinstance(row, Row):
+            return
+        menu = QMenu(self)
+        hide = menu.addAction(icons.icon("x"), "Remove from the list", lambda: self._hide(row.root))
+        hide.setEnabled(self.builds.ticket(row.root) is None)
+        menu.exec(self.list.viewport().mapToGlobal(point))
+        menu.deleteLater()
+
+    def _hide(self, root: str):
+        self.builds.save_setup(root, replace(self.builds.plan(root), hidden=True))
+        self._fill_list()
+
+    def _choose_solution(self, name: str):
+        root, before = self.root, self.setup()
+
+        def done(setup):
+            if isinstance(setup, Setup):
+                self.builds.save_setup(root, setup)
+            if path_key(root) == path_key(self.root):
+                self._fill_list(again=True)
+                self._look_at(True)
+
+        self.run(lambda: setup_for(Path(root), name, before), done)
+
     def _repo_picked(self, *_):
         item = self.list.currentItem()
-        if item is None:
+        if item is None or not isinstance(item.data(ROLE_INFO), Row):
             return
         root = item.data(ROLE_INFO).root
         self.root = root
+        if self.sender() is self.list:
+            # the user went elsewhere meanwhile
+            self._wished = ""
         self._show_last()
         self._look_at()
         self._controls()
@@ -465,8 +597,8 @@ class BuildView(QWidget):
 
         def done(found):
             self._look = None
-            if found is None:
-                found = Facts(problem="The solution could not be read")
+            if not isinstance(found, Facts):
+                found = Facts((setup.solution,), problem=f"{setup.solution}: {found}")
             self._facts[path_key(root)] = found
             self._stamps[path_key(root)] = self._facts_stamp(found)
             if path_key(root) == path_key(self.root):
@@ -489,6 +621,7 @@ class BuildView(QWidget):
     def _show_facts(self, facts: Facts):
         setup = self.setup()
         self.setup_page.show_setup(self.root, setup, facts)
+        self.pages.setTabVisible(PAGE_PROJECT, not setup.python)
         self.project_page.show_solution(self.root, facts, setup.modes[0] if setup.modes else "")
         self._controls()
 
@@ -519,7 +652,8 @@ class BuildView(QWidget):
         self.builds.start(self.root, action=action, modes=modes)
 
     def rebuild(self):
-        self.build("Rebuild")
+        # the steps of a Python project always run completely
+        self.build("Build" if self.setup().python else "Rebuild")
 
     def stop(self):
         self.builds.cancel(self.builds.ticket(self.root))
@@ -551,15 +685,19 @@ class BuildView(QWidget):
         setup, keys = self.setup(), self.host.KEYS
         free = bool(self.root) and self.builds.ticket(self.root) is None
         add = self.menu.addAction
-        for action in (
-            add(icons.icon("refresh"), f"Rebuild\t{keys['rebuild']}", self.rebuild),
-            add(icons.icon("trash"), "Clean", lambda: self.build("Clean")),
-        ):
+        actions = ()
+        if not setup.python:
+            actions = (
+                add(icons.icon("refresh"), f"Rebuild\t{keys['rebuild']}", self.rebuild),
+                add(icons.icon("trash"), "Clean", lambda: self.build("Clean")),
+            )
+        for action in actions:
             action.setEnabled(free and bool(setup.modes))
         facts = self._facts.get(path_key(self.root)) if self.root else None
-        modes = facts.solution.modes if facts and facts.solution else ()
+        modes = facts.solution.usable if facts and facts.solution else ()
         if modes:
-            single = self.menu.addMenu(icons.icon("hammer"), "Build only")
+            only = "Run only" if setup.python else "Build only"
+            single = self.menu.addMenu(icons.icon("hammer"), only)
             single.setEnabled(free)
             for mode in modes:
                 single.addAction(str(mode), lambda key=mode.key: self.build(modes=(key,)))
@@ -601,7 +739,7 @@ class BuildView(QWidget):
     def _changed(self, root: str):
         for i in range(self.list.count()):
             item = self.list.item(i)
-            if path_key(item.data(ROLE_INFO).root) == path_key(root):
+            if path_key(getattr(item.data(ROLE_INFO), "root", "")) == path_key(root):
                 item.setData(ROLE_INFO, self._row(root))
         if self.root and path_key(root) == path_key(self.root):
             ticket = self.builds.ticket(root)
@@ -616,7 +754,7 @@ class BuildView(QWidget):
     def _progressed(self, ticket: Ticket):
         for i in range(self.list.count()):
             item = self.list.item(i)
-            if path_key(item.data(ROLE_INFO).root) == path_key(ticket.root):
+            if path_key(getattr(item.data(ROLE_INFO), "root", "")) == path_key(ticket.root):
                 row = self._row(ticket.root)
                 if row != item.data(ROLE_INFO):
                     item.setData(ROLE_INFO, row)
@@ -625,7 +763,7 @@ class BuildView(QWidget):
 
     def _show_state(self, ticket: Ticket):
         state = ticket.state
-        what = "Test build: " if ticket.test else ""
+        what = "Test: " if ticket.test else ""
         self.status.work(f"{what}{state_words(state)}", progress_words(state))
         self.problems.empty_text.setText(state.file or state_words(state))
         self.meter.set_state(state)
@@ -639,8 +777,12 @@ class BuildView(QWidget):
         if not self._is_shown(ticket):
             return
         self.show_report(report)
-        if not report.ok and report.stopped != "cancelled":
-            self.pages.setCurrentIndex(PAGE_PROBLEMS)
+        # somebody who went on to the settings meanwhile stays there
+        if report.stopped != "cancelled" and self.pages.currentIndex() in (
+            PAGE_PROBLEMS,
+            PAGE_OUTPUT,
+        ):
+            self.pages.setCurrentIndex(PAGE_PROBLEMS if report.problems else PAGE_OUTPUT)
 
     def _spin(self, frame: int):
         ticket = self.builds.ticket(self.root) if self.root else None
@@ -687,13 +829,15 @@ class BuildView(QWidget):
         self.meter.setVisible(ticket is not None and bool(ticket.state.limit))
         tip = f"Build ({self.host.KEYS['build']})"
         if ticket is not None:
-            text, state, enabled = "Building…", "working", False
+            text = "Running…" if setup.python else "Building…"
+            state, enabled = "working", False
         elif reviewing:
             count = "1 change" if changes == 1 else f"{changes} changes"
             text, state, enabled = f"Review {count}", "", True
             tip = "Open the changes as a patch"
         else:
-            text = f"Build {mode_words(setup.modes)}" if setup.modes else "Build"
+            verb = "Run" if setup.python else "Build"
+            text = f"{verb} {mode_words(setup.modes)}" if setup.modes else verb
             state, enabled = "", bool(root)
         self.main_button.setText(f" {text}")
         self.main_button.setToolTip(tip)

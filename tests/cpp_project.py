@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from flowcodr import builder, buildsetup, guard, toolchain
+from flowcodr import builder, builds, buildsetup, guard, toolchain
 
 GUIDS = {
     "app": "{11111111-0000-4000-8000-000000000001}",
@@ -112,7 +112,7 @@ def fill(repo: Path) -> Path:
         "app/server/Session.cpp": "int Run() { return 0; }\nint Count() { return 4; }\n",
         "core/Buffer.cpp": "int Size() { return 64; }\n",
         ".gitignore": "build/\r\n*.lib\r\n.vs/\r\n",
-        "core/lib/Protect.lib": "licensed",
+        "core/lib/Licensed.lib": "licensed",
     }
     for name, text in files.items():
         target = repo / name
@@ -129,7 +129,7 @@ def install_studio(
     program.parent.mkdir(parents=True, exist_ok=True)
     program.write_bytes(b"")
     studio = toolchain.Studio(name, "17.14.36717.8", folder, program, frozenset(toolsets))
-    for module in (builder, buildsetup):
+    for module in (builder, builds, buildsetup):
         monkeypatch.setattr(module, "installed", lambda: (studio,))
     start = guard.Container.start
 

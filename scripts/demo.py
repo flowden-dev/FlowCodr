@@ -29,7 +29,7 @@ from PySide6.QtWidgets import QApplication
 
 from flowcodr import guard
 from flowcodr.app import configure
-from flowcodr.builder import Setup
+from flowcodr.buildmodel import Setup
 from flowcodr.buildpage import PAGE_OUTPUT, PAGE_PROJECT, PAGE_SETUP
 from flowcodr.components import ROLE_LABEL, mono
 from flowcodr.dialogs import SettingsDialog
@@ -728,7 +728,9 @@ class Stage:
 
     def builds(self):
         window, view = self.window, self.window.build_view
-        window.builds.save_setup(self.viewer, Setup("frame-viewer.sln", ("Release|x64",)))
+        release = ("Release|x64",)
+        setup = Setup("frame-viewer.sln", release, test_modes=release, later_modes=release)
+        window.builds.save_setup(self.viewer, setup)
         (tab,) = self.open(self.broken, 1)
         tab.ack.setChecked(True)
         tab.apply()

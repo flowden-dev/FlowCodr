@@ -21,9 +21,10 @@ flowchart LR
 | `preview` | Patches that do not fit: whole files from the bundle, the history or the working files |
 | `symbols`, `lookup`, `glance` | Scopes, declarations and references without a compiler |
 | `cleanup`, `edits` | Removing new comments, changing the result of a patch |
-| `toolchain`, `solution`, `vcxproj` | Visual Studio installations, `.sln` and `.slnx`, reading and changing projects |
+| `toolchain`, `solution`, `vcxproj`, `catalog` | Visual Studio installations, `.sln` and `.slnx`, reading and changing projects, every project setting |
 | `testcopy` | The copy of a repository that a patch is compiled in |
-| `guard`, `builder`, `buildlog`, `hazards` | Memory limit, one build from start to end, output, tables that fill the memory |
+| `guard`, `builder`, `buildmodel`, `buildlog`, `hazards` | Memory limit, one build from start to end, its data, output, tables that fill the memory |
+| `pythonproject` | The steps of Python projects and how each one is called |
 | `feedback` | Messages for the author of a patch |
 | `storage`, `integration`, `desktop`, `visualstudio` | Settings and history, Explorer menu, editors, a running Visual Studio |
 | `diff`, `comparison`, `markdown`, `helpers` | Aligned lines, colors, formatted Markdown, helper processes |
@@ -31,7 +32,7 @@ flowchart LR
 | `theme`, `appearance`, `icons` | Colors of both themes, the choice of the system, SVG icons |
 | `widgets`, `overview`, `formatted`, `hover`, `inspector`, `popups`, `components` | Parts of the window |
 | `review`, `codetools` | One patch tab |
-| `builds`, `buildpage`, `buildview`, `buildsetup` | Build queue, build view and its pages |
+| `builds`, `buildpage`, `buildview`, `buildsetup`, `projectpage` | Build queue, build view and its pages |
 | `window`, `dialogs`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
 
 The first eleven rows and `cancel`, `schedule`, `keys` and `util` import no Qt widgets.
@@ -61,14 +62,18 @@ Reads are cancelled when a tab closes. Writes are never cancelled, and the windo
 
 ## Builds
 
-`Builds` is a queue that runs one build at a time, because each may use most of the memory. A `Setup` per repository is saved in the setting `builds`. Without one, `Builds.plan` has a proposal: the last configuration of Visual Studio from its `.suo` file, or the release build the projects say most about.
+`Builds` is a queue that runs one build at a time, because each may use most of the memory. A `Setup` per repository is saved in the setting `builds`. Without one, `Builds.plan` has a proposal, which is the release build of the first solution that is no example and no library.
+
+Every step has its own modes: `BUILD` for the button, `TEST` and `LATER` around a patch, and both again for a quick apply. `Setup.wanted` and `Builds.wants` resolve what is left open, from the quick apply to one patch to the settings `auto_test` and `auto_later`.
+
+A Python project is a `Solution` whose modes are its steps. `PythonBuilder` replaces the parts of `Builder` that are about MSBuild. Copy, memory limit, queue, reports and pages are the same.
 
 `Builder.run` executes an `Order`:
 
 1. Read the solution and pick the Visual Studio that has its toolsets.
 2. For a test, bring the copy up to date. `Mirror` only writes files that differ, so MSBuild compiles only what changed.
 3. Run MSBuild for each configuration, without a shell, in a `guard.Container`.
-4. Run VMProtect and the program after the build. Not in a test.
+4. Run the program after the build. Not in a test.
 5. Save the report and the log. Paths of the copy are replaced by the real ones.
 
 `Container` is a Windows job object: memory limit, below normal priority, and all programs end with it. The limit is the chosen share of the memory, and at most what is free minus a reserve. `Builder._watch` looks four times a second and ends the build when it uses more, or when the free memory stays under the reserve. The first time, it starts again with one compiler. If that is not enough, the file the compiler named last is the cause, and `hazards` lists the tables that are likely behind it.

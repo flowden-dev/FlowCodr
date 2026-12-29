@@ -38,9 +38,10 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+from shiboken6 import isValid
 
 from . import cleanup, hazards, helpers, icons
-from .builder import Report
+from .buildmodel import TEST, Report
 from .buildpage import length, state_words
 from .builds import Ticket
 from .buildview import ProblemsView, from_disk
@@ -246,6 +247,8 @@ class ReviewTab(QWidget):
         self._tested: tuple[tuple, Report] | None = None
         self._untested = False
         self._to_build = False
+        # it is not clear yet what the repository builds
+        self._searching = False
         self._applied_at = 0.0
         self._hazards: tuple = ()
         self._build()
@@ -690,8 +693,8 @@ class ReviewTab(QWidget):
             "Copy comments", self.tools.copy_remarks, "comments", "amber"
         )
         self.copy_remarks_button.setToolTip(f"Copy your comments ({keys['copy_remarks']})")
-        self.test_button = self._button("Test build", self.test_build, "test")
-        self.test_button.setToolTip(f"Test build ({keys['build']})")
+        self.test_button = self._button("Test", self.test_build, "test")
+        self.test_button.setToolTip(f"Test in a copy ({keys['build']})")
         self.stop_button = self._button("Stop", self.stop_build, "stop", "error")
         self.stop_button.setToolTip(f"Stop ({keys['stop_build']})")
         for button in (
@@ -710,7 +713,7 @@ class ReviewTab(QWidget):
         bottom.addWidget(self.ack)
         bottom.addSpacing(8)
         self.anyway_button = self._button("Apply anyway", self.apply_untested, "bolt", "warn")
-        self.anyway_button.setToolTip("Apply although the test build failed")
+        self.anyway_button.setToolTip("Apply although the test failed")
         bottom.addWidget(self.anyway_button)
         self.once_button = QPushButton(icons.icon("upload", "signal"), "")
         self.once_button.setObjectName("once")
@@ -755,7 +758,7 @@ class ReviewTab(QWidget):
         self._shrinking = (
             (self.undo_button, "Undo apply"),
             (self.copy_remarks_button, "Copy comments"),
-            (self.test_button, "Test build"),
+            (self.test_button, "Test"),
         )
         return dock
 
@@ -898,6 +901,7 @@ class ReviewTab(QWidget):
             or self._pending is not None
             or self._asking
             or self._ticket_of_build is not None
+            or self._searching
         )
 
     def can_read(self) -> bool:
@@ -1100,7 +1104,7 @@ class ReviewTab(QWidget):
             return "check-circle", "ok", "applied"
         if self.review:
             if self.failed_test() is not None:
-                return "x-circle", "error", "test build failed"
+                return "x-circle", "error", "test failed"
             if self.ack.isChecked():
                 return "bolt", "signal", "reviewed, ready to apply"
             if self.all_reviewed():
@@ -1215,7 +1219,7 @@ class ReviewTab(QWidget):
             enabled = ready and self.ack.isChecked()
             tip = "Apply (Ctrl+Enter)"
             if ready and self.wants_test():
-                tip = "Test build, then apply (Ctrl+Enter)"
+                tip = "Test, then apply (Ctrl+Enter)"
                 if self.failed_test() is not None:
                     icon, text = "test", "Test again"
         elif stage == "applied" and elsewhere:
@@ -3473,15 +3477,19 @@ class ReviewTab(QWidget):
 
     def wants_test(self) -> bool:
         """Applying compiles the patch first, unless it already passed."""
-        if not self.can_test() or not self.host.builds.tests(self.review.repo.root):
+        root = self.review.repo.root if self.review else None
+        if not self.can_test() or not self.host.builds.tests(root, self._through):
             return False
         report = self.test_result()
-        return report is None or not report.ok
+        if report is None or not report.ok:
+            return True
+        wanted = self.host.builds.plan(root).wanted(TEST, self._through)
+        return not set(wanted) <= set(report.modes)
 
     def _test_key(self) -> tuple:
         """What a test result is about. Something else needs a new test."""
         repo, setup = self.review.repo, self.host.builds.plan(self.review.repo.root)
-        chosen = setup.solution, setup.wanted(True), setup.studio, setup.toolset, setup.arguments
+        chosen = setup.solution, setup.studio, setup.toolset, setup.arguments
         return self.review.patch.digest, str(repo.root), repo.head, *chosen
 
     def test_result(self) -> Report | None:
@@ -3524,6 +3532,23 @@ class ReviewTab(QWidget):
             self._untested = False
 
     def _test_first(self, chain: bool | None, held: str):
+        builds = self.host.builds
+        if self.review and not builds.known(self.review.repo.root):
+            # the search for something to build has only just begun
+            def known():
+                if isValid(self):
+                    self._searching, self._doing = False, ""
+                    self._test_known(chain, held)
+
+            self._begin("test")
+            self._searching = True
+            self._status("Looking for solutions", "busy")
+            builds.when_known(self.review.repo.root, known)
+            self._controls()
+            return True
+        return self._test_known(chain, held)
+
+    def _test_known(self, chain: bool | None, held: str):
         if self._untested or not self.review or not self.wants_test():
             return self._apply_reviewed(chain, held)
         return self._start_test(lambda: self._apply_reviewed(chain, held))
@@ -3531,6 +3556,7 @@ class ReviewTab(QWidget):
     def _start_test(self, then) -> bool:
         """`then` goes on after a test without errors. None only tests."""
         review, key = self.review, self._test_key()
+        modes = self.host.builds.plan(review.repo.root).wanted(TEST, self._through)
 
         def done(report: Report):
             self._ticket_of_build = None
@@ -3541,7 +3567,7 @@ class ReviewTab(QWidget):
                 then()
                 return
             if report.stopped == "cancelled":
-                self._status("Test build cancelled")
+                self._status(report.summary)
             elif report.ok:
                 self._status(f"{report.summary}, {length(report.seconds)}", "ok")
             else:
@@ -3553,6 +3579,7 @@ class ReviewTab(QWidget):
             self.host.builds.start(
                 review.repo.root,
                 test=True,
+                modes=modes,
                 patched=review.after,
                 title=self.title(),
                 done=done,
@@ -3576,7 +3603,8 @@ class ReviewTab(QWidget):
     def build_progressed(self, ticket: Ticket):
         if ticket is not self._ticket_of_build:
             return
-        what = "Test build" if ticket.test else "Build"
+        python = ticket.order is not None and ticket.order.setup.python
+        what = "Test" if python else "Test build" if ticket.test else "Build"
         words = state_words(ticket.state)
         self.status.work(f"{what}: {words[:1].lower()}{words[1:]}")
         if ticket.test:
@@ -3630,11 +3658,11 @@ class ReviewTab(QWidget):
         """The projects cannot be tested in a copy, so the real folder is built now and only
         a build without errors is committed. False when that is not wanted."""
         host, root = self.host, self.review.repo.root
-        setup = host.builds.setup(root)
-        if not self._to_build or not setup.ready or not setup.test_first:
+        if not self._to_build or not host.builds.wants(root, TEST, self._through):
             return False
         if not host.builds.leads_outside(root):
             return False
+        modes = host.builds.modes_after(root, self._through)
 
         def done(report: Report):
             self._ticket_of_build = None
@@ -3652,7 +3680,8 @@ class ReviewTab(QWidget):
 
         self._begin("build")
         # the files are written, so the other patches may look at them meanwhile
-        self._start_build(host.builds.start(root, title=self.title(), done=done, owner=self))
+        ticket = host.builds.start(root, modes=modes, title=self.title(), done=done, owner=self)
+        self._start_build(ticket)
         return True
 
     def _open_problem(self, path: str, line: int):
@@ -4084,6 +4113,7 @@ class ReviewTab(QWidget):
 
     def _chain_end(self, success: bool):
         self._chain = False
+        quick = self._through
         self._through = self._untested = False
         self._doing = ""
         self.apply_button.setMinimumWidth(0)
@@ -4091,8 +4121,8 @@ class ReviewTab(QWidget):
         if self._to_build and self._applied and self.review:
             self._to_build = False
             root = self.review.repo.root
-            if self.host.builds.builds_after(root):
-                self.host.builds.build_later(root)
+            if modes := self.host.builds.modes_after(root, quick):
+                self.host.builds.build_later(root, modes)
         self._history = self._mark_history()
         self._controls()
         if wrote:

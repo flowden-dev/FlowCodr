@@ -12,14 +12,18 @@ from pathlib import Path, PurePosixPath
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import testcopy
-from .builder import Builder, Options, Order, Report, Setup, State, proposed, reports
+from .builder import builder_for, open_solution, proposed, reports
+from .buildmodel import BUILD, LATER, TEST, Options, Order, Report, Setup, State
 from .jobs import Job
 from .patch import PatchError
-from .solution import read
 from .storage import path_key
+from .toolchain import installed
 
 # the output goes to the window in small portions
 PACE = 60
+# which repositories test and build their patches without a choice of their own
+OFF, STUDIO, ALL = "off", "studio", "all"
+SCOPES = (OFF, STUDIO, ALL)
 # a patch with nothing else cannot break a build. Pictures and texts can be resources
 _HARMLESS = (".md", ".rst", ".adoc", ".yml", ".yaml")
 _HARMLESS += (".gitignore", ".gitattributes", ".editorconfig", "license")
@@ -70,12 +74,15 @@ class Builds(QObject):
         self._setups: dict[str, tuple[str, Setup]] = {}
         # what repositories without a setup would build. Empty without a solution
         self._proposals: dict[str, Setup] = {}
+        # whether this computer has a Visual Studio, None until somebody looked
+        self._able: bool | None = None
         self._search: Job | None = None
         self._wanted: dict[str, str] = {}
+        self._asked: list[tuple[str, Callable[[], None]]] = []
         self._reports: dict[str, Report | None] = {}
         self._outside: dict[str, tuple[float, str]] = {}
         # repositories to build once their patches are through
-        self.due: dict[str, str] = {}
+        self.due: dict[str, tuple[str, tuple[str, ...]]] = {}
         self._heard: deque[str] = deque()
         self._state: State | None = None
         self._timer = QTimer(self)
@@ -112,8 +119,8 @@ class Builds(QObject):
         return Options(
             share if type(share) is int else Options.share,
             jobs if type(jobs) is int else 0,
-            str(get("vmprotect", "") or ""),
             str(get("msbuild", "") or ""),
+            tuple(part.strip() for part in str(get("build_variables", "") or "").split(";")),
         )
 
     def setup(self, root) -> Setup:
@@ -121,13 +128,27 @@ class Builds(QObject):
         found = self._setups.get(path_key(root)) if root else None
         return found[1] if found else Setup()
 
+    def scope(self, step: str) -> str:
+        """The setting of the program for a step."""
+        value = self.host.store.get(f"auto_{step}", STUDIO)
+        return value if value in SCOPES else STUDIO
+
     def is_ready(self, root) -> bool:
         return self.setup(root).ready
+
+    def known(self, root) -> bool:
+        """Whether it is clear what this repository builds."""
+        return bool(self.setup(root).solution) or path_key(root) in self._proposals
+
+    def shown(self, root) -> bool:
+        """Whether a repository is in the list of builds."""
+        plan = self.plan(root)
+        return bool(plan.solution) and not plan.hidden
 
     def plan(self, root) -> Setup:
         """The saved setup, or the proposal until something is changed or built."""
         saved = self.setup(root)
-        if saved.solution or not root:
+        if saved.solution or saved.hidden or not root:
             return saved
         return self._proposals.get(path_key(root), Setup())
 
@@ -145,9 +166,24 @@ class Builds(QObject):
         for root in roots:
             key = path_key(root)
             found = self._proposals.get(key)
-            if not self.setup(root).solution and (found is None or (again and not found.ready)):
+            saved = self.setup(root)
+            if not (saved.solution or saved.hidden) and (
+                found is None or (again and not found.ready)
+            ):
                 self._wanted[key] = str(root)
         self._look_next()
+
+    def when_known(self, root, then: Callable[[], None]):
+        """Call `then` as soon as it is clear what the repository builds."""
+        self._asked.append((str(root), then))
+        self.look([root])
+        self._answer()
+
+    def _answer(self):
+        ready = [entry for entry in self._asked if self.known(entry[0]) or not self.looking]
+        self._asked = [entry for entry in self._asked if entry not in ready]
+        for _, then in ready:
+            then()
 
     def _look_next(self):
         if self._search is not None or not self._wanted:
@@ -155,7 +191,8 @@ class Builds(QObject):
         roots, self._wanted = dict(self._wanted), {}
 
         def work():
-            return {
+            able = bool(installed()) if self._able is None else self._able
+            return able, {
                 key: propose(Path(root)) if Path(root).is_dir() else Setup()
                 for key, root in roots.items()
             }
@@ -168,9 +205,13 @@ class Builds(QObject):
                 return
             self._search = None
             job.deleteLater()
-            self._proposals.update(job.value or dict.fromkeys(roots, Setup()))
+            if job.error is not None:
+                logging.getLogger("flowcodr").error("Solutions: %s\n%s", job.error, job.trace)
+            self._able, found = job.value or (self._able, dict.fromkeys(roots, Setup()))
+            self._proposals.update(found)
             self._look_next()
             self.looked.emit()
+            self._answer()
 
         job.finished.connect(finished)
         job.start()
@@ -203,22 +244,40 @@ class Builds(QObject):
             seen = path.stat().st_mtime
             known = self._outside.get(key)
             if known is None or known[0] != seen:
-                known = seen, testcopy.leads_outside(Path(root), read(path))
+                known = seen, testcopy.leads_outside(Path(root), open_solution(path))
                 self._outside[key] = known
             return known[1]
         except (PatchError, OSError) as exc:
             logging.getLogger("flowcodr").info("Projects of %s: %s", root, exc)
             return ""
 
-    def tests(self, root) -> bool:
-        """A patch is compiled in a copy before it is applied."""
-        setup = self.setup(root)
-        return setup.ready and setup.test_first and not self.leads_outside(root)
+    def wants(self, root, step: str, quick: bool = False, setup: Setup | None = None) -> bool:
+        """Whether a step runs around the patches of a repository. `quick` is for Apply, commit,
+        push in one click and for Patch all."""
+        plan = setup or self.plan(root)
+        if not plan.ready:
+            return False
+        choice = plan.choice(step, quick)
+        if choice:
+            return choice == "on"
+        scope = self.scope(step)
+        if plan.python:
+            return scope == ALL
+        # without a Visual Studio only a repository that was set up says that it is missing
+        return scope != OFF and (self.is_ready(root) or bool(self._able))
 
-    def builds_after(self, root) -> bool:
-        """The real folder is built after a patch, or because a copy is not possible."""
-        setup = self.setup(root)
-        return setup.ready and (setup.build_after or (setup.test_first and not self.tests(root)))
+    def tests(self, root, quick: bool = False) -> bool:
+        """A patch is compiled in a copy before it is applied."""
+        return self.wants(root, TEST, quick) and not self.leads_outside(root)
+
+    def modes_after(self, root, quick: bool = False) -> tuple[str, ...]:
+        """What is built in the real folder after a patch. Also what a copy could not test."""
+        plan, modes = self.plan(root), ()
+        if self.wants(root, TEST, quick) and self.leads_outside(root):
+            modes += plan.wanted(TEST, quick)
+        if self.wants(root, LATER, quick):
+            modes += plan.wanted(LATER, quick)
+        return tuple(dict.fromkeys(modes))
 
     # reports
 
@@ -259,15 +318,15 @@ class Builds(QObject):
         owner=None,
     ) -> Ticket | None:
         """Queue a build. The same build is not queued twice."""
-        setup = self.setup(root)
-        chosen = modes or setup.wanted(test)
+        setup = self.plan(root)
+        chosen = modes or setup.wanted(TEST if test else BUILD)
         if not setup.solution or not chosen:
             return None
-        if not test:
-            twin = next(
-                (t for t in self.waiting if not t.test and path_key(t.root) == path_key(root)), None
-            )
+        if not test and owner is None:
+            twin = next((t for t in self.waiting if self._same(t, root, action)), None)
             if twin is not None:
+                # one build for both, with everything either of them wanted
+                chosen = tuple(dict.fromkeys((*twin.order.modes, *chosen)))
                 self._remove(twin)
         order = Order(
             Path(root),
@@ -288,6 +347,12 @@ class Builds(QObject):
         self.changed.emit(str(root))
         self.resume()
         return ticket
+
+    @staticmethod
+    def _same(ticket: Ticket, root, action: str) -> bool:
+        """A waiting build that a new one can take over. Nobody waits for its result."""
+        free = not ticket.test and ticket.owner is None and ticket.done is None
+        return free and ticket.order.action == action and path_key(ticket.root) == path_key(root)
 
     def resume(self):
         """Start the next build whose repository is not being written."""
@@ -311,7 +376,7 @@ class Builds(QObject):
         def show(state: State):
             self._state = state
 
-        builder = Builder(ticket.order, git, self._heard.append, show)
+        builder = builder_for(ticket.order, git, self._heard.append, show)
         job = Job(builder.run, self.host)
         ticket.job, self.running = job, ticket
 
@@ -383,6 +448,7 @@ class Builds(QObject):
         self.waiting.clear()
         self.due.clear()
         self._wanted.clear()
+        self._asked.clear()
         self._timer.stop()
         search, self._search = self._search, None
         if search is not None:
@@ -397,15 +463,16 @@ class Builds(QObject):
 
     # after patches
 
-    def build_later(self, root):
+    def build_later(self, root, modes: tuple[str, ...]):
         """Build the real folder as soon as no patch for it is on its way any more."""
-        self.due[path_key(root)] = str(root)
+        _, earlier = self.due.get(path_key(root), ("", ()))
+        self.due[path_key(root)] = str(root), tuple(dict.fromkeys((*earlier, *modes)))
 
     def start_due(self):
-        for key, root in list(self.due.items()):
+        for key, (root, modes) in list(self.due.items()):
             if not self.host.patches_running(root):
                 del self.due[key]
-                self.start(root)
+                self.start(root, modes=modes)
 
     # test copies
 
@@ -424,7 +491,7 @@ class Builds(QObject):
 
 
 def propose(root: Path) -> Setup:
-    """For a job: what a repository would build. Empty without a C++ solution."""
+    """For a job: what a repository would build. Empty when there is nothing."""
     try:
         return proposed(root)
     except (PatchError, OSError) as exc:

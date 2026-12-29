@@ -267,6 +267,7 @@ QLabel#patchLine {{ font-family: {m}; font-size: 9pt; color: {C.DIM}; }}
 QLabel#patchMeta {{ font-size: 9pt; color: {C.DIM}; }}
 QLabel#noteTitle {{ color: {C.DIM}; }}
 QLabel#dim {{ color: {C.DIM}; }}
+QLabel#warning {{ color: {C.AMBER}; }}
 QLabel#faint {{ font-size: 9pt; color: {C.FAINT}; }}
 QLabel#mono {{ font-family: {m}; }}
 QLabel#section {{ font-size: 9pt; color: {C.DIM}; }}
@@ -441,13 +442,9 @@ QListWidget#places {{ border: 0; border-right: 1px solid {C.LINE}; background: {
 QListWidget#places::item {{ padding: 0; }}
 QListWidget#buildRepos {{ border: 0; background: {C.PANEL}; }}
 QListWidget#buildRepos::item {{ padding: 0; }}
-QListWidget#modes {{ border: 0; background: transparent; }}
-QListWidget#modes::item {{ padding: 0 6px; border-radius: 4px; }}
-QListWidget#modes::item:selected {{ padding: 0 6px; background: {C.ROW}; color: {C.TEXT}; }}
-QListWidget#modes::item:hover:!selected {{ padding: 0 6px; }}
-QListWidget#modes::indicator {{ width: 14px; height: 14px; border: 1px solid {C.OUTLINE}; border-radius: 3px; background: transparent; }}
-QListWidget#modes::indicator:hover {{ border-color: {C.SIGNAL}; }}
-QListWidget#modes::indicator:checked {{ background: {C.SIGNAL}; border-color: {C.SIGNAL}; image: url("{_asset("check.svg")}"); }}
+QListWidget#modes {{ border: 0; background: {C.RAISED}; outline: 0; }}
+QListWidget#modes::item {{ padding: 0; }}
+QFrame#modePopup {{ background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; }}
 QScrollArea#setupPage, QWidget#setupBody {{ background: {C.CODE}; }}
 QTreeWidget#settings {{ border: 0; border-top: 1px solid {C.LINE}; padding: 4px 8px; }}
 QTreeWidget#settings::item, QTreeWidget#settings::item:selected, QTreeWidget#settings::item:hover:!selected {{ padding: 5px 4px; }}

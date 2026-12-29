@@ -25,7 +25,6 @@ _OUTPUT = re.compile(r"^(?P<project>[^\\/:*?\"<>|]+?)\.\w*proj -> (?P<path>.+)$"
 _SOURCE = re.compile(
     r"^[^\\/:*?\"<>|]+\.(?:c|cc|cpp|cxx|c\+\+|ixx|cppm|asm|rc|idl|hlsl)$", re.IGNORECASE
 )
-_PROTECT = re.compile(r"vmprotect|themida|enigma protector|code virtualizer", re.IGNORECASE)
 # the compiler or linker itself had no memory left
 OUT_OF_MEMORY = {"C1060", "C1002", "C1076", "C3859", "LNK1102", "LNK1171", "D8040"}
 # these stand for other problems that the log names as well
@@ -123,8 +122,6 @@ class Reader:
         if made:
             self.outputs.append(made["path"].strip())
             self.phase = "Building"
-        elif _PROTECT.search(text):
-            self.phase = "Protecting"
         elif re.match(r"(?:Generating code|Code wird generiert)\b", text, re.IGNORECASE):
             self.phase = "Linking"
 

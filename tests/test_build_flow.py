@@ -5,11 +5,11 @@ from pathlib import Path
 import pytest
 from conftest import run
 from cpp_project import fill, install_studio, project_text
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 from test_patch_all import answer  # noqa: F401
 
-from flowcodr.builder import Setup
+from flowcodr.buildmodel import TEST, Setup
 from flowcodr.buildpage import PAGE_OUTPUT, PAGE_PROBLEMS, PAGE_PROJECT, PAGE_SETUP
 from flowcodr.review import TAB_BUILD
 from flowcodr.solution import Mode
@@ -108,7 +108,7 @@ def test_a_patch_is_tested_applied_and_then_built(qtbot, place):
     seen = []
     window.builds.finished.connect(lambda ticket, report: seen.append((ticket.test, report.ok)))
     tab.ack.setChecked(True)
-    assert "Test build, then apply" in tab.apply_button.toolTip()
+    assert "Test, then apply" in tab.apply_button.toolTip()
     assert tab.apply()
     qtbot.waitUntil(lambda: tab.stop_button.isVisible(), timeout=WAIT)
     assert tab.busy() and not tab.test_button.isVisible()
@@ -186,8 +186,9 @@ def test_the_first_test_keeps_the_proposed_setup(qtbot, place):
     window = opened(qtbot, place, place.patch(repo, {SESSION: GOOD}))
     tab = window.current_tab()
     assert not window.builds.is_ready(repo)
-    # without a setup of its own a repository is not tested on its own
-    assert tab.test_button.isVisible() and not tab.wants_test()
+    qtbot.waitUntil(lambda: tab.test_button.isVisible(), timeout=WAIT)
+    # also without a setup of its own a repository is tested
+    assert tab.wants_test()
     qtbot.mouseClick(tab.test_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: not tab.busy() and window.idle(), timeout=WAIT)
     assert window.builds.is_ready(repo)
@@ -339,7 +340,7 @@ def test_the_window_stays_open_until_the_build_is_over(qtbot, place, answer, wor
     window = opened(
         qtbot, place, place.patch(repo, {SESSION: (GOOD if works else BAD) + "TAKE_TIME(1)\n"})
     )
-    window.builds.save_setup(repo, Setup("app.sln", ("Release|x64",), test_first=False))
+    window.builds.save_setup(repo, Setup("app.sln", ("Release|x64",), test="off"))
     window.current_tab().commit_panel.set_message("Count returns five")
     answer()
     window.patch_all()
@@ -375,7 +376,7 @@ def test_a_file_is_not_written_while_it_is_compiled(qtbot, place):
     (repo / SESSION).write_text(GOOD + "TAKE_TIME(1)\n")
     run(repo, "commit", "-qam", "slow")
     window = opened(qtbot, place, patch)
-    window.builds.save_setup(repo, Setup("app.sln", ("Release|x64",), test_first=False))
+    window.builds.save_setup(repo, Setup("app.sln", ("Release|x64",), test="off"))
     tab = window.current_tab()
     window.show_builds(str(repo))
     window.build_view.build()
@@ -500,8 +501,26 @@ def test_the_build_key_never_builds_another_repository(qtbot, place):
     window = opened(qtbot, place, place.patch(plain, {"a.txt": "two\n"}))
     window.build()
     assert not window.shows_builds()
-    assert window.current_tab().status_label.text() == "No Visual Studio solution"
+    assert window.current_tab().status_label.text() == "Nothing to build"
     assert not list(window.builds.logs.rglob("*.json"))
+
+
+def choose(box, value):
+    box.setCurrentIndex(box.findData(value))
+    box.activated.emit(box.currentIndex())
+
+
+def pick(qtbot, box, name: str, add: bool = False):
+    """Choose a configuration in an open dropdown, or add it with its box."""
+    box.showPopup()
+    rows = box.list
+    item = next(rows.item(i) for i in range(rows.count()) if rows.item(i).text() == name)
+    spot = rows.visualItemRect(item).center()
+    if add:
+        spot.setX(14)
+    qtbot.mouseClick(rows.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+    assert box.popup.isVisible() == add
+    box.hidePopup()
 
 
 def test_the_setup_is_saved_with_every_change(qtbot, place):
@@ -514,25 +533,33 @@ def test_the_setup_is_saved_with_every_change(qtbot, place):
     assert page.studio.currentText() == "Automatic (Visual Studio Community 2022)"
     assert page.toolset.currentText() == "As in the project (v143)"
     assert page.modes.chosen() == ("Release|x64",)
-    row = next(i for i in range(5) if page.modes.item(i).text() == "Shipping x64")
-    spot = page.modes.visualItemRect(page.modes.item(row)).center()
-    qtbot.mouseClick(page.modes.viewport(), Qt.MouseButton.LeftButton, pos=spot)
+    pick(qtbot, page.modes, "Shipping x64", add=True)
     assert window.builds.setup(repo).modes == ("Release|x64", "Shipping|x64")
-    # the box itself does the same
-    spot = QPoint(14, page.modes.visualItemRect(page.modes.item(row)).center().y())
-    page.modes.setFocus()
-    page.modes.setCurrentRow(1)
-    qtbot.keyClick(page.modes, Qt.Key.Key_Up, Qt.KeyboardModifier.AltModifier)
-    page.test_first.click()
+    assert page.modes.currentText() == "Release x64, Shipping x64"
+    assert view.main_button.text().strip() == "Build Release x64 and Shipping x64"
+    # the steps around a patch stay with the release build
+    assert page.test.modes.currentText() == page.later.modes.currentText() == "Release x64"
+    choose(page.test.when, "off")
+    assert not page.test.modes.isEnabled() and not window.builds.tests(repo)
+    assert page.quick_test.when.currentText() == "As above (off)"
+    choose(page.quick_test.when, "on")
+    pick(qtbot, page.quick_test.modes, "Debug x64")
+    assert window.builds.tests(repo, quick=True) and not window.builds.tests(repo)
     page.arguments.setText("-p:Extra=1")
     page.arguments.editingFinished.emit()
-    page.protect.setText(str(repo / "app" / "app.vmp"))
-    page.protect.editingFinished.emit()
     saved = window.builds.setup(repo)
-    assert not saved.test_first and saved.arguments == "-p:Extra=1"
-    assert saved.protect == "app/app.vmp"
-    assert view.main_button.text().strip() == "Build 2 configurations"
-    assert Setup.load(place.store.get("builds")[0]) == saved
+    assert saved.test == "off" and saved.arguments == "-p:Extra=1"
+    assert saved.wanted(TEST, quick=True) == ("Debug|x64",)
+    assert not page.after_modes.isEnabled()
+    page.after.setText('"C:\\\\Tools\\\\copy.exe"')
+    page.after.editingFinished.emit()
+    pick(qtbot, page.after_modes, "Shipping x64")
+    assert window.builds.setup(repo).after_modes == ("Shipping|x64",)
+    # the last configuration of the button cannot be taken away
+    pick(qtbot, page.modes, "Shipping x64")
+    pick(qtbot, page.modes, "Shipping x64", add=True)
+    assert page.modes.chosen() == ("Shipping|x64",)
+    assert Setup.load(place.store.get("builds")[0]) == window.builds.setup(repo)
     page.studio.setCurrentIndex(1)
     page.studio.activated.emit(1)
     assert window.builds.setup(repo).studio == str(place.folder / "studio")
@@ -563,7 +590,7 @@ def test_project_settings_become_a_patch(qtbot, place):
     message = tab.commit_panel.message()
     assert message.startswith("Change build settings of app and core\n")
     assert "- Warnings: Level 3 (Release x64)" in message
-    assert "- C++ standard: C++14 (Release x64)" in message
+    assert "- C++ standard: Default (Release x64)" in message
     assert "- Warnings are errors: Yes (all configurations)" in message
     assert (repo / "app/app.vcxproj").read_bytes() == before
     assert page.changes() == 0

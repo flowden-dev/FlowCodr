@@ -18,11 +18,11 @@ Open **Settings → Commit** and choose what follows an apply. Everything that w
 
 ### Builds
 
-Press <kbd>Ctrl</kbd>+<kbd>B</kbd>. Every repository with a Visual Studio solution is listed with a configuration that fits. Click **Build**, or change it under **Setup** first.
+Press <kbd>Ctrl</kbd>+<kbd>B</kbd>. Every repository with a Visual Studio solution is listed with its release build. Click **Build**, or change it under **Setup** first.
 
 ![The setup of a build](images/build-setup.png)
 
-After the first build, patches for this repository are compiled before they are applied. Without a setup, the **Test build** button in a patch does the same once and keeps the proposal.
+Patches for these repositories are compiled before they are applied, and the real folder is built afterwards. **Setup** changes both for one repository, **Settings**, **Build** for all.
 
 ## Handle a patch
 
@@ -40,7 +40,7 @@ In a hurry, click the yellow **Patch all** and press <kbd>Enter</kbd>. Every ope
 
 | What you see | What to do |
 | --- | --- |
-| Test build failed | Click **Copy for Claude** and paste the message into your chat. **Apply anyway** skips the test |
+| Test failed | Click **Copy for Claude** and paste the message into your chat. **Apply anyway** skips the test |
 | The patch does not fit | Click **Copy for Claude**, or **Update** if your branch is behind its server |
 | No repository fits | Add the right one, or apply an earlier part of the change first |
 | Several repositories fit | Pick one in the list |
@@ -59,7 +59,7 @@ In a hurry, click the yellow **Patch all** and press <kbd>Enter</kbd>. Every ope
 | <kbd>F4</kbd> | Apply, commit and push this patch |
 | <kbd>F5</kbd> <kbd>F6</kbd> | Previous and next change |
 | <kbd>F7</kbd> <kbd>F8</kbd> | Previous and next file |
-| <kbd>F9</kbd> | Test build, or build |
+| <kbd>F9</kbd> | Test the patch, or build |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | The main button |
 
 <kbd>Ctrl</kbd>+<kbd>F1</kbd> shows all of them. The [user guide](user-guide.md) covers the rest.

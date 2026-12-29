@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import locale
 import logging
 import os
 import queue
@@ -10,17 +11,19 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field, fields, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
-from . import buildlog, cancel, guard, hazards, testcopy
+from . import buildlog, cancel, guard, hazards, pythonproject, testcopy
 from .buildlog import Problem, Reader
+from .buildmodel import Options, Order, Report, Setup, State
 from .patch import PatchError
-from .solution import Mode, Solution, find, read, suggested
+from .solution import Mode, Solution, find, is_own, read, suggested
 from .toolchain import Studio, ToolError, choose, installed
 from .util import atomic_write
 from .vcxproj import ProjectFile
@@ -31,188 +34,71 @@ LEAST_SPACE = guard.GB
 WATCH = 0.25
 # this many looks in a row with too little memory end a build
 PATIENCE = 3
-SHOWN_LINES = 5000
+# what pytest ends with when it found none
+NO_TESTS = 5
+# these belong to the Python this program runs with
+_OWN_PYTHON = {"PYTHONHOME", "PYTHONPATH", "PYTHONEXECUTABLE", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__"}
 
 
 class BuildError(PatchError):
     pass
 
 
-@dataclass(frozen=True)
-class Setup:
-    """How a repository is built. Everything has a sensible value from the start."""
-
-    # relative to the repository
-    solution: str = ""
-    # what one click builds, in this order
-    modes: tuple[str, ...] = ()
-    # what a test builds. Nothing means the same
-    test_modes: tuple[str, ...] = ()
-    test_first: bool = True
-    build_after: bool = True
-    # the folder of an installation, or nothing for the one that fits
-    studio: str = ""
-    toolset: str = ""
-    # after each finished build: a VMProtect project, or any program
-    protect: str = ""
-    after: str = ""
-    arguments: str = ""
-
-    @classmethod
-    def load(cls, data) -> Setup:
-        """From the saved settings. A wrong value falls back to its default."""
-        if not isinstance(data, dict):
-            return cls()
-        values = {}
-        for item in fields(cls):
-            value = data.get(item.name, item.default)
-            if isinstance(item.default, tuple):
-                fits = isinstance(value, list | tuple) and all(isinstance(v, str) for v in value)
-                value = tuple(value) if fits else item.default
-            elif type(value) is not type(item.default):
-                value = item.default
-            values[item.name] = value
-        return cls(**values)
-
-    def dump(self) -> dict:
-        return {name: list(v) if isinstance(v, tuple) else v for name, v in asdict(self).items()}
-
-    @property
-    def ready(self) -> bool:
-        return bool(self.solution and self.modes)
-
-    def wanted(self, test: bool) -> tuple[str, ...]:
-        return (self.test_modes or self.modes) if test else self.modes
-
-
-@dataclass(frozen=True)
-class Options:
-    """What holds for every repository on this computer."""
-
-    share: int = guard.USUAL_SHARE
-    jobs: int = 0
-    vmprotect: str = ""
-    msbuild: str = ""
-
-
-@dataclass(frozen=True)
-class Order:
-    root: Path
-    solution: Path
-    modes: tuple[str, ...]
-    setup: Setup
-    options: Options = Options()
-    action: str = "Build"
-    # a test runs in a copy with these files on top
-    test: bool = False
-    patched: tuple = ()
-    # where the copies and the logs go
-    copies: Path | None = None
-    logs: Path | None = None
-    title: str = ""
-
-
-@dataclass(frozen=True)
-class State:
-    """What the window shows while a build runs."""
-
-    phase: str = "Preparing"
-    mode: str = ""
-    step: int = 0
-    steps: int = 0
-    file: str = ""
-    compiled: int = 0
-    errors: int = 0
-    warnings: int = 0
-    used: int = 0
-    limit: int = 0
-    jobs: int = 0
-    # seconds without any output
-    quiet: int = 0
-
-
-@dataclass
-class Report:
-    root: str
-    solution: str = ""
-    modes: list[str] = field(default_factory=list)
-    action: str = "Build"
-    test: bool = False
-    title: str = ""
-    started: float = 0.0
-    seconds: float = 0.0
-    ok: bool = False
-    # "cancelled", "memory" or nothing
-    stopped: str = ""
-    problems: list[Problem] = field(default_factory=list)
-    lines: list[str] = field(default_factory=list)
-    outputs: list[str] = field(default_factory=list)
-    compiled: int = 0
-    peak: int = 0
-    limit: int = 0
-    jobs: int = 0
-    # the build went on with one compiler because the memory got tight
-    slowed: bool = False
-    studio: str = ""
-    log: str = ""
-    failed_mode: str = ""
-
-    @property
-    def errors(self) -> int:
-        return sum(p.kind == "error" for p in self.problems)
-
-    @property
-    def warnings(self) -> int:
-        return sum(p.kind == "warning" for p in self.problems)
-
-    @property
-    def summary(self) -> str:
-        """A few words for a status bar."""
-        what = {"Rebuild": "Rebuild", "Clean": "Clean"}.get(self.action, "Build")
-        what = "Test build" if self.test else what
-        if self.stopped == "cancelled":
-            return f"{what} cancelled"
-        if self.ok:
-            if self.action == "Clean":
-                return "Build files deleted"
-            extra = f", {_count(self.warnings, 'warning')}" if self.warnings else ""
-            return f"{what} succeeded{extra}"
-        if self.stopped == "memory":
-            return f"{what} stopped: memory limit reached"
-        if self.errors:
-            return f"{what} failed: {_count(self.errors, 'error')}"
-        return f"{what} failed"
-
-    def dump(self) -> dict:
-        return asdict(self) | {"lines": self.lines[-SHOWN_LINES:]}
-
-    @classmethod
-    def load(cls, data: dict) -> Report:
-        names = {item.name for item in fields(cls)}
-        values = {key: value for key, value in data.items() if key in names}
-        problems = [
-            Problem(**{**p, "details": tuple(p.get("details", ()))}) for p in values["problems"]
-        ]
-        return cls(**{**values, "problems": problems})
-
-
-def _count(number: int, noun: str) -> str:
-    return f"{number} {noun}" if number == 1 else f"{number} {noun}s"
-
-
 # choosing
 
 
 def proposed(root: Path) -> Setup:
-    """The setup for a repository that was not configured yet. Empty without a solution."""
-    for path in find(root):
+    """The setup for a repository that was not configured yet. Empty without anything to build.
+
+    Solutions of examples and libraries do not count. They can still be chosen."""
+    marker = pythonproject.find(root)
+    own = [path for path in find(root) if is_own(root, path)]
+    for path in (*own, *([marker] if marker else ())):
         try:
-            solution = read(path)
-        except PatchError:
+            solution = open_solution(path)
+        except PatchError as exc:
+            logging.getLogger("flowcodr").info("Solution: %s", exc)
             continue
-        if any(project.native for project in solution.projects):
-            return Setup(path.relative_to(root).as_posix(), (suggested(solution).key,))
+        if path == marker or any(project.native for project in solution.projects):
+            return _first_setup(root, path, solution)
     return Setup()
+
+
+def _first_setup(root: Path, path: Path, solution: Solution) -> Setup:
+    name = path.relative_to(root).as_posix()
+    if pythonproject.is_python(name):
+        return Setup(name, (solution.modes[0].key,))
+    release = (suggested(solution).key,)
+    # the steps around a patch keep the release build when the button gets another one
+    return Setup(name, release, test_modes=release, later_modes=release)
+
+
+def setup_for(root: Path, name: str, before: Setup) -> Setup:
+    """The setup after another solution was chosen. What is about the old one starts again."""
+    path = root / name
+    try:
+        fresh = _first_setup(root, path, open_solution(path))
+    except PatchError as exc:
+        logging.getLogger("flowcodr").info("Solution: %s", exc)
+        fresh = Setup(name)
+    return replace(
+        fresh,
+        test=before.test,
+        later=before.later,
+        quick_test=before.quick_test,
+        quick_later=before.quick_later,
+    )
+
+
+def solutions(root: Path) -> list[str]:
+    """Everything that can be built in a repository, the most likely first."""
+    names = [path.relative_to(root).as_posix() for path in find(root)]
+    marker = pythonproject.find(root)
+    return [*names, *([marker.name] if marker else [])]
+
+
+def open_solution(path: Path) -> Solution:
+    return pythonproject.read(path) if pythonproject.is_python(path.name) else read(path)
 
 
 def studio_for(solution: Solution, modes, setup: Setup, options: Options) -> tuple[Studio, str]:
@@ -236,25 +122,6 @@ def needed_toolsets(solution: Solution, modes) -> set[str]:
                 except PatchError as exc:
                     logging.getLogger("flowcodr").info("Toolset: %s", exc)
     return needed
-
-
-def protects_itself(solution: Solution) -> bool:
-    """Whether the projects already call VMProtect in their own build."""
-    for project in solution.projects:
-        folder = project.path.parent
-        try:
-            texts = [project.path.read_text(encoding="utf-8", errors="replace")]
-            for name in re.findall(r'<Import\s+Project="([^"]+)"', texts[0]):
-                name = re.sub(r"(?i)\$\((?:MSBuildThisFileDirectory|ProjectDir)\)", "", name)
-                name = re.sub(r"(?i)\$\(SolutionDir\)", lambda _: f"{solution.path.parent}/", name)
-                file = folder.joinpath(*name.replace("\\", "/").split("/"))
-                if "$(" not in name and file.is_file() and file.stat().st_size < guard.MB:
-                    texts.append(file.read_text(encoding="utf-8", errors="replace"))
-        except OSError:
-            continue
-        if any("vmprotect_con" in text.casefold() for text in texts):
-            return True
-    return False
 
 
 # running
@@ -306,8 +173,11 @@ def environment(options: Options) -> dict[str, str]:
         _MSPDBSRV_ENDPOINT_=uuid.uuid4().hex,
         GIT_OPTIONAL_LOCKS="0",
     )
-    if options.vmprotect and "vmprotect_home" not in have:
-        env.setdefault("VMPROTECT_HOME", options.vmprotect)
+    for name, sign, value in (entry.partition("=") for entry in options.variables):
+        if sign and name.strip():
+            for old in [key for key in env if key.casefold() == name.strip().casefold()]:
+                del env[old]
+            env[name.strip()] = value.strip()
     return env
 
 
@@ -441,7 +311,7 @@ class Builder:
 
     def _build(self, report: Report):
         order = self.order
-        solution = read(order.solution)
+        solution = open_solution(order.solution)
         modes = []
         for key in order.modes:
             mode = solution.find_mode(key)
@@ -450,13 +320,7 @@ class Builder:
             modes.append(mode)
         if not modes:
             raise BuildError("No configuration chosen.")
-        studio, lacking = studio_for(solution, modes, order.setup, order.options)
-        if lacking:
-            raise ToolError(
-                f"{lacking}. Add it with the Visual Studio Installer, or choose another toolset "
-                "in the build setup."
-            )
-        report.studio = f"{studio.name} ({studio.version})"
+        studio = self._program(report, solution, modes)
         memory = guard.memory()
         self.allowed = guard.allowance(memory, order.options.share, order.options.jobs)
         if not guard.is_enough(self.allowed):
@@ -468,19 +332,34 @@ class Builder:
             mirror = testcopy.Mirror(self.git, order.copies, order.root)
             mirror.refresh(order.patched)
             self.copy = mirror.folder
-            solution = read(self.copy / order.solution.relative_to(order.root))
+            solution = open_solution(self.copy / order.solution.relative_to(order.root))
             modes = [solution.find_mode(mode.key) or mode for mode in modes]
         free = shutil.disk_usage(solution.path.parent).free
         if free < LEAST_SPACE and order.action != "Clean":
             raise BuildError(f"Only {guard.amount(free)} left on the drive.")
-        self._learn_names(solution)
-        env = environment(order.options)
+        env = self._prepare(solution, studio)
         for step, mode in enumerate(modes, 1):
             self._update(phase="Building", mode=str(mode), step=step, limit=self.allowed.memory)
             if not self._mode(report, solution, mode, studio, env):
                 report.failed_mode = str(mode)
                 return
         report.ok = True
+
+    def _program(self, report: Report, solution: Solution, modes) -> Studio:
+        """What builds the solution."""
+        studio, lacking = studio_for(solution, modes, self.order.setup, self.order.options)
+        if lacking:
+            raise ToolError(
+                f"{lacking}. Add it with the Visual Studio Installer, or choose another toolset "
+                "in the build setup."
+            )
+        report.studio = f"{studio.name} ({studio.version})"
+        return studio
+
+    def _prepare(self, solution: Solution, studio) -> dict[str, str]:
+        """The variables for every program of the build."""
+        self._learn_names(solution)
+        return environment(self.order.options)
 
     def _learn_names(self, solution: Solution):
         """The names of all source files, to tell them from other lines."""
@@ -567,30 +446,17 @@ class Builder:
     # after the build
 
     def _afterwards(self, solution: Solution, mode: Mode, env, outputs: list[str]) -> bool:
-        setup, options = self.order.setup, self.order.options
         output = outputs[-1] if outputs else self._last_output(solution, mode)
-        if setup.protect:
-            self._update(phase="Protecting")
-            project = self.order.root / setup.protect
-            program = vmprotect_program(options, env)
-            if program is None:
-                raise BuildError(
-                    "VMProtect_Con.exe not found. Choose its folder in Settings, Build."
-                )
-            if not project.is_file():
-                raise BuildError(f"VMProtect project not found: {setup.protect}")
-            self._line(f"> VMProtect {project.name}")
-            command = [str(program), *([output] if output else []), "-pf", str(project)]
-            if not output:
-                command = [str(program), str(project)]
-            if not self._tool(command, project.parent, env, "VMProtect"):
-                return False
-        if setup.after.strip():
-            self._update(phase="Finishing")
-            command = after_command(setup.after, self.order.root, mode, output)
-            self._line(f"> {subprocess.list2cmdline(command)}")
-            return self._tool(command, self.order.root, env, Path(command[0]).name)
-        return True
+        return self._run_program(mode, env, output)
+
+    def _run_program(self, mode: Mode, env, output: str) -> bool:
+        setup = self.order.setup
+        if not setup.after.strip() or (setup.after_modes and mode.key not in setup.after_modes):
+            return True
+        self._update(phase="Finishing")
+        command = after_command(setup.after, self.order.root, mode, output)
+        self._line(f"> {subprocess.list2cmdline(command)}")
+        return self._tool(command, self.order.root, env, Path(command[0]).name)
 
     def _last_output(self, solution: Solution, mode: Mode) -> str:
         """A build with nothing to do names no result, so an earlier report has to."""
@@ -746,21 +612,70 @@ class Builder:
             logging.getLogger("flowcodr").warning("Build log: %s", exc)
 
 
-def vmprotect_program(options: Options, env=None) -> Path | None:
-    """The console version, from the settings, its variable or the usual folders."""
-    env = os.environ if env is None else env
-    folders = [options.vmprotect, env.get("VMPROTECT_HOME", "")]
-    for base in ("ProgramFiles", "ProgramFiles(x86)", "ProgramW6432"):
-        if env.get(base):
-            folders += sorted(map(str, Path(env[base]).glob("VMProtect*")), reverse=True)
-    for folder in folders:
-        if not folder:
-            continue
-        path = Path(folder)
-        for program in (path, path / "VMProtect_Con.exe", path / "VMProtect_Con"):
-            if program.is_file() and program.stem.casefold() == "vmprotect_con":
-                return program
-    return None
+class PythonBuilder(Builder):
+    """The steps of a Python project, with the environment of the repository."""
+
+    def __init__(self, *arguments, **named):
+        super().__init__(*arguments, **named)
+        self.reader = pythonproject.PythonReader()
+        self._decode = buildlog.decoder(locale.getpreferredencoding(False))
+
+    def _program(self, report: Report, solution: Solution, modes) -> Path:
+        python = pythonproject.interpreter(self.order.root, self.order.setup.studio)
+        report.studio = str(python)
+        return python
+
+    def _prepare(self, solution: Solution, studio) -> dict[str, str]:
+        env = {k: v for k, v in environment(self.order.options).items() if k not in _OWN_PYTHON}
+        folder = solution.path.parent
+        for name, value in pythonproject.variables(folder, studio).items():
+            # Windows does not tell Path and PATH apart, so there must be only one
+            for old in [k for k in env if k.casefold() == name.casefold()]:
+                del env[old]
+            env[name] = value
+        return env
+
+    def _mode(self, report: Report, solution, mode: Mode, studio: Path, env) -> bool:
+        from .desktop import split_command
+
+        folder, reader = solution.path.parent, self.reader
+        reader.mode, reader.phase, reader.file = mode, "Running", ""
+        before = reader.errors
+        with tempfile.TemporaryDirectory(prefix="flowcodr-") as place:
+            results = Path(place) / "tests.xml"
+            more = split_command(self.order.setup.arguments) if self.order.setup.arguments else []
+            command = pythonproject.command(mode, folder, studio, results, more)
+            self._line(f"> {mode} in {self.order.root.name} with {studio}")
+            self._update(jobs=1, phase="Running")
+            run = self._start(command, folder, env)
+            if mode == pythonproject.TESTS:
+                reader.problems += pythonproject.failures(results)
+        reader.problems = [self._absolute(p, folder) for p in reader.problems]
+        if run.reason == "memory":
+            report.stopped = "memory"
+            text = f"{mode} need more than {self.allowed.text} of memory"
+            reader.problems.append(Problem("error", text, source="Build guard"))
+            return False
+        if run.code:
+            if reader.errors == before:
+                none = mode == pythonproject.TESTS and run.code == NO_TESTS
+                text = "No tests found." if none else f"{mode} ended with code {run.code}."
+                last = [line for line in reader.lines if line.strip()][-20:]
+                problem = Problem("error", text, source="Python", details=tuple(last))
+                reader.problems.append(problem)
+            return False
+        return self.order.test or self._run_program(mode, env, "")
+
+    @staticmethod
+    def _absolute(problem: Problem, folder: Path) -> Problem:
+        if not problem.path or Path(problem.path).is_absolute():
+            return problem
+        return replace(problem, path=str(folder.joinpath(*re.split(r"[\\/]", problem.path))))
+
+
+def builder_for(order: Order, *arguments) -> Builder:
+    kind = PythonBuilder if pythonproject.is_python(order.solution.name) else Builder
+    return kind(order, *arguments)
 
 
 def after_command(text: str, root: Path, mode: Mode, output: str) -> list[str]:

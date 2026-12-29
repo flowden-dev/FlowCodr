@@ -118,7 +118,7 @@ def shortcut_columns():
         ("power", "Close patch or window", KEYS["finish"]),
     )
     builds = (
-        ("play", "Build or test build", KEYS["build"]),
+        ("play", "Build or test", KEYS["build"]),
         ("refresh", "Rebuild", KEYS["rebuild"]),
         ("stop", "Stop the build", KEYS["stop_build"]),
         ("hammer", "Show builds", KEYS["builds"]),

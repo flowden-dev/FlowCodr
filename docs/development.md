@@ -40,6 +40,6 @@ Automatic tests do not cover these. Check them on Windows:
 2. Open a patch, a ZIP and a folder from Explorer, also while the app is running.
 3. Look at both themes at 100, 150 and 200 % scaling, and switch the theme of Windows while the app is open.
 4. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> with the solution open in Visual Studio. The file must open at its line.
-5. Build a solution with every Visual Studio version you have. Stop a build and look in Task Manager for `cl.exe` and `MSBuild.exe`: none may be left.
+5. Run `python -m pytest tests/test_real_build.py`, then build a solution with every Visual Studio version you have. Stop a build and look in Task Manager for `cl.exe` and `MSBuild.exe`: none may be left.
 6. Set the memory limit to 30 % and build a file with a table of a million objects with default values. The build must stop and name the file.
 7. Commit and push through Git Credential Manager, signed in and signed out.

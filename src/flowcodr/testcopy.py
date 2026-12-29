@@ -28,12 +28,14 @@ MAX_IGNORED_FILE = 256 * 1024 * 1024
 # files Git ignores but a compiler may need, such as a licensed library or generated code
 _NEEDED = {
     ".h .hh .hpp .hxx .inl .inc .ipp .tpp .ixx .c .cc .cpp .cxx .asm .def .rc .rc2 .ico .bmp .cur",
-    ".manifest .lib .a .dll .props .targets .natvis .vmp .idl .tlb .hlsl",
+    ".manifest .lib .a .dll .props .targets .natvis .idl .tlb .hlsl",
 }
 NEEDED = frozenset(suffix for group in _NEEDED for suffix in group.split())
 _OUTPUTS = {"x64", "win32", "arm64", "debug", "release", "obj", "ipch", ".vs"}
 _RESULTS = {"build", "bin", "out", "output", "dist"}
 _DELIVERED = {"lib", "libs", "packages", "vcpkg_installed", "external"}
+# other tools and their packages, which can be larger than everything else
+_TOOLS = {".vs", "venv", "node_modules", "site-packages", "__pycache__", ".tox"}
 _BINARY = (".lib", ".a", ".dll", ".tlb")
 MANIFEST = "files.json"
 
@@ -99,15 +101,15 @@ def _inside(path: Path, root: Path) -> bool:
 
 def _wanted_ignored(path: str) -> bool:
     place = PurePosixPath(path)
+    parts = [part.casefold() for part in place.parts[:-1]]
+    if any(part in _TOOLS or part.startswith(".venv") for part in parts):
+        return False
+    # settings of a tool often lie beside the program they are for, such as app.dll.tool
+    if place.stem.casefold().endswith((".exe", ".dll")):
+        return True
     if place.suffix.casefold() not in NEEDED:
         return False
-    parts = [part.casefold() for part in place.parts[:-1]]
-    if ".vs" in parts:
-        return False
     kind = place.suffix.casefold()
-    if kind == ".vmp":
-        # these often lie beside the program they protect
-        return True
     # an import library beside its object files is an output, one under lib is not
     outputs = _OUTPUTS | _RESULTS if kind in _BINARY else _OUTPUTS
     if any(part in outputs for part in parts):

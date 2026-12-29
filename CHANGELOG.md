@@ -1,10 +1,29 @@
 # Changelog
 
-## Unreleased
+## 2.1.0 (2026-12-29)
+
+### Added
+
+- Each step has its own configuration: the build button, the test before applying, the build after applying, and both again for a quick apply. All of them start with the release build
+- **Settings**, **Build** switches tests and builds of patches on or off for all repositories. A repository can have its own choice
+- **Project** has every page of Visual Studio, about 200 settings, and lists settings it does not know
+- Python projects: tests, syntax, lint and packaging with the `.venv` of the repository, also as a test before a patch is applied
+- The program after a build can be limited to some configurations, and the settings have variables for every build
+- Repositories can be added to the list of builds and removed from it
+
+### Changed
+
+- Repositories with a Visual Studio solution are tested and built without a setup
+- After a build, **Output** opens when all is well and **Problems** when there are any
+- A click on a configuration picks it, and its box adds it
+- Configurations that build nothing are not offered
 
 ### Fixed
 
 - The setup and project settings of a build stayed empty on Windows when the folder of the solution was in a path such as `C:\Users` or `D:\dev`
+- Repositories that only have a solution in an example or a library were in the list of builds
+- Project settings in groups with an unusual label were not shown
+- A test copy no longer takes files from a `.venv`
 
 ## 2.0.0 (2026-12-28)
 
@@ -15,7 +34,6 @@ Patch2Repo is now **FlowCodr**. Setup moves your settings, history and Explorer 
 - **Visual Studio builds** (Ctrl+B) for solutions, C++ projects and every version from 2017 to 2026, with several configurations, rebuild, clean, problems with their code, the full log and earlier builds
 - **Test build**: a patch is compiled in a copy of the repository before it is applied. If it fails, nothing changes and **Copy for Claude** has the errors with their code
 - Builds after applying, once per repository after **Patch all**. The window stays open until they are done
-- **VMProtect** as a step after a build, or as part of the project
 - **Project** edits compiler, linker and build event settings. The changes become a patch with a commit message
 - **Build guard**: every build has a memory limit. At the limit it goes on with one file at a time, then it stops and names the file and the tables that are likely the cause
 - A warning when a patch adds a table that can fill the memory while compiling

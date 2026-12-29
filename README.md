@@ -22,7 +22,8 @@ FlowCodr is a Windows app for code changes that arrive as patches, for example f
 - **Review** side by side with colors, search, and a card that explains any name you hover
 - **Test build** in a copy of your repository, before anything in it changes
 - **One click** for apply, commit and push, or for every open patch at once
-- **Visual Studio builds** with several configurations, VMProtect, the full log and the project settings
+- **Visual Studio builds** with your own configurations for every step, the full log and all project settings
+- **Python projects** are tested the same way, with the `.venv` of the repository
 - **Build guard** that stops a compiler before it fills the memory of your computer
 - **Copy for Claude**, a ready message with the errors and the code around them
 

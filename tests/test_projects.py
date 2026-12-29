@@ -9,16 +9,13 @@ from conftest import run
 from cpp_project import project_text, solution_text
 
 from flowcodr import testcopy, toolchain
+from flowcodr.builder import proposed, solutions
+from flowcodr.buildmodel import Setup
+from flowcodr.catalog import CATALOG, SETTINGS, join_list, split_list
 from flowcodr.engine import FileState
 from flowcodr.solution import Mode, SolutionError, find, read, suggested
 from flowcodr.toolchain import Studio, ToolError, choose
-from flowcodr.vcxproj import (
-    SETTINGS,
-    ProjectError,
-    ProjectFile,
-    join_list,
-    split_list,
-)
+from flowcodr.vcxproj import ProjectError, ProjectFile
 
 RELEASE = Mode("Release", "x64")
 WARNINGS = SETTINGS["ClCompile/WarningLevel"]
@@ -261,7 +258,7 @@ def test_the_copy_has_the_patch_and_what_git_ignores(mirror, cpp_repo):
     assert (copy / "app/main.cpp").read_bytes() == b"new"
     assert not (copy / "core/Buffer.cpp").exists()
     # a licensed library is ignored by Git, but the linker needs it
-    assert (copy / "core/lib/Protect.lib").read_text() == "licensed"
+    assert (copy / "core/lib/Licensed.lib").read_text() == "licensed"
     assert (copy / "notes.txt").is_file() and not (copy / "build").exists()
     assert (cpp_repo / "app/main.cpp").read_bytes() != b"new"
 
@@ -269,11 +266,11 @@ def test_the_copy_has_the_patch_and_what_git_ignores(mirror, cpp_repo):
 @pytest.mark.parametrize(
     ("path", "wanted"),
     [
-        ("core/lib/Protect.lib", True),
+        ("core/lib/Licensed.lib", True),
         ("lib/x64/Release/zlib.lib", True),
         ("build/generated/version.h", True),
-        ("build/Shipping/app.dll.vmp", True),
-        ("x64/Release/app.vmp", True),
+        ("build/Shipping/app.dll.tool", True),
+        (".venv-test/Scripts/app.exe.tool", False),
         ("build/Shipping/app.dll", False),
         ("bin/app.lib", False),
         ("x64/Release/app.lib", False),
@@ -362,3 +359,117 @@ def test_changed_files_become_a_patch(cpp_repo, engine):
     assert [(c.path, c.added, c.removed) for c in patch.files] == [(path, 1, 1)]
     engine.apply(engine.review(cpp_repo, patch))
     assert (cpp_repo / path).read_bytes() == changed.data
+
+
+def test_every_setting_can_be_changed_and_taken_back():
+    text = project_text("app", ["main.cpp"]).encode("utf-8")
+    before = ProjectFile(text)
+    assert len(SETTINGS) == sum(len(group) for _, _, group in CATALOG) > 200
+    for setting in SETTINGS.values():
+        value = setting.choices[-1][0] if setting.choices else "Some & <value>"
+        if before.value(setting, RELEASE) and before.value(setting, RELEASE).text == value:
+            value = setting.choices[0][0]
+        after = before.changed(setting, RELEASE, value)
+        assert after.value(setting, RELEASE).text == value, setting.key
+        if setting.place != "Globals":
+            other = Mode("Debug", "x64")
+            assert after.value(setting, other) == before.value(setting, other), setting.key
+        back = after.changed(setting, RELEASE, before.own_text(setting, RELEASE))
+        assert back.value(setting, RELEASE) == before.value(setting, RELEASE), setting.key
+
+
+def test_properties_count_in_groups_with_any_label():
+    text = project_text("app", ["main.cpp"])
+    old = "  <PropertyGroup>\r\n    <!-- all results in one place -->"
+    assert old in text
+    shared = """  <PropertyGroup Label="Everything">\r
+    <TargetName>tool</TargetName>\r
+    <LinkIncremental>false</LinkIncremental>\r
+  </PropertyGroup>\r
+"""
+    file = ProjectFile(text.replace(old, shared + old).encode("utf-8"))
+    name = SETTINGS["/TargetName"]
+    assert file.value(name, RELEASE).text == "tool"
+    assert not file.value(name, RELEASE).own
+    other = file.changed(name, RELEASE, "tool_raw")
+    assert other.value(name, RELEASE).text == "tool_raw"
+    assert other.value(name, Mode("Debug", "x64")).text == "tool"
+    assert file.others() == ()
+
+
+def test_a_later_group_does_not_hide_a_change():
+    late = """\r
+  <PropertyGroup>\r
+    <TargetName>last</TargetName>\r
+  </PropertyGroup>"""
+    text = project_text("app", ["main.cpp"], more=late)
+    name = SETTINGS["/TargetName"]
+    file = ProjectFile(text.encode("utf-8")).changed(name, RELEASE, "mine")
+    assert file.value(name, RELEASE).text == "mine"
+    again = file.changed(name, RELEASE, "other")
+    assert again.value(name, RELEASE).text == "other" and again.data.count(b"TargetName>") == 4
+
+
+def test_settings_nobody_knows_are_listed():
+    more = "\r\n  <PropertyGroup><VcpkgTriplet>x64-windows</VcpkgTriplet></PropertyGroup>"
+    file = ProjectFile(project_text("app", ["main.cpp"], more=more).encode("utf-8"))
+    (setting,) = file.others()
+    assert setting.key == "/VcpkgTriplet"
+    assert file.changed(setting, RELEASE, "x").value(setting, RELEASE).text == "x"
+
+
+def test_lists_of_properties_inherit_in_their_own_way():
+    folders, defines = SETTINGS["/IncludePath"], DEFINES
+    assert join_list(folders, ["a", "b"], True) == "a;b;$(IncludePath)"
+    assert split_list(folders, "a;$(IncludePath)") == (["a"], True)
+    assert join_list(defines, ["A"], True) == "A;%(PreprocessorDefinitions)"
+
+
+def test_solutions_of_examples_are_not_what_a_repository_builds(tmp_path):
+    place = tmp_path / "examples/viewer"
+    place.mkdir(parents=True)
+    (place / "app.sln").write_text(solution_text(("app",)), "utf-8")
+    (place / "app").mkdir()
+    (place / "app/app.vcxproj").write_text(project_text("app", []), "utf-8")
+    assert proposed(tmp_path) == Setup()
+    # it can still be chosen
+    assert solutions(tmp_path) == ["examples/viewer/app.sln"]
+    (tmp_path / "pyproject.toml").write_text("[tool.pytest.ini_options]\n")
+    assert proposed(tmp_path) == Setup("pyproject.toml", ("Tests|",))
+
+
+def test_modes_that_build_nothing_are_not_offered(tmp_path):
+    text = solution_text(("app",)).replace(
+        "{11111111-0000-4000-8000-000000000001}.Shipping|x64.Build.0 = Shipping|x64\r\n", ""
+    )
+    (tmp_path / "app.sln").write_bytes(text.encode())
+    solution = read(tmp_path / "app.sln")
+    shipping = Mode("Shipping", "x64")
+    assert shipping in solution.modes and shipping not in solution.usable
+
+
+def test_a_condition_may_name_several_configurations():
+    more = """\r
+  <PropertyGroup Condition="'$(Configuration)'=='Debug' Or '$(Configuration)'=='Release'">\r
+    <TargetName>both</TargetName>\r
+  </PropertyGroup>"""
+    file = ProjectFile(project_text("app", ["main.cpp"], more=more).encode("utf-8"))
+    name = SETTINGS["/TargetName"]
+    assert file.value(name, RELEASE).text == file.value(name, Mode("Debug", "x64")).text == "both"
+    assert file.value(name, Mode("Shipping", "x64")) is None
+    assert file.changed(name, RELEASE, "mine").value(name, RELEASE).text == "mine"
+
+
+def test_a_setting_before_and_after_the_import_is_changed_in_both():
+    more = """\r
+  <PropertyGroup>\r
+    <CharacterSet>MultiByte</CharacterSet>\r
+  </PropertyGroup>"""
+    before = ProjectFile(project_text("app", ["main.cpp"], more=more).encode("utf-8"))
+    kind = SETTINGS["Configuration/CharacterSet"]
+    after = before.changed(kind, RELEASE, "Unicode")
+    assert after.value(kind, RELEASE).text == "Unicode"
+    assert after.data.index(b"Unicode") < after.data.index(b"Microsoft.Cpp.props")
+    assert after.value(kind, Mode("Debug", "x64")).text == "MultiByte"
+    back = after.changed(kind, RELEASE, None)
+    assert back.value(kind, RELEASE).text == "MultiByte" and b"Unicode" not in back.data

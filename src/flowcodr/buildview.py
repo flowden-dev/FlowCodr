@@ -34,8 +34,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import buildlog, icons
-from .builder import Report
 from .buildlog import Problem
+from .buildmodel import Report
 from .components import ROLE_INFO, ElidedLabel, IconLabel, mono
 from .diff import MAX_LINES, MAX_SYNTAX_BYTES, Line, display_text, highlighted, utf16_length
 from .jobs import Job

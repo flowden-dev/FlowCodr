@@ -33,6 +33,9 @@ _SKIPPED = {
 # other people's code usually brings its own solution
 _FOREIGN = {"lib", "libs", "third_party", "thirdparty", "3rdparty", "external", "extern", "deps"}
 _FOREIGN |= {"vendor", "submodules", "dependencies"}
+# a solution in here shows or tests something and is not what the repository is about
+_ASIDE = {"example", "examples", "sample", "samples", "demo", "demos", "doc", "docs", "tutorial"}
+_ASIDE |= {"tutorials", "test", "tests", "testing", "fixtures", "template", "templates"}
 
 
 class SolutionError(PatchError):
@@ -84,6 +87,11 @@ class Solution:
         """The projects a mode builds, each with its own configuration."""
         chosen = self.plan.get(mode, {})
         return tuple((p, chosen[p.guid or p.name]) for p in self.projects if self._key(p) in chosen)
+
+    @property
+    def usable(self) -> tuple[Mode, ...]:
+        """The modes that build something. A solution may list some that build nothing."""
+        return tuple(mode for mode in self.modes if self.built(mode)) or self.modes
 
     @staticmethod
     def _key(project: Project) -> str:
@@ -267,22 +275,32 @@ def find(root: Path) -> list[Path]:
 
     def weight(path: Path):
         parts = PurePosixPath(path.relative_to(root).as_posix()).parts
-        foreign = any(part.casefold() in _FOREIGN for part in parts[:-1])
+        foreign = not is_own(root, path)
         named = path.stem.casefold() != root.name.casefold()
         return foreign, len(parts), named, path.suffix.casefold() != ".sln", path.name.casefold()
 
     return sorted(solutions or projects, key=weight)[:MAX_FOUND]
 
 
+def is_own(root: Path, path: Path) -> bool:
+    """Whether a solution is what the repository is about, and no example or library in it."""
+    parts = path.relative_to(root).parts[:-1]
+    return not any(part.casefold() in _FOREIGN | _ASIDE for part in parts)
+
+
 def suggested(solution: Solution) -> Mode:
-    """What the user most likely wants to build: the mode Visual Studio had open last, or else
-    the release build the projects say most about."""
+    """The release build, for the platform Visual Studio had open last or else the one the
+    projects say most about."""
+    modes = solution.usable
+    names = [m.configuration.casefold() for m in modes]
+    usual = next((name for name in names if name != "debug"), names[0])
+    kind = next((k for k in ("release", "relwithdebinfo") if k in names), usual)
+    choices = [m for m in modes if m.configuration.casefold() == kind]
     last = _last_used(solution)
     if last is not None:
-        return last
-    names = [m.configuration.casefold() for m in solution.modes]
-    kind = next((k for k in ("release", "relwithdebinfo") if k in names), names[0])
-    choices = [m for m in solution.modes if m.configuration.casefold() == kind]
+        same = (m for m in choices if platform_key(m.platform) == platform_key(last.platform))
+        if chosen := next(same, None):
+            return chosen
     return max(choices, key=lambda m: (_detail(solution, m), platform_key(m.platform) == "x64"))
 
 

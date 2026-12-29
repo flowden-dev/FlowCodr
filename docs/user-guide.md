@@ -59,7 +59,7 @@ The pencil above a file (<kbd>Ctrl</kbd>+<kbd>F2</kbd>) opens the result for edi
 The main button does what you chose in **Settings → Commit**. The arrow beside it has the same switches.
 
 1. **Update check.** If the server has new commits, you decide whether to get them first. Only fast-forwards are possible.
-2. **Test.** The patch is compiled in a copy, if the repository has a build setup.
+2. **Test.** The patch is compiled in a copy. Repositories with a Visual Studio solution are tested without any setup.
 3. **Apply.** The original files go to a recovery ZIP, then Git applies all of the patch or nothing.
 4. **Commit.** It contains the files of the patch and nothing else.
 5. **Push.** A plain push to the upstream branch, never forced.
@@ -74,34 +74,49 @@ When a patch does not fit, **Copy for Claude** copies the error, the part that f
 
 ## Builds
 
-<kbd>Ctrl</kbd>+<kbd>B</kbd> or the hammer at the left shows every repository with a Visual Studio solution or C++ project.
+<kbd>Ctrl</kbd>+<kbd>B</kbd> or the hammer at the left shows every repository with a Visual Studio solution, and Python projects below them. A right-click removes one from the list, **+** adds one. A solution that is only an example or a library in a repository does not count, but **+** and **Setup** still offer it.
 
 ![A build with its output and the memory it uses](images/build.png)
 
-**Build** (<kbd>F9</kbd>) builds what is ticked under **Setup**. The arrow beside it has **Rebuild**, **Clean**, single configurations, the full log and earlier builds. **Problems** lists errors with their code, and a double click opens the line in your editor.
+**Build** (<kbd>F9</kbd>) builds what is chosen under **Setup**. The arrow beside it has **Rebuild**, **Clean**, single configurations, the full log and earlier builds. **Problems** lists errors with their code, and a double click opens the line in your editor.
 
 | Setup | Meaning |
 | --- | --- |
 | Visual Studio, Toolset | Found automatically. 2017 to 2026 and the Build Tools work |
-| Build | Configurations in the order they are built. Drag them, or use <kbd>Alt</kbd>+<kbd>↑</kbd> <kbd>↓</kbd> |
-| Test build before applying | Compiles a patch in a copy first |
-| Build after applying | Builds the real folder once all patches for it are through |
-| Test with | Another configuration for tests, for example a faster one |
-| VMProtect | A `.vmp` project for the finished file. It is off when a project calls VMProtect itself |
-| Program | Runs after each build. `{output}` `{folder}` `{repository}` `{configuration}` `{platform}` are filled in |
+| Build button | What **Build** and <kbd>F9</kbd> build. The names come from the solution, so your own configurations are there too |
+| One patch | Whether a patch is tested before it is applied, whether the real folder is built afterwards, and with which configuration |
+| Quick apply | The same for **Apply, commit, push** in one click and for **Patch all** |
+| Program | Runs after each build. `{output}` `{folder}` `{repository}` `{configuration}` `{platform}` are filled in. **Runs for** limits it to some configurations |
 | Options | More options for MSBuild |
+
+A click on a configuration picks only this one. Its box adds it, and several are built in the order you added them. Everything starts with the release build.
+
+**Settings**, **Build** decides for all repositories whether patches are tested and built. A repository with its own choice keeps it.
 
 ### Test builds
 
-The copy lies in the data folder and stays there, so the next test only compiles what changed. It also has files Git ignores when a compiler needs them, such as libraries. Post-build events, the VMProtect step and your own program do not run in a test. A project that calls VMProtect itself also does it in a test. To save that time, choose a configuration without it under **Test with**.
+The copy lies in the data folder and stays there, so the next test only compiles what changed. It also has files Git ignores when a compiler needs them, such as libraries. Post-build events and your own program do not run in a test. Other steps a project has of its own do, such as signing or packing. To save that time, choose another configuration for **Test before applying**.
 
 If a test fails, nothing is applied. **Problems** are on the **Build** page of the patch. **Test again** repeats it, **Apply anyway** skips it.
 
 If a project uses files outside of its repository, a copy would miss them. The patch is then applied first and only committed when the real folder builds.
 
+### Python projects
+
+A repository with a `pyproject.toml`, `setup.py` or `requirements.txt` has steps instead of configurations:
+
+| Step | Does |
+| --- | --- |
+| Tests | Runs pytest |
+| Syntax | Checks that every file compiles. Needs no packages |
+| Lint | Runs Ruff, if the project uses it |
+| Package | Runs `scripts/build.py`, `tools/build.py`, `build.py` or a PyInstaller `.spec` file |
+
+FlowCodr uses the `.venv` of the repository and installs nothing. A test of a patch takes the code from the copy and the packages from the `.venv`. Because tests can take minutes, patches for Python are only tested when you switch it on under **Setup** or in the settings.
+
 ## Project settings
 
-**Project** in the build view edits the `.vcxproj` files: toolset, C++ standard, optimization, defines, libraries, build events and more. Gray values are inherited or the default, colored ones are changed.
+**Project** in the build view edits the `.vcxproj` files. All pages of Visual Studio are there, from the toolset to manifest, resources and build events, for one configuration or for all. Gray values are inherited or the default, colored ones are changed. Settings the app does not know are listed under **Other**.
 
 ![Changed project settings](images/project.png)
 
@@ -128,7 +143,7 @@ A single file with a huge table can make the compiler fill all memory. Every bui
 | --- | --- |
 | General | Theme (system, dark, light), Git, code font, editor |
 | Commit | What follows a review and an apply |
-| Build | Memory limit, compilers at once, MSBuild, VMProtect, folder of the test copies |
+| Build | Which repositories test and build their patches, memory limit, compilers at once, MSBuild, variables for every build, folder of the test copies |
 | Code-Patcher | How reports are used |
 | Repositories | Update check and **Only apply** per repository |
 | System | Explorer menu, data folder |

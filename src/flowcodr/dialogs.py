@@ -36,6 +36,8 @@ from PySide6.QtWidgets import (
 from shiboken6 import isValid
 
 from . import __version__, guard, icons
+from .buildmodel import LATER, TEST
+from .builds import ALL, OFF, STUDIO
 from .components import (
     Stepper,
     Switch,
@@ -349,6 +351,26 @@ class SettingsDialog(QDialog):
     def _build_page(self, store):
         layout = self._add_page("Build", "hammer")
         options = self.window.builds.options()
+        layout.addWidget(_heading("Patches"))
+        steps = _fields()
+        self.auto = {}
+        for row, (step, name) in enumerate(
+            ((TEST, "Test before applying"), (LATER, "Build after applying"))
+        ):
+            box = QComboBox()
+            box.setAccessibleName(name)
+            for scope, text in (
+                (OFF, "Off"),
+                (STUDIO, "Visual Studio repositories"),
+                (ALL, "All repositories"),
+            ):
+                box.addItem(text, scope)
+            box.setCurrentIndex(max(0, box.findData(self.window.builds.scope(step))))
+            box.setToolTip("Each repository can have its own choice under Builds, Setup")
+            self.auto[step] = box
+            steps.addWidget(QLabel(name), row, 0)
+            steps.addWidget(box, row, 1)
+        layout.addLayout(steps)
         layout.addWidget(_heading("Build guard"))
         limits = _fields()
         self.build_memory = Stepper(*guard.SHARES, options.share, "%", "Memory limit")
@@ -371,19 +393,17 @@ class SettingsDialog(QDialog):
         self.msbuild = QLineEdit(options.msbuild)
         self.msbuild.setObjectName("path")
         self.msbuild.setPlaceholderText("Found automatically when empty")
-        self.vmprotect = QLineEdit(options.vmprotect)
-        self.vmprotect.setObjectName("path")
-        self.vmprotect.setPlaceholderText("Folder of VMProtect_Con.exe")
-        for row, (name, field, slot) in enumerate(
-            (
-                ("MSBuild", self.msbuild, self._choose_msbuild),
-                ("VMProtect", self.vmprotect, self._choose_vmprotect),
-            )
+        self.build_variables = QLineEdit(store.get("build_variables", "") or "")
+        self.build_variables.setObjectName("path")
+        self.build_variables.setPlaceholderText("NAME=value; OTHER=value")
+        self.build_variables.setToolTip("Environment variables for every build")
+        for row, (name, field) in enumerate(
+            (("MSBuild", self.msbuild), ("Variables", self.build_variables))
         ):
             field.setAccessibleName(name)
             programs.addWidget(QLabel(name), row, 0)
             programs.addWidget(field, row, 1)
-            programs.addWidget(_browse(slot), row, 2)
+        programs.addWidget(_browse(self._choose_msbuild), 0, 2)
         layout.addLayout(programs)
         layout.addWidget(_heading("Test copies"))
         copies = _fields()
@@ -463,11 +483,6 @@ class SettingsDialog(QDialog):
         )
         if path:
             self.msbuild.setText(str(Path(path)))
-
-    def _choose_vmprotect(self):
-        folder = QFileDialog.getExistingDirectory(self, "Folder of VMProtect_Con.exe")
-        if folder:
-            self.vmprotect.setText(str(Path(folder)))
 
     def _choose_copies(self):
         folder = QFileDialog.getExistingDirectory(self, "Folder for test copies")
@@ -706,10 +721,11 @@ class SettingsDialog(QDialog):
         return {
             "git": self.git_path.text().strip(),
             "theme": self.theme.currentData(),
+            **{f"auto_{step}": box.currentData() for step, box in self.auto.items()},
             "build_memory": self.build_memory.value(),
             "build_jobs": self.build_jobs.value(),
             "msbuild": self.msbuild.text().strip().strip('"'),
-            "vmprotect": self.vmprotect.text().strip().strip('"'),
+            "build_variables": self.build_variables.text().strip(),
             "test_copies": self.test_copies.text().strip().strip('"'),
             "font_size": self.font_size.value(),
             "code_font": self.code_font.currentFont().family(),

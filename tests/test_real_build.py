@@ -7,8 +7,13 @@ from conftest import run
 from cpp_project import project_text, solution_text
 
 from flowcodr import guard, toolchain
-from flowcodr.builder import Builder, Options, Order, Setup
+from flowcodr.builder import Builder
+from flowcodr.buildmodel import Options, Order, Setup
+from flowcodr.buildsetup import look_at
+from flowcodr.catalog import SETTINGS
 from flowcodr.engine import FileState
+from flowcodr.solution import Mode
+from flowcodr.vcxproj import ProjectFile
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="needs Windows")
 
@@ -58,6 +63,31 @@ def test_a_program_is_built(engine, program, tmp_path):
     assert report.ok, "\n".join(report.lines)
     assert report.compiled == 1 and report.peak > 0
     assert report.outputs[-1].endswith("app.exe") and (program / "build/Release/app.exe").is_file()
+
+
+def test_everything_about_a_solution_can_be_read(program):
+    facts = look_at(program, Setup("app.sln", ("Release|x64",)), Options())
+    assert facts.problem == "" and facts.solution is not None and facts.studio is not None
+
+
+def test_changed_settings_are_what_msbuild_reads(engine, program, tmp_path):
+    place, release = program / "app/app.vcxproj", Mode("Release", "x64")
+    file = ProjectFile.read(place)
+    for key, value in (
+        ("/TargetName", "renamed"),
+        ("ClCompile/LanguageStandard", "stdcpp17"),
+        ("ClCompile/PreprocessorDefinitions", "RIGHT;%(PreprocessorDefinitions)"),
+        ("Link/StackReserveSize", "4194304"),
+        ("Configuration/CharacterSet", "Unicode"),
+    ):
+        file = file.changed(SETTINGS[key], release, value)
+    place.write_bytes(file.data)
+    (program / MAIN).write_bytes(
+        b"#if !defined(RIGHT) || !defined(UNICODE)\n#error no\n#endif\n" + GOOD
+    )
+    report = built(engine, program, tmp_path)
+    assert report.ok, "\n".join(report.lines)
+    assert (program / "build/Release/renamed.exe").is_file()
 
 
 def test_errors_of_a_test_build_lead_to_the_repository(engine, program, tmp_path):

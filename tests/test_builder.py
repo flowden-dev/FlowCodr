@@ -7,10 +7,12 @@ from pathlib import Path
 
 import pytest
 from conftest import run
-from cpp_project import install_studio, project_text
+from cpp_project import fill, install_studio, project_text
 
 from flowcodr import builder, cancel, guard
-from flowcodr.builder import Builder, Options, Order, Report, Setup, proposed, reports
+from flowcodr.builder import Builder, proposed, reports
+from flowcodr.buildmodel import LATER, TEST, Options, Order, Report, Setup
+from flowcodr.buildsetup import look_at
 from flowcodr.engine import FileState
 from flowcodr.git import Git
 from flowcodr.solution import Mode, find, read
@@ -18,11 +20,11 @@ from flowcodr.testcopy import folder_for
 
 
 def order(repo, tmp_path, **changes) -> Order:
-    setup = Setup("app.sln", ("Release|x64",))
+    setup = changes.setdefault("setup", Setup("app.sln", ("Release|x64",)))
     usual = Order(
         repo,
         repo / "app.sln",
-        ("Release|x64",),
+        setup.modes,
         setup,
         copies=tmp_path / "copies",
         logs=tmp_path / "logs",
@@ -46,20 +48,39 @@ def test_a_repository_without_a_solution_has_no_proposal(repo):
     assert not proposed(repo).ready
 
 
-def test_the_last_mode_of_visual_studio_is_proposed(cpp_repo):
+def test_the_release_build_is_proposed(cpp_repo):
     file = cpp_repo / ".vs/app/v17/.suo"
     file.parent.mkdir(parents=True)
     file.write_bytes(
         b"\xd0\xcf" * 50 + "ActiveCfg\0\0 = Shipping|x64;".encode("utf-16-le") + b"\1\0"
     )
-    assert proposed(cpp_repo).modes == ("Shipping|x64",)
+    # the release build stays the first choice, for the platform that was open
+    assert proposed(cpp_repo).modes == ("Release|x64",)
+    file.write_bytes("ActiveCfg\0\0 = Debug|x86;".encode("utf-16-le"))
+    assert proposed(cpp_repo).modes == ("Release|x86",)
 
 
 def test_setup_survives_wrong_values():
-    setup = Setup.load({"solution": 5, "modes": ["Release|x64"], "test_first": "yes", "new": 1})
+    setup = Setup.load({"solution": 5, "modes": ["Release|x64"], "test": 7, "new": 1})
     assert setup == Setup(modes=("Release|x64",))
     assert Setup.load(json.loads(json.dumps(setup.dump()))) == setup
     assert Setup.load(None) == Setup()
+    # what version 2.0.0 saved
+    old = Setup.load({"solution": "a.sln", "test_first": False, "build_after": True})
+    assert (old.test, old.later) == ("off", "")
+    old = Setup.load({"solution": "a.sln", "modes": ["Release|x64"], "test_first": True})
+    assert old.test_modes == old.later_modes == ("Release|x64",)
+    assert Setup.load(old.dump()) == old
+
+
+def test_steps_take_over_what_is_not_chosen():
+    setup = Setup("a.sln", ("Release|x64",), test_modes=("Debug|x64",), quick_later="off")
+    assert setup.wanted() == setup.wanted(LATER) == ("Release|x64",)
+    assert setup.wanted(TEST) == setup.wanted(TEST, quick=True) == ("Debug|x64",)
+    assert setup.choice(LATER) == "" and setup.choice(LATER, quick=True) == "off"
+    quick = replace(setup, test="on", quick_test_modes=("Shipping|x64",))
+    assert quick.choice(TEST, quick=True) == "on"
+    assert quick.wanted(TEST, quick=True) == ("Shipping|x64",)
 
 
 def test_build_succeeds_and_keeps_its_log(cpp_repo, studio, tmp_path):
@@ -128,7 +149,7 @@ def test_a_test_build_leaves_the_repository_alone(cpp_repo, studio, tmp_path):
     copy = folder_for(tmp_path / "copies", cpp_repo)
     assert (copy / "app/New.hpp").is_file()
     # a licensed library that Git ignores is there, build results are not
-    assert (copy / "core/lib/Protect.lib").is_file()
+    assert (copy / "core/lib/Licensed.lib").is_file()
 
 
 def test_the_next_test_compiles_only_what_changed(cpp_repo, studio, tmp_path):
@@ -257,29 +278,34 @@ def test_a_program_after_the_build(cpp_repo, studio, tmp_path):
     assert not report.ok and "ended with code 3" in report.problems[-1].text
 
 
-def test_protection_needs_its_program_and_project(cpp_repo, studio, tmp_path):
-    setup = Setup("app.sln", ("Release|x64",), protect="build/app.vmp")
-    report = build(order(cpp_repo, tmp_path, setup=setup))
-    assert not report.ok and "VMProtect_Con.exe not found" in report.problems[-1].text
-    program = tmp_path / "VMProtect/VMProtect_Con"
-    program.parent.mkdir()
-    program.write_text("#!/bin/sh\nexit 0\n")
-    program.chmod(0o755)
-    options = Options(vmprotect=str(program.parent))
-    report = build(order(cpp_repo, tmp_path, setup=setup, options=options))
-    assert "VMProtect project not found" in report.problems[-1].text
-    assert builder.environment(options)["VMPROTECT_HOME"] == str(program.parent)
+def test_a_program_runs_only_for_its_configurations(cpp_repo, studio, tmp_path):
+    note = tmp_path / "note"
+    after = f"\"{sys.executable}\" -c \"open(r'{note}', 'a').write('{{configuration}} ')\""
+    setup = Setup("app.sln", ("Release|x64", "Shipping|x64"), after=after)
+    assert build(order(cpp_repo, tmp_path, setup=setup)).ok
+    assert note.read_text() == "Release Shipping "
+    note.unlink()
+    only = replace(setup, after_modes=("Shipping|x64",))
+    assert build(order(cpp_repo, tmp_path, setup=only)).ok and note.read_text() == "Shipping "
 
 
-def test_projects_that_protect_themselves_are_noticed(cpp_repo):
-    solution = read(cpp_repo / "app.sln")
-    assert not builder.protects_itself(solution)
-    more = '\r\n  <Import Project="$(MSBuildThisFileDirectory)..\\build tools\\protect.targets" />'
-    text = project_text("app", ["main.cpp"], more=more)
-    (cpp_repo / "app/app.vcxproj").write_bytes(text.encode("utf-8"))
-    (cpp_repo / "build tools").mkdir()
-    (cpp_repo / "build tools/protect.targets").write_text("<Exec Command='VMProtect_Con.exe' />")
-    assert builder.protects_itself(solution)
+def test_variables_reach_every_program_of_a_build(monkeypatch):
+    monkeypatch.setenv("TOOL_FOLDER", "old")
+    options = Options(variables=("tool_folder = C:\\Tools\\x=1", "", "broken", "=none"))
+    env = builder.environment(options)
+    assert env["tool_folder"] == "C:\\Tools\\x=1" and "TOOL_FOLDER" not in env
+    assert "" not in env and "broken" not in env
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the folder has a name only Linux allows")
+def test_a_path_with_backslashes_is_only_a_path(tmp_path, monkeypatch):
+    """Every path on Windows has them, and as part of a pattern they are an error."""
+    root = tmp_path / "C:\\Users\\Projects\\1"
+    root.mkdir()
+    fill(root)
+    install_studio(monkeypatch, tmp_path / "studio")
+    facts = look_at(root, Setup("app.sln", ("Release|x64",)), Options())
+    assert facts.solution is not None and facts.problem == ""
 
 
 def test_old_reports_are_dropped(cpp_repo, studio, tmp_path, monkeypatch):

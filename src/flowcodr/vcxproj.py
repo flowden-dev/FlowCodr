@@ -7,234 +7,23 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from xml.parsers import expat
-from xml.sax.saxutils import escape, unescape
+from xml.sax.saxutils import escape
 
+from .catalog import PROPERTIES, SETTINGS, Setting
 from .patch import PatchError
 from .solution import Mode, platform_key
 
 MAX_BYTES = 16 * 1024 * 1024
+# what a project is, and nothing anybody would want to set
+_IDENTITY = {"ProjectGuid", "Keyword", "VCProjectVersion", "SccProjectName", "SccAuxPath"}
+_IDENTITY |= {"SccLocalPath", "SccProvider", "ProjectTypeGuids"}
 
 
 class ProjectError(PatchError):
     pass
-
-
-@dataclass(frozen=True)
-class Setting:
-    """`place` is the group in the file: `Globals`, `Configuration`, `` for plain properties, or
-    the name of a tool such as `ClCompile`."""
-
-    name: str
-    label: str
-    place: str
-    # text, list, lines, or choices as (value, label)
-    kind: str = "text"
-    choices: tuple[tuple[str, str], ...] = ()
-    # what Visual Studio uses without the setting, as far as it is always the same
-    usual: str = ""
-
-    @property
-    def key(self) -> str:
-        return f"{self.place}/{self.name}"
-
-
-def _yes(on: str = "Yes", off: str = "No") -> tuple[tuple[str, str], ...]:
-    return (("true", on), ("false", off))
-
-
-def _switch(name: str, label: str, place: str, usual: str = "") -> Setting:
-    return Setting(name, label, place, "choice", _yes(), usual)
-
-
-def _choice(name: str, label: str, place: str, choices: str, usual: str = "") -> Setting:
-    """`choices` is `Value=Label` separated by `|`."""
-    pairs = tuple(
-        (value.strip(), (text or value).strip())
-        for value, _, text in (c.partition("=") for c in choices.split("|"))
-    )
-    return Setting(name, label, place, "choice", pairs, usual)
-
-
-C, L = "ClCompile", "Link"
-CATALOG: tuple[tuple[str, str, tuple[Setting, ...]], ...] = (
-    (
-        "General",
-        "sliders",
-        (
-            Setting("PlatformToolset", "Toolset", "Configuration", "toolset"),
-            Setting("WindowsTargetPlatformVersion", "Windows SDK", "Globals"),
-            _choice(
-                "LanguageStandard",
-                "C++ standard",
-                C,
-                "stdcpp14=C++14|stdcpp17=C++17|stdcpp20=C++20|stdcpp23preview=C++23 preview"
-                "|stdcpplatest=Latest",
-                "stdcpp14",
-            ),
-            _choice(
-                "ConfigurationType",
-                "Output",
-                "Configuration",
-                "Application=Program (.exe)|DynamicLibrary=Library (.dll)"
-                "|StaticLibrary=Static library (.lib)|Utility|Makefile",
-            ),
-            Setting("TargetName", "Output name", ""),
-            Setting("OutDir", "Output folder", ""),
-            Setting("IntDir", "Temporary folder", ""),
-            _choice(
-                "CharacterSet",
-                "Characters",
-                "Configuration",
-                "Unicode|MultiByte=Multi-byte|NotSet=Not set",
-            ),
-            _switch("WholeProgramOptimization", "Whole program optimization", "Configuration"),
-            _switch("UseDebugLibraries", "Debug libraries", "Configuration"),
-        ),
-    ),
-    (
-        "Compiler",
-        "code",
-        (
-            _choice(
-                "Optimization",
-                "Optimization",
-                C,
-                "Disabled=Off|MinSpace=Small code|MaxSpeed=Fast code|Full",
-            ),
-            Setting("PreprocessorDefinitions", "Defines", C, "list"),
-            Setting("AdditionalIncludeDirectories", "Include folders", C, "list"),
-            _choice(
-                "WarningLevel",
-                "Warnings",
-                C,
-                "TurnOffAllWarnings=Off|Level1=Level 1|Level2=Level 2|Level3=Level 3"
-                "|Level4=Level 4|EnableAllWarnings=All",
-                "Level1",
-            ),
-            _switch("TreatWarningAsError", "Warnings are errors", C, "false"),
-            Setting("DisableSpecificWarnings", "Ignored warnings", C, "list"),
-            _choice(
-                "RuntimeLibrary",
-                "Runtime",
-                C,
-                "MultiThreaded=Static (/MT)|MultiThreadedDLL=DLL (/MD)"
-                "|MultiThreadedDebug=Static debug (/MTd)|MultiThreadedDebugDLL=DLL debug (/MDd)",
-            ),
-            _switch("MultiProcessorCompilation", "Several files at once", C, "false"),
-            _switch("ConformanceMode", "Strict standard", C),
-            _switch("SDLCheck", "SDL checks", C),
-            _switch("BufferSecurityCheck", "Buffer checks", C, "true"),
-            _choice(
-                "ExceptionHandling",
-                "Exceptions",
-                C,
-                "Sync=C++ (/EHsc)|SyncCThrow=C++ and C (/EHs)|Async=With SEH (/EHa)|false=Off",
-                "Sync",
-            ),
-            _switch("RuntimeTypeInfo", "Type information", C, "true"),
-            _choice(
-                "InlineFunctionExpansion",
-                "Inline",
-                C,
-                "Default|Disabled=Off|OnlyExplicitInline=Only inline|AnySuitable=Any suitable",
-            ),
-            _choice("FavorSizeOrSpeed", "Prefer", C, "Neither|Size=Small code|Speed=Fast code"),
-            _switch("IntrinsicFunctions", "Intrinsic functions", C),
-            _switch("FunctionLevelLinking", "Function level linking", C),
-            _choice(
-                "PrecompiledHeader",
-                "Precompiled header",
-                C,
-                "NotUsing=Off|Use|Create",
-                "NotUsing",
-            ),
-            Setting("PrecompiledHeaderFile", "Header file", C),
-            _choice(
-                "DebugInformationFormat",
-                "Debug information",
-                C,
-                "None=Off|OldStyle=In the object files|ProgramDatabase=Program database"
-                "|EditAndContinue=Edit and continue",
-            ),
-            _choice(
-                "EnableEnhancedInstructionSet",
-                "Instructions",
-                C,
-                "NotSet=Default|StreamingSIMDExtensions=SSE|StreamingSIMDExtensions2=SSE2"
-                "|AdvancedVectorExtensions=AVX|AdvancedVectorExtensions2=AVX2"
-                "|AdvancedVectorExtensions512=AVX-512|NoExtensions=None",
-            ),
-            _choice("FloatingPointModel", "Floating point", C, "Precise|Strict|Fast", "Precise"),
-            _choice(
-                "CallingConvention",
-                "Calling convention",
-                C,
-                "Cdecl=__cdecl|FastCall=__fastcall|StdCall=__stdcall|VectorCall=__vectorcall",
-                "Cdecl",
-            ),
-            _choice(
-                "StructMemberAlignment",
-                "Struct alignment",
-                C,
-                "Default|1Byte=1 byte|2Bytes=2 bytes|4Bytes=4 bytes|8Bytes=8 bytes"
-                "|16Bytes=16 bytes",
-                "Default",
-            ),
-            Setting("AdditionalOptions", "More options", C),
-        ),
-    ),
-    (
-        "Linker",
-        "link",
-        (
-            Setting("AdditionalDependencies", "Libraries", L, "list"),
-            Setting("AdditionalLibraryDirectories", "Library folders", L, "list"),
-            _choice(
-                "SubSystem",
-                "Subsystem",
-                L,
-                "Console|Windows|NotSet=Not set|Native",
-            ),
-            _choice(
-                "GenerateDebugInformation",
-                "Debug information",
-                L,
-                "false=Off|true=On|DebugFastLink=Fast link|DebugFull=Full",
-            ),
-            _switch("GenerateMapFile", "Map file", L, "false"),
-            _switch("LinkIncremental", "Incremental linking", ""),
-            _switch("OptimizeReferences", "Drop unused code", L),
-            _switch("EnableCOMDATFolding", "Merge equal functions", L),
-            _choice(
-                "LinkTimeCodeGeneration",
-                "Link time optimization",
-                L,
-                "Default=Off|UseLinkTimeCodeGeneration=On"
-                "|UseFastLinkTimeCodeGeneration=On, incremental",
-            ),
-            Setting("ModuleDefinitionFile", "Definition file", L),
-            Setting("EntryPointSymbol", "Entry point", L),
-            Setting("DelayLoadDLLs", "Delay loaded DLLs", L, "list"),
-            Setting("ImportLibrary", "Import library", L),
-            _switch("RandomizedBaseAddress", "Random base address", L, "true"),
-            _switch("DataExecutionPrevention", "Data execution prevention", L, "true"),
-            _switch("EnableUAC", "Manifest with UAC", L, "true"),
-            Setting("AdditionalOptions", "More options", L),
-        ),
-    ),
-    (
-        "Events",
-        "bolt",
-        (
-            Setting("Command", "Before build", "PreBuildEvent", "lines"),
-            Setting("Command", "Before link", "PreLinkEvent", "lines"),
-            Setting("Command", "After build", "PostBuildEvent", "lines"),
-        ),
-    ),
-)
-SETTINGS = {setting.key: setting for _, _, group in CATALOG for setting in group}
 
 
 @dataclass
@@ -276,6 +65,15 @@ def _scope(condition: str) -> tuple[str | None, str | None] | None:
     if one:
         return (one[2], None) if one[1].casefold() == "configuration" else (None, one[2])
     return None
+
+
+def _all_scopes(outer, node: Node) -> list[tuple[str | None, str | None]]:
+    """The scopes of an element inside of others. A condition may name several with Or."""
+    parts = re.split(r"(?i)\s+or\s+", node.attributes.get("Condition", ""))
+    own = [_scope(part) for part in parts]
+    if None in own:
+        return []
+    return [found for a in outer for b in own if (found := _merged(a, b)) is not None]
 
 
 def _covers(scope: tuple[str | None, str | None] | None, mode: Mode) -> bool:
@@ -353,30 +151,46 @@ class ProjectFile:
         return tuple(m for m in found if m.configuration)
 
     def _groups(self, place: str):
-        """(group, its scope) for every place where a setting may be."""
-        tool = place not in ("", "Globals", "Configuration")
+        """(what a setting may be in, its scope, whether Visual Studio would write it there)
+
+        Properties count in every group, whatever its label says, so all of them are read."""
+        tool = place not in PROPERTIES
         for group in self.root.children:
             if group.tag != ("ItemDefinitionGroup" if tool else "PropertyGroup"):
                 continue
-            label = group.attributes.get("Label", "")
-            if not tool and label != place:
-                continue
             scope = _scope(group.attributes.get("Condition", ""))
             if not tool:
-                yield group, group, scope
+                yield group, scope, group.attributes.get("Label", "") == place
                 continue
             for part in group.children:
                 if part.tag == place:
-                    yield group, part, _narrow(scope, part)
+                    yield part, _narrow(scope, part), True
 
     def value(self, setting: Setting, mode: Mode) -> Value | None:
         """The last matching setting wins, as in the build itself."""
-        found = None
-        for _, holder, scope in self._groups(setting.place):
+        place = "" if setting.place in PROPERTIES else setting.place
+        for text, scope in reversed(self._index.get((place, setting.name), ())):
+            if _covers(scope, mode):
+                return Value(text, None not in scope)
+        return None
+
+    @cached_property
+    def _index(self) -> dict[tuple[str, str], list[tuple[str, tuple]]]:
+        """Every setting with its scope, by its place and name."""
+        found: dict[tuple[str, str], list[tuple[str, tuple]]] = {}
+
+        def note(holder: Node, scopes, place: str):
             for node in holder.children:
-                inner = _narrow(scope, node)
-                if node.tag == setting.name and _covers(inner, mode):
-                    found = Value(node.text.strip(), None not in inner)
+                for scope in _all_scopes(scopes, node):
+                    found.setdefault((place, node.tag), []).append((node.text.strip(), scope))
+
+        for group in self.root.children:
+            scopes = _all_scopes([(None, None)], group)
+            if group.tag == "PropertyGroup":
+                note(group, scopes, "")
+            elif group.tag == "ItemDefinitionGroup":
+                for tool in group.children:
+                    note(tool, _all_scopes(scopes, tool), tool.tag)
         return found
 
     def own_text(self, setting: Setting, mode: Mode) -> str | None:
@@ -384,6 +198,31 @@ class ProjectFile:
         value = self.value(setting, mode)
         # the global properties have no conditions, so they always count as their own
         return value.text if value and (value.own or setting.place == "Globals") else None
+
+    def others(self) -> tuple[Setting, ...]:
+        """Settings the project has and the catalog does not know, so nothing stays hidden."""
+        found: dict[str, Setting] = {}
+
+        def note(name: str, place: str):
+            known = (f"{p}/{name}" for p in (PROPERTIES if place in PROPERTIES else (place,)))
+            if not any(key in SETTINGS for key in known) and name not in _IDENTITY:
+                setting = Setting(name, name, place)
+                found.setdefault(setting.key, setting)
+
+        for group in self.root.children:
+            if _scope(group.attributes.get("Condition", "")) is None:
+                continue
+            if group.tag == "PropertyGroup":
+                place = group.attributes.get("Label", "")
+                for node in group.children:
+                    if not node.children:
+                        note(node.tag, place if place in PROPERTIES else "")
+            elif group.tag == "ItemDefinitionGroup":
+                for tool in group.children:
+                    for node in tool.children:
+                        if not node.children:
+                            note(node.tag, tool.tag)
+        return tuple(found.values())
 
     def toolsets(self, modes) -> set[str]:
         setting = SETTINGS["Configuration/PlatformToolset"]
@@ -435,12 +274,12 @@ class ProjectFile:
                 (m for m in self.modes if _covers((m.configuration, m.platform), mode)), mode
             )
         holder = nodes = None
-        for _, part, scope in self._groups(setting.place):
+        for part, scope, usual in self._groups(setting.place):
             if scope is None:
                 continue
             exact = None not in scope and _covers(scope, mode)
             shared = setting.place == "Globals" and scope == (None, None)
-            if exact or shared:
+            if usual and (exact or shared):
                 holder = part
             for node in part.children:
                 inner = _narrow(scope, node)
@@ -460,10 +299,23 @@ class ProjectFile:
             if node.text.strip() == text:
                 return self
             fresh = opening + self._xml(text) + f"</{setting.name}>".encode()
-            return self._spliced(node.start, node.end, fresh)
+            result = self._spliced(node.start, node.end, fresh)
+            if result.reads(setting, mode, text):
+                return result
         if holder is not None:
-            return self._inserted(holder, f"<{setting.name}>", self._xml(text), setting.name)
-        return self._with_group(setting, mode, text)
+            result = self._inserted(holder, f"<{setting.name}>", self._xml(text), setting.name)
+            if result.reads(setting, mode, text):
+                return result
+        # a later group for several modes would win over that one
+        result = self._with_group(setting, mode, text, last=bool(nodes or holder))
+        if not result.reads(setting, mode, text):
+            # some projects set the same before and after the import that reads it
+            result = result._with_group(setting, mode, text, last=True, late=True)
+        return result
+
+    def reads(self, setting: Setting, mode: Mode, text: str) -> bool:
+        value = self.value(setting, mode)
+        return value is not None and value.text == text.strip()
 
     def _xml(self, text: str) -> bytes:
         lines = text.replace("\r\n", "\n").split("\n")
@@ -491,12 +343,14 @@ class ProjectFile:
         tail = b"" if self.data[last : holder.outer].strip(b" \t") else line + outer.encode()
         return self._spliced(last, last, line + inner.encode() + element + tail)
 
-    def _with_group(self, setting: Setting, mode: Mode, text: str) -> ProjectFile:
+    def _with_group(
+        self, setting: Setting, mode: Mode, text: str, last: bool = False, late: bool = False
+    ) -> ProjectFile:
         """The project has no group for this mode yet, so it gets one where Visual Studio would
         write it: next to the group of the same kind, or before the imports that need it."""
-        tool = setting.place not in ("", "Globals", "Configuration")
+        tool = setting.place not in PROPERTIES
         tag = "ItemDefinitionGroup" if tool else "PropertyGroup"
-        for group in self.root.children:
+        for group in self.root.children if not last else ():
             scope = _scope(group.attributes.get("Condition", ""))
             if tool and group.tag == tag and scope and None not in scope and _covers(scope, mode):
                 inner = self._indent(group.children[0]) if group.children else "    "
@@ -504,11 +358,6 @@ class ProjectFile:
                 body = f"{self.newline}{step}<{setting.name}>".encode() + self._xml(text)
                 body += f"</{setting.name}>{self.newline}{inner}".encode()
                 return self._inserted(group, f"<{setting.place}>", body, setting.place)
-        same = [
-            g
-            for g in self.root.children
-            if g.tag == tag and (tool or g.attributes.get("Label", "") == setting.place)
-        ]
         imports = [g for g in self.root.children if g.tag == "Import"]
         wanted = (
             "Microsoft.Cpp.props" if setting.place == "Configuration" else "Microsoft.Cpp.targets"
@@ -516,6 +365,14 @@ class ProjectFile:
         before = next(
             (i for i in imports if i.attributes.get("Project", "").endswith(wanted)), None
         )
+        same = [
+            g
+            for g in self.root.children
+            if g.tag == tag
+            and (tool or last or late or g.attributes.get("Label", "") == setting.place)
+            # the kind of the project has no effect after the import that reads it
+            and (late or setting.place != "Configuration" or not before or g.end <= before.start)
+        ]
         if same:
             at, lead = same[-1].end, self.newline + "  "
             tail = ""
@@ -537,15 +394,15 @@ class ProjectFile:
 def _narrow(scope, node: Node):
     """The scope of an element inside a group. Its own condition can only narrow it."""
     own = _scope(node.attributes.get("Condition", ""))
-    if scope is None or own is None:
+    return None if scope is None or own is None else _merged(scope, own)
+
+
+def _merged(outer, inner):
+    """What two scopes have in common, or None."""
+    pairs = list(zip(outer, inner, strict=True))
+    if any(a and b and a.casefold() != b.casefold() for a, b in pairs):
         return None
-    if own == (None, None):
-        return scope
-    if scope == (None, None):
-        return own
-    merged = tuple(a if b is None else b for a, b in zip(scope, own, strict=True))
-    clash = any(a and b and a.casefold() != b.casefold() for a, b in zip(scope, own, strict=True))
-    return None if clash else merged
+    return tuple(a if b is None else b for a, b in pairs)
 
 
 def _tag_end(data: bytes, start: int) -> int:
@@ -571,19 +428,3 @@ def _without(data: bytes, node: Node) -> bytes:
         if follow >= 0 and not data[end:follow].strip():
             return data[:line] + data[follow + 1 :]
     return data[:start] + data[end:]
-
-
-def split_list(setting: Setting, text: str) -> tuple[list[str], bool]:
-    """The entries of a list, and whether it adds the inherited ones."""
-    inherited = f"%({setting.name})"
-    parts = [part.strip() for part in text.split(";")]
-    return [p for p in parts if p and p != inherited], inherited in parts
-
-
-def join_list(setting: Setting, entries: list[str], inherit: bool) -> str:
-    parts = [entry.strip() for entry in entries if entry.strip()]
-    return ";".join([*parts, f"%({setting.name})"] if inherit else parts)
-
-
-def plain(text: str) -> str:
-    return unescape(text)

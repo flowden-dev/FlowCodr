@@ -1,47 +1,41 @@
-"""The pages that decide how a repository is built: its setup and the settings of its projects."""
+"""The page that decides how a repository is built, and what happens around its patches."""
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QFont
+from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
-    QAbstractItemView,
     QComboBox,
-    QDialog,
-    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
     QListWidgetItem,
-    QMenu,
-    QPlainTextEdit,
-    QPushButton,
     QScrollArea,
+    QStyle,
     QStyledItemDelegate,
     QToolButton,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 
-from . import builder, icons, testcopy
-from .builder import Setup
-from .components import ElidedLabel, SearchField, Switch
+from . import builder, icons, pythonproject, testcopy
+from .buildmodel import LATER, TEST, Setup
+from .components import IconLabel
 from .patch import PatchError
-from .solution import Mode, Solution, find, read
+from .solution import Mode, Solution
 from .theme import C
 from .toolchain import Studio, ToolError, installed
-from .vcxproj import CATALOG, SETTINGS, ProjectFile, Setting, join_list, split_list
 
 ROLE_KEY = Qt.ItemDataRole.UserRole
+LABEL_WIDTH = 150
+CHOICE_WIDTH = 190
 
 
 def heading(text: str) -> QLabel:
@@ -87,108 +81,278 @@ class Facts:
     studios: tuple[Studio, ...] = ()
     studio: Studio | None = None
     toolsets: tuple[str, ...] = ()
-    protected: bool = False
+    pythons: tuple[str, ...] = ()
     outside: str = ""
     problem: str = ""
 
 
+def _part(what: str, work, default):
+    """One fact. When it fails the others are still worth showing."""
+    try:
+        return work()
+    except (PatchError, OSError, ValueError) as exc:
+        logging.getLogger("flowcodr").warning("%s: %s", what, exc)
+    except Exception:
+        logging.getLogger("flowcodr").exception(what)
+    return default
+
+
 def look_at(root: Path, setup: Setup, options) -> Facts:
     """Everything the setup page shows. Reads files and asks for installations, so for a job."""
-    names = [path.relative_to(root).as_posix() for path in find(root)]
+    names = _part("Solutions", lambda: builder.solutions(root), [])
     if setup.solution and setup.solution not in names:
         names.insert(0, setup.solution)
     if not names:
-        return Facts(problem="No Visual Studio solution")
-    studios = installed()
-    problem, solution, studio, needed = "", None, None, set()
+        return Facts(problem="Nothing to build")
+    path = root / (setup.solution or names[0])
     try:
-        solution = read(root / (setup.solution or names[0]))
-        modes = [m for m in (solution.find_mode(key) for key in setup.modes) if m]
-        needed = builder.needed_toolsets(solution, modes or solution.modes[:1])
+        solution = builder.open_solution(path)
+    except PatchError as exc:
+        return Facts(tuple(names), problem=str(exc))
+    if pythonproject.is_python(path.name):
+        return _look_at_python(root, setup, tuple(names), solution)
+    studios = _part("Visual Studio", installed, ())
+    problem, studio, needed = "", None, set()
+    modes = [m for m in (solution.find_mode(key) for key in setup.modes) if m]
+    try:
+        needed = builder.needed_toolsets(solution, modes or solution.usable[:1])
         studio, problem = builder.studio_for(solution, modes, setup, options)
     except ToolError as exc:
         problem = str(exc)
-    except PatchError as exc:
-        return Facts(tuple(names), None, studios, problem=str(exc))
+    gone = [str(Mode.parse(key)) for key in setup.modes if solution.find_mode(key) is None]
+    if gone and not problem:
+        problem = f"{', '.join(gone)} is not in {path.name} any more"
     return Facts(
-        tuple(names),
-        solution,
-        studios,
-        studio,
-        tuple(sorted(needed)),
-        builder.protects_itself(solution),
-        testcopy.leads_outside(root, solution),
-        problem,
+        solutions=tuple(names),
+        solution=solution,
+        studios=studios,
+        studio=studio,
+        toolsets=tuple(sorted(needed)),
+        outside=_part("Paths", lambda: testcopy.leads_outside(root, solution), ""),
+        problem=problem,
     )
 
 
+def _look_at_python(root: Path, setup: Setup, names, solution: Solution) -> Facts:
+    problem = ""
+    try:
+        pythonproject.interpreter(root, setup.studio)
+    except PatchError as exc:
+        problem = str(exc)
+    found = tuple(p.relative_to(root).as_posix() for p in pythonproject.interpreters(root))
+    return Facts(names, solution, pythons=found, problem=problem)
+
+
+class ModeDelegate(QStyledItemDelegate):
+    """A box, the configuration, and its place in the order when several are built."""
+
+    def sizeHint(self, option, index):
+        return QSize(120, ModeList.ROW)
+
+    def paint(self, painter: QPainter, option, index):
+        rect = option.rect
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        inside = option.state & (QStyle.StateFlag.State_MouseOver | QStyle.StateFlag.State_HasFocus)
+        if inside:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(C.HOVER))
+            painter.drawRoundedRect(rect, 4, 4)
+        key = index.data(ROLE_KEY)
+        chosen = self.parent().chosen()
+        ticked = key in chosen if key else not chosen
+        if key:
+            box = QRectF(rect.left() + 9.5, rect.center().y() - 6.5, 14, 14)
+            painter.setPen(QColor(C.SIGNAL if ticked else C.OUTLINE))
+            painter.setBrush(QColor(C.SIGNAL) if ticked else Qt.BrushStyle.NoBrush)
+            painter.drawRoundedRect(box, 3, 3)
+        if ticked:
+            place = QRect(rect.left() + 10, rect.center().y() - 6, 13, 13)
+            icons.icon("check", "void" if key else "signal").paint(painter, place)
+        middle = Qt.AlignmentFlag.AlignVCenter
+        painter.setPen(QColor(C.SIGNAL if ticked else C.TEXT))
+        painter.drawText(rect.adjusted(34, 0, -30, 0), middle, index.data())
+        if ticked and len(chosen) > 1:
+            painter.setPen(QColor(C.DIM))
+            number = str(chosen.index(key) + 1)
+            painter.drawText(
+                rect.adjusted(0, 0, -12, 0), middle | Qt.AlignmentFlag.AlignRight, number
+            )
+        painter.restore()
+
+
 class ModeList(QListWidget):
-    """The configurations of a solution. What is ticked is built, from top to bottom."""
+    """The configurations of a solution. A name picks only this one, a box adds it. Several
+    are built in the order they were added."""
 
     edited = Signal()
-    ROW = 30
+    picked = Signal()
+    ROW = 28
+    BOX = 30
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("modes")
         self.setAccessibleName("Configurations")
-        self.setDragDropMode(QAbstractItemView.DragDropMode.InternalMove)
-        self.setDefaultDropAction(Qt.DropAction.MoveAction)
+        self.setMouseTracking(True)
+        self.setItemDelegate(ModeDelegate(self))
+        self.setFrameShape(QFrame.Shape.NoFrame)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.itemChanged.connect(lambda *_: self.edited.emit())
-        self.model().rowsMoved.connect(lambda *_: self.edited.emit())
-
-    def show_modes(self, modes: tuple[Mode, ...], chosen: tuple[str, ...]):
-        with QSignalBlocker(self):
-            self.clear()
-            by_key = {mode.key: mode for mode in modes}
-            order = [key for key in chosen if key in by_key]
-            order += [key for key in by_key if key not in order]
-            for key in order:
-                item = QListWidgetItem(icons.icon("grip"), str(by_key[key]))
-                item.setData(ROLE_KEY, key)
-                item.setSizeHint(QSize(100, self.ROW))
-                item.setFlags(
-                    Qt.ItemFlag.ItemIsEnabled
-                    | Qt.ItemFlag.ItemIsSelectable
-                    | Qt.ItemFlag.ItemIsDragEnabled
-                    | Qt.ItemFlag.ItemIsUserCheckable
-                )
-                ticked = key in chosen
-                item.setCheckState(Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
-                self.addItem(item)
-        self.setFixedHeight(max(1, self.count()) * self.ROW + 2)
+        self._chosen: list[str] = []
+        self.above = ""
 
     def chosen(self) -> tuple[str, ...]:
-        items = (self.item(i) for i in range(self.count()))
-        return tuple(i.data(ROLE_KEY) for i in items if i.checkState() == Qt.CheckState.Checked)
+        return tuple(self._chosen)
 
-    def keyPressEvent(self, event):
-        step = {Qt.Key.Key_Up: -1, Qt.Key.Key_Down: 1}.get(event.key())
-        if step and event.modifiers() & Qt.KeyboardModifier.AltModifier:
-            row = self.currentRow()
-            if 0 <= row + step < self.count():
-                item = self.takeItem(row)
-                self.insertItem(row + step, item)
-                self.setCurrentRow(row + step)
-                self.edited.emit()
+    def show_modes(self, modes: tuple[Mode, ...], chosen: tuple[str, ...], above: str = ""):
+        """`above` is the entry for no choice of its own."""
+        current = self.currentRow()
+        self.clear()
+        self.above = above
+        rows = [(above, "")] if above else []
+        # one that is gone stays visible until it is unticked
+        known = {mode.key: str(mode) for mode in modes}
+        known |= {key: f"{Mode.parse(key)} (missing)" for key in chosen if key not in known}
+        for text, key in [*rows, *((name, key) for key, name in known.items())]:
+            item = QListWidgetItem(text)
+            item.setData(ROLE_KEY, key)
+            self.addItem(item)
+        self._chosen = list(chosen)
+        self.setCurrentRow(min(current, self.count() - 1))
+
+    def toggle(self, item: QListWidgetItem):
+        key = item.data(ROLE_KEY)
+        if not key:
+            self._chosen = []
+        elif key not in self._chosen:
+            self._chosen.append(key)
+        elif len(self._chosen) > 1 or self.above:
+            self._chosen.remove(key)
+        else:
+            # something has to be built
             return
-        super().keyPressEvent(event)
+        self.viewport().update()
+        self.edited.emit()
+
+    def pick(self, item: QListWidgetItem):
+        key = item.data(ROLE_KEY)
+        chosen = [key] if key else []
+        if chosen != self._chosen:
+            self._chosen = chosen
+            self.edited.emit()
+        self.picked.emit()
 
     def mouseReleaseEvent(self, event):
-        item = self.itemAt(event.position().toPoint())
-        before = item.checkState() if item else None
-        super().mouseReleaseEvent(event)
-        # the whole row ticks its box
-        if item is not None and item is self.currentItem() and item.checkState() == before:
-            if (event.position().toPoint() - self._pressed).manhattanLength() < 6:
-                other = before == Qt.CheckState.Checked
-                item.setCheckState(Qt.CheckState.Unchecked if other else Qt.CheckState.Checked)
+        spot = event.position().toPoint()
+        item = self.itemAt(spot)
+        if item is None or event.button() != Qt.MouseButton.LeftButton:
+            return
+        if item.data(ROLE_KEY) and spot.x() < self.BOX:
+            self.toggle(item)
+        else:
+            self.pick(item)
 
-    def mousePressEvent(self, event):
-        self._pressed = event.position().toPoint()
-        super().mousePressEvent(event)
+    def keyPressEvent(self, event):
+        item = self.currentItem()
+        if item is not None and event.key() == Qt.Key.Key_Space:
+            self.toggle(item)
+        elif item is not None and event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self.pick(item)
+        else:
+            super().keyPressEvent(event)
+
+
+class ModePicker(Dropdown):
+    """A dropdown for one or several configurations."""
+
+    edited = Signal()
+    MAX_ROWS = 12
+
+    def __init__(self, name: str, parent=None):
+        super().__init__(parent)
+        self.setAccessibleName(name)
+        self.addItem("")
+        self.popup = QFrame(self, Qt.WindowType.Popup)
+        self.popup.setObjectName("modePopup")
+        layout = QVBoxLayout(self.popup)
+        layout.setContentsMargins(5, 5, 5, 5)
+        self.list = ModeList()
+        self.list.edited.connect(self._changed)
+        self.list.picked.connect(self.hidePopup)
+        layout.addWidget(self.list)
+
+    def show_modes(self, modes, chosen: tuple[str, ...], above: str = ""):
+        self.list.show_modes(modes, chosen, above)
+        self._name()
+
+    def chosen(self) -> tuple[str, ...]:
+        return self.list.chosen()
+
+    def _name(self):
+        names = [str(Mode.parse(key)) for key in self.chosen()]
+        text = ", ".join(names) or self.list.above or "None"
+        self.setItemText(0, text)
+        self.setToolTip(text if len(names) > 1 else "")
+
+    def _changed(self):
+        self._name()
+        self.edited.emit()
+
+    def showPopup(self):
+        rows = min(self.MAX_ROWS, self.list.count())
+        policy = Qt.ScrollBarPolicy
+        all_fit = rows == self.list.count()
+        self.list.setVerticalScrollBarPolicy(
+            policy.ScrollBarAlwaysOff if all_fit else policy.ScrollBarAsNeeded
+        )
+        self.popup.setFixedSize(max(220, self.width()), rows * ModeList.ROW + 12)
+        spot = self.mapToGlobal(QPoint(0, self.height() + 2))
+        room = self.screen().availableGeometry()
+        if spot.y() + self.popup.height() > room.bottom():
+            spot = self.mapToGlobal(QPoint(0, -self.popup.height() - 2))
+        self.popup.move(spot)
+        self.popup.show()
+        self.list.setFocus()
+        self.list.setCurrentRow(0)
+
+    def hidePopup(self):
+        self.popup.hide()
+
+
+class Step:
+    """One row of the setup: a step, whether it runs, and with what."""
+
+    def __init__(self, page: SetupPage, grid, row: int, name: str, step: str, quick: bool = False):
+        self.page, self.step, self.quick = page, step, quick
+        self.field = f"quick_{step}" if quick else step
+        self.label = QLabel(name)
+        self.when = Dropdown()
+        self.when.setAccessibleName(name)
+        self.when.setFixedWidth(CHOICE_WIDTH)
+        self.when.activated.connect(self._chosen)
+        self.modes = ModePicker(f"{name} with")
+        self.modes.edited.connect(self._picked)
+        grid.addWidget(self.label, row, 0)
+        grid.addWidget(self.when, row, 1)
+        grid.addWidget(self.modes, row, 2)
+
+    def _chosen(self, *_):
+        self.page.edit(**{self.field: self.when.currentData()})
+
+    def _picked(self):
+        self.page.edit(**{f"{self.field}_modes": self.modes.chosen()})
+
+    def fill(self, setup: Setup, modes, usual: bool, active: bool):
+        """`usual` is what holds without a choice, `active` whether the step runs."""
+        above = "As above" if self.quick else "As in Settings"
+        self.when.clear()
+        self.when.addItem(f"{above} ({'on' if usual else 'off'})", "")
+        self.when.addItem("On", "on")
+        self.when.addItem("Off", "off")
+        self.when.setCurrentIndex(max(0, self.when.findData(getattr(setup, self.field))))
+        same = "As above" if self.quick else "As the button"
+        self.modes.show_modes(modes, getattr(setup, f"{self.field}_modes"), same)
+        self.modes.setEnabled(active)
 
 
 class SetupPage(QScrollArea):
@@ -196,12 +360,15 @@ class SetupPage(QScrollArea):
 
     edited = Signal(object)
     refresh_wanted = Signal()
+    # another solution has other configurations, and somebody has to read them
+    solution_wanted = Signal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, builds, parent=None):
         super().__init__(parent)
         self.setObjectName("setupPage")
         self.setWidgetResizable(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
+        self.builds = builds
         self.root = ""
         self.setup = Setup()
         self.facts = Facts()
@@ -212,7 +379,6 @@ class SetupPage(QScrollArea):
         column = QVBoxLayout()
         column.setSpacing(6)
         outer.addLayout(column, 1)
-        outer.addStretch(0)
         self.setWidget(page)
         self.note = QLabel()
         self.note.setObjectName("commitProblem")
@@ -220,75 +386,93 @@ class SetupPage(QScrollArea):
         self.note.setTextFormat(Qt.TextFormat.PlainText)
         self.note.hide()
         column.addWidget(self.note)
+        self._add_programs(column)
+        self._add_steps(column)
+        self._add_more(column)
+        column.addStretch()
+        page.setMaximumWidth(780)
+
+    def _add_programs(self, column):
         grid = self._grid(column)
         self.solution = self._dropdown(grid, 0, "Solution")
         self.studio = self._dropdown(grid, 1, "Visual Studio")
         self.toolset = self._dropdown(grid, 2, "Toolset")
-        self.solution.activated.connect(self._solution_chosen)
-        self.studio.activated.connect(lambda *_: self._edit(studio=self.studio.currentData()))
-        self.toolset.activated.connect(lambda *_: self._edit(toolset=self.toolset.currentData()))
-        column.addWidget(heading("Build"))
-        self.modes = ModeList()
-        self.modes.edited.connect(lambda: self._edit(modes=self.modes.chosen()))
-        column.addWidget(self.modes)
-        column.addWidget(heading("Patches"))
-        self.test_first = Switch("Test build before applying")
-        self.test_first.toggled.connect(lambda on: self._edit(test_first=on))
-        self.build_after = Switch("Build after applying")
-        self.build_after.toggled.connect(lambda on: self._edit(build_after=on))
-        column.addWidget(self.test_first)
-        column.addWidget(self.build_after)
-        tests = self._grid(column)
-        self.test_mode = self._dropdown(tests, 0, "Test with")
-        self.test_mode.activated.connect(self._test_chosen)
-        self.place = QLabel()
-        self.place.setObjectName("dim")
-        tests.addWidget(self.place, 1, 1)
-        column.addWidget(heading("After the build"))
-        more = self._grid(column)
-        self.protect = QLineEdit()
-        self.protect.setObjectName("path")
-        self.protect.setAccessibleName("VMProtect project")
-        self.protect.editingFinished.connect(self._protect_typed)
-        self.protect_button = small_button("folder", "Browse", self._choose_protect)
-        self._row(more, 0, "VMProtect", self.protect, self.protect_button)
-        self.after = QLineEdit()
-        self.after.setObjectName("path")
-        self.after.setPlaceholderText('"C:\\Tools\\sign.exe" "{output}"')
-        self.after.setToolTip("{output}  {folder}  {repository}  {configuration}  {platform}")
-        self.after.setAccessibleName("Program")
-        self.after.editingFinished.connect(lambda: self._edit(after=self.after.text().strip()))
-        self._row(more, 1, "Program", self.after)
-        self.arguments = QLineEdit()
-        self.arguments.setObjectName("path")
-        self.arguments.setPlaceholderText("-p:Name=Value")
-        self.arguments.setAccessibleName("MSBuild options")
-        self.arguments.editingFinished.connect(
-            lambda: self._edit(arguments=self.arguments.text().strip())
+        self.solution_label, self.studio_label, self.toolset_label = (
+            grid.itemAtPosition(row, 0).widget() for row in range(3)
         )
-        column.addWidget(heading("MSBuild"))
-        options = self._grid(column)
-        self._row(options, 0, "Options", self.arguments)
-        column.addStretch()
-        page.setMaximumWidth(760)
+        self.solution.activated.connect(self._solution_chosen)
+        self.studio.activated.connect(lambda *_: self.edit(studio=self.studio.currentData()))
+        self.toolset.activated.connect(lambda *_: self.edit(toolset=self.toolset.currentData()))
+
+    def _add_steps(self, column):
+        self.button_heading = heading("Build button")
+        column.addWidget(self.button_heading)
+        grid = self._grid(column, wide=True)
+        self.modes = ModePicker("Configurations")
+        self.modes.edited.connect(lambda: self.edit(modes=self.modes.chosen()))
+        self.modes_label = QLabel("Configurations")
+        grid.addWidget(self.modes_label, 0, 0)
+        grid.addWidget(self.modes, 0, 1, 1, 2)
+        column.addWidget(heading("One patch"))
+        grid = self._grid(column, wide=True)
+        self.test = Step(self, grid, 0, "Test before applying", TEST)
+        self.later = Step(self, grid, 1, "Build after applying", LATER)
+        self.place = QLabel("Tested in the real folder, because the projects use files outside")
+        self.place.setObjectName("dim")
+        grid.addWidget(self.place, 2, 1, 1, 2)
+        quick = QHBoxLayout()
+        quick.setSpacing(4)
+        title = heading("Quick apply")
+        title.setContentsMargins(8, 10, 0, 0)
+        quick.addWidget(title)
+        info = IconLabel("info", "dim", 14)
+        info.setToolTip("Apply, commit, push in one click, and Patch all")
+        quick.addWidget(info, 0, Qt.AlignmentFlag.AlignBottom)
+        quick.addStretch()
+        column.addLayout(quick)
+        grid = self._grid(column, wide=True)
+        self.quick_test = Step(self, grid, 0, "Test before applying", TEST, True)
+        self.quick_later = Step(self, grid, 1, "Build after applying", LATER, True)
+        self.steps = (self.test, self.later, self.quick_test, self.quick_later)
+
+    def _add_more(self, column):
+        self.end_heading = heading("After the build")
+        column.addWidget(self.end_heading)
+        grid = self._grid(column)
+        self.after = self._text_field("Program", '"C:\\Tools\\sign.exe" "{output}"', "after")
+        self.after.setToolTip("{output}  {folder}  {repository}  {configuration}  {platform}")
+        self._row(grid, 0, "Program", self.after)
+        self.after_modes = ModePicker("Program for")
+        self.after_modes.edited.connect(lambda: self.edit(after_modes=self.after_modes.chosen()))
+        self._row(grid, 1, "Runs for", self.after_modes)
+        self.options_heading = heading("MSBuild")
+        column.addWidget(self.options_heading)
+        self.arguments = self._text_field("Options", "-p:Name=Value", "arguments")
+        self._row(self._grid(column), 0, "Options", self.arguments)
+
+    def _text_field(self, name: str, hint: str, field: str) -> QLineEdit:
+        line = QLineEdit()
+        line.setObjectName("path")
+        line.setPlaceholderText(hint)
+        line.setAccessibleName(name)
+        line.editingFinished.connect(lambda: self.edit(**{field: line.text().strip()}))
+        return line
 
     @staticmethod
-    def _grid(column) -> QGridLayout:
+    def _grid(column, wide: bool = False) -> QGridLayout:
         grid = QGridLayout()
         grid.setContentsMargins(8, 0, 8, 0)
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
-        grid.setColumnMinimumWidth(0, 110)
-        grid.setColumnStretch(1, 1)
+        grid.setColumnMinimumWidth(0, LABEL_WIDTH)
+        grid.setColumnStretch(2 if wide else 1, 1)
         column.addLayout(grid)
         return grid
 
     @staticmethod
-    def _row(grid, row: int, name: str, field: QWidget, button: QWidget | None = None):
+    def _row(grid, row: int, name: str, field: QWidget):
         grid.addWidget(QLabel(name), row, 0)
-        grid.addWidget(field, row, 1, 1, 1 if button is not None else 2)
-        if button is not None:
-            grid.addWidget(button, row, 2)
+        grid.addWidget(field, row, 1)
 
     def _dropdown(self, grid, row: int, name: str) -> Dropdown:
         box = Dropdown()
@@ -301,60 +485,56 @@ class SetupPage(QScrollArea):
     def show_setup(self, root: str, setup: Setup, facts: Facts):
         typing = root == self.root
         self.root, self.setup, self.facts = root, setup, facts
-        blocked = (self.test_first, self.build_after, self.modes)
-        for widget in blocked:
-            widget.blockSignals(True)
-        try:
-            self._fill(typing)
-        finally:
-            for widget in blocked:
-                widget.blockSignals(False)
-
-    def _fill(self, typing: bool):
-        setup, facts = self.setup, self.facts
+        python = setup.python
         self.solution.clear()
         self.solution.addItems(facts.solutions)
         self.solution.setCurrentIndex(max(0, self.solution.findText(setup.solution)))
         self.solution.setEnabled(len(facts.solutions) > 1)
-        self._fill_studios()
-        self._fill_toolsets()
-        modes = facts.solution.modes if facts.solution else ()
-        self.modes.show_modes(modes, setup.modes)
-        self.test_first.setChecked(setup.test_first)
-        self.build_after.setChecked(setup.build_after)
-        self.test_mode.clear()
-        self.test_mode.addItem("Same configurations", ())
-        for mode in modes:
-            self.test_mode.addItem(str(mode), (mode.key,))
-        index = next(
-            (
-                i
-                for i in range(self.test_mode.count())
-                if tuple(self.test_mode.itemData(i)) == setup.test_modes
-            ),
-            0,
+        self.solution_label.setText("Project" if python else "Solution")
+        self.studio_label.setText("Python" if python else "Visual Studio")
+        for widget in (self.toolset, self.toolset_label):
+            widget.setVisible(not python)
+        if python:
+            self._fill_pythons()
+        else:
+            self._fill_studios()
+            self._fill_toolsets()
+        self._fill_steps()
+        self.modes_label.setText("Steps" if python else "Configurations")
+        self.button_heading.setText("Run button" if python else "Build button")
+        self.end_heading.setText("After the run" if python else "After the build")
+        for step in (self.later, self.quick_later):
+            step.label.setText("Run after applying" if python else "Build after applying")
+        self.after.setPlaceholderText(
+            '"C:\\Tools\\copy.exe" "{repository}"' if python else '"C:\\Tools\\sign.exe" "{output}"'
         )
-        self.test_mode.setCurrentIndex(index)
-        self.test_mode.setEnabled(setup.test_first)
-        self.place.setText("In the real folder, because the projects use files outside of it")
-        self.place.setToolTip(facts.outside)
-        self.place.setVisible(bool(facts.outside) and setup.test_first)
+        self.options_heading.setText("pytest" if python else "MSBuild")
+        self.arguments.setPlaceholderText("-x -k name" if python else "-p:Name=Value")
         # what is being typed stays
-        for field, text in (
-            (self.protect, setup.protect),
-            (self.after, setup.after),
-            (self.arguments, setup.arguments),
-        ):
+        for field, text in ((self.after, setup.after), (self.arguments, setup.arguments)):
             if not (typing and field.hasFocus()):
                 field.setText(text)
                 field.setCursorPosition(0)
-        self.protect.setPlaceholderText(
-            "Runs in the project" if facts.protected else "Project file (.vmp)"
-        )
-        for widget in (self.protect, self.protect_button):
-            widget.setEnabled(not facts.protected or bool(setup.protect))
         self.note.setText(facts.problem)
         self.note.setVisible(bool(facts.problem))
+
+    def _fill_steps(self):
+        setup, facts = self.setup, self.facts
+        modes = facts.solution.usable if facts.solution else ()
+        self.modes.show_modes(modes, setup.modes)
+        every = "Every step" if setup.python else "Every configuration"
+        self.after_modes.show_modes(modes, setup.after_modes, every)
+        self.after_modes.setEnabled(bool(setup.after))
+        without = replace(setup, test="", later="", quick_test="", quick_later="")
+        for step in self.steps:
+            if step.quick:
+                usual = self.builds.wants(self.root, step.step, setup=setup)
+            else:
+                usual = self.builds.wants(self.root, step.step, setup=without)
+            active = self.builds.wants(self.root, step.step, step.quick, setup=setup)
+            step.fill(setup, modes, usual, active)
+        self.place.setToolTip(facts.outside)
+        self.place.setVisible(bool(facts.outside) and self.builds.wants(self.root, TEST))
 
     def _fill_studios(self):
         found = self.facts.studio
@@ -363,6 +543,17 @@ class SetupPage(QScrollArea):
         self.studio.addItem(usual, "")
         for studio in self.facts.studios:
             self.studio.addItem(f"{studio.name}  {studio.version}", str(studio.folder))
+        self._pick_studio()
+
+    def _fill_pythons(self):
+        found = self.facts.pythons
+        self.studio.clear()
+        self.studio.addItem(f"Automatic ({found[0] if found else 'no .venv'})", "")
+        for name in found:
+            self.studio.addItem(name, name)
+        self._pick_studio()
+
+    def _pick_studio(self):
         index = self.studio.findData(self.setup.studio)
         if index < 0:
             self.studio.addItem(f"{self.setup.studio} (missing)", self.setup.studio)
@@ -380,522 +571,16 @@ class SetupPage(QScrollArea):
 
     # editing
 
-    def _edit(self, again: bool = True, **changes):
+    def edit(self, **changes):
         setup = replace(self.setup, **changes)
         if setup == self.setup or not self.root:
             return
         self.setup = setup
-        self.test_mode.setEnabled(setup.test_first)
         self.edited.emit(setup)
-        if again:
-            self.refresh_wanted.emit()
+        self._fill_steps()
+        self.refresh_wanted.emit()
 
     def _solution_chosen(self, *_):
         name = self.solution.currentText()
         if name and name != self.setup.solution:
-            # another solution has other configurations
-            self._edit(solution=name, modes=(), test_modes=())
-
-    def _test_chosen(self, *_):
-        self._edit(test_modes=tuple(self.test_mode.currentData() or ()))
-
-    def _protect_typed(self):
-        text = self.protect.text().strip().strip('"')
-        self._edit(protect=self._inside(text))
-
-    def _inside(self, text: str) -> str:
-        """Relative to the repository where possible, so it also holds after a move."""
-        try:
-            return Path(text).relative_to(self.root).as_posix() if text else ""
-        except ValueError:
-            return text
-
-    def _choose_protect(self):
-        start = str(Path(self.root))
-        path, _ = QFileDialog.getOpenFileName(
-            self, "VMProtect project", start, "VMProtect projects (*.vmp);;All files (*)"
-        )
-        if path:
-            self.protect.setText(self._inside(str(Path(path))))
-            self._protect_typed()
-
-
-class ListDialog(QDialog):
-    """One entry per line, for settings that hold a list or several commands."""
-
-    def __init__(self, parent, setting: Setting, text: str):
-        super().__init__(parent)
-        self.setting = setting
-        self.setWindowTitle(setting.label)
-        self.setMinimumSize(560, 360)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(10)
-        self.editor = QPlainTextEdit()
-        self.editor.setObjectName("commitEditor")
-        self.editor.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
-        self.editor.setAccessibleName(setting.label)
-        layout.addWidget(self.editor, 1)
-        self.inherit = Switch("Keep inherited entries")
-        layout.addWidget(self.inherit)
-        self.inherit.setVisible(setting.kind == "list")
-        if setting.kind == "list":
-            entries, inherited = split_list(setting, text)
-            self.editor.setPlainText("\n".join(entries))
-            self.inherit.setChecked(inherited or not text)
-        else:
-            self.editor.setPlainText(text.replace("\r\n", "\n"))
-        row = QHBoxLayout()
-        row.addStretch()
-        accept = QPushButton("OK")
-        accept.setObjectName("primary")
-        accept.clicked.connect(self.accept)
-        cancel = QPushButton("Cancel")
-        cancel.setAutoDefault(False)
-        cancel.clicked.connect(self.reject)
-        row.addWidget(accept)
-        row.addWidget(cancel)
-        layout.addLayout(row)
-
-    def text(self) -> str:
-        lines = self.editor.toPlainText().split("\n")
-        if self.setting.kind == "list":
-            return join_list(self.setting, lines, self.inherit.isChecked())
-        return "\n".join(lines).strip()
-
-
-@dataclass(frozen=True)
-class Shown:
-    """A setting as the table shows it."""
-
-    setting: Setting
-    text: str | None
-    own: bool
-    changed: bool = False
-    # differs between the configurations that are edited together
-    mixed: bool = False
-
-
-def value_text(shown: Shown) -> str:
-    if shown.mixed:
-        return "Different"
-    text = shown.text
-    if text is None:
-        text = shown.setting.usual
-    if text is None or not text:
-        return ""
-    labels = {value.casefold(): label for value, label in shown.setting.choices}
-    if text.casefold() in labels:
-        return labels[text.casefold()]
-    if shown.setting.kind == "list":
-        entries, _ = split_list(shown.setting, text)
-        return "; ".join(entries)
-    return " ⏎ ".join(line.strip() for line in text.splitlines())
-
-
-class ValueDelegate(QStyledItemDelegate):
-    """The right field for each kind of setting, opened with one click."""
-
-    def __init__(self, page):
-        super().__init__(page.tree)
-        self.page = page
-
-    def sizeHint(self, option, index):
-        return QSize(100, 28)
-
-    def createEditor(self, parent, option, index):
-        shown = index.data(ROLE_KEY)
-        if shown is None or index.column() != 1:
-            return None
-        setting = shown.setting
-        if setting.kind in ("list", "lines"):
-            QTimer.singleShot(0, self.page, lambda: self.page.edit_list(shown))
-            return None
-        if setting.kind == "text":
-            field = QLineEdit(parent)
-            field.setObjectName("cell")
-            return field
-        box = QComboBox(parent)
-        box.setObjectName("cell")
-        box.addItem("Not set", None)
-        for value, label in self.page.choices(setting):
-            box.addItem(label, value)
-        current = (shown.text or "").casefold()
-        if shown.text and all(
-            str(box.itemData(i) or "").casefold() != current for i in range(box.count())
-        ):
-            box.addItem(shown.text, shown.text)
-        box.activated.connect(lambda *_: (self.commitData.emit(box), self.closeEditor.emit(box)))
-        QTimer.singleShot(0, box, box.showPopup)
-        return box
-
-    def setEditorData(self, editor, index):
-        shown = index.data(ROLE_KEY)
-        text = "" if shown.mixed else shown.text or ""
-        if isinstance(editor, QLineEdit):
-            editor.setText(text)
-            editor.selectAll()
-            return
-        rows = range(editor.count())
-        found = next(
-            (i for i in rows if str(editor.itemData(i) or "").casefold() == text.casefold()), 0
-        )
-        editor.setCurrentIndex(-1 if shown.mixed else found)
-
-    def setModelData(self, editor, model, index):
-        shown = index.data(ROLE_KEY)
-        if isinstance(editor, QLineEdit):
-            text = editor.text().strip()
-            if text == (shown.text or "") and not shown.mixed:
-                return
-            self.page.set_value(shown.setting, text or None)
-        elif editor.currentIndex() >= 0:
-            self.page.set_value(shown.setting, editor.currentData())
-
-
-class ProjectPage(QWidget):
-    """The compiler and linker settings of a project. Changes become a patch."""
-
-    edited = Signal()
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setObjectName("content")
-        self.root = ""
-        self.solution: Solution | None = None
-        self.studio: Studio | None = None
-        # the files as they are, and with the changes
-        self.saved: dict[Path, ProjectFile] = {}
-        self._wanted = ""
-        # changes in other repositories that wait for a review
-        self._parked: dict[str, tuple[dict, dict]] = {}
-        self.files: dict[Path, ProjectFile] = {}
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(0)
-        bar = QWidget()
-        bar.setObjectName("fileBar")
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(12, 8, 12, 8)
-        row.setSpacing(16)
-        self.project = Dropdown()
-        self.project.setAccessibleName("Project")
-        self.project.currentIndexChanged.connect(self._project_chosen)
-        self.mode = Dropdown()
-        self.mode.setAccessibleName("Configuration")
-        self.mode.currentIndexChanged.connect(lambda *_: self._show_values())
-        self.search = SearchField("search", "Search settings")
-        self.search.setFixedWidth(220)
-        self.search.textChanged.connect(self._filter)
-        row.addWidget(self.project)
-        row.addWidget(self.mode)
-        row.addStretch(1)
-        row.addWidget(self.search)
-        layout.addWidget(bar)
-        self.note = ElidedLabel()
-        self.note.setObjectName("diffNote")
-        self.note.hide()
-        layout.addWidget(self.note)
-        self.tree = QTreeWidget()
-        self.tree.setObjectName("settings")
-        self.tree.setColumnCount(2)
-        self.tree.setHeaderHidden(True)
-        self.tree.setIndentation(16)
-        self.tree.setUniformRowHeights(True)
-        self.tree.setAccessibleName("Project settings")
-        self.tree.setEditTriggers(QAbstractItemView.EditTrigger.EditKeyPressed)
-        self.tree.setItemDelegateForColumn(1, ValueDelegate(self))
-        self.tree.itemClicked.connect(self._clicked)
-        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.tree.customContextMenuRequested.connect(self._menu)
-        self.tree.installEventFilter(self)
-        header = self.tree.header()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Interactive)
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
-        self.tree.setColumnWidth(0, 260)
-        layout.addWidget(self.tree, 1)
-        self._rows: dict[str, QTreeWidgetItem] = {}
-        self._build_rows()
-
-    def _build_rows(self):
-        bold = QFont(self.tree.font())
-        bold.setWeight(QFont.Weight.DemiBold)
-        for title, icon_name, settings in CATALOG:
-            group = QTreeWidgetItem([title, ""])
-            group.setIcon(0, icons.icon(icon_name, "signal"))
-            group.setFont(0, bold)
-            group.setFlags(Qt.ItemFlag.ItemIsEnabled)
-            self.tree.addTopLevelItem(group)
-            group.setFirstColumnSpanned(True)
-            for setting in settings:
-                item = QTreeWidgetItem([setting.label, ""])
-                item.setFlags(
-                    Qt.ItemFlag.ItemIsEnabled
-                    | Qt.ItemFlag.ItemIsSelectable
-                    | Qt.ItemFlag.ItemIsEditable
-                )
-                item.setToolTip(0, setting.name)
-                group.addChild(item)
-                self._rows[setting.key] = item
-            group.setExpanded(True)
-
-    # showing
-
-    def show_solution(self, root: str, facts: Facts, wanted: str = ""):
-        """`wanted` is the configuration that is built, so its settings are shown first."""
-        same = root == self.root
-        if same and self.changes():
-            self.renew()
-            return
-        chosen = (self.project.currentData(), self.mode.currentText()) if same else None
-        if self.changes():
-            self._parked[self.root] = self.saved, self.files
-        self.root, self.solution, self.studio = root, facts.solution, facts.studio
-        self.saved, self.files = self._parked.pop(root, ({}, {}))
-        self._wanted = wanted
-        projects = [p for p in facts.solution.projects if p.native] if facts.solution else []
-        with QSignalBlocker(self.project):
-            self.project.clear()
-            for project in projects:
-                self.project.addItem(project.name, project.path)
-            if chosen and chosen[0] is not None:
-                self.project.setCurrentIndex(max(0, self.project.findData(chosen[0])))
-        self.project.setEnabled(len(projects) > 1)
-        self._project_chosen()
-        if self.changes():
-            self.renew()
-        if chosen and self.mode.findText(chosen[1]) >= 0:
-            self.mode.setCurrentIndex(self.mode.findText(chosen[1]))
-
-    def _project_chosen(self, *_):
-        path = self.project.currentData()
-        self.note.hide()
-        file = None
-        if path is not None:
-            try:
-                file = self.files.get(path) or ProjectFile.read(path)
-            except PatchError as exc:
-                self.note.setText(str(exc))
-                self.note.show()
-        with QSignalBlocker(self.mode):
-            self.mode.clear()
-            if file is not None:
-                self.saved.setdefault(path, file)
-                self.files.setdefault(path, file)
-                self.mode.addItem("All configurations", None)
-                for mode in file.modes:
-                    self.mode.addItem(str(mode), mode)
-                self.mode.setCurrentIndex(max(0, self._wanted_index(file)))
-        self._show_values()
-
-    def _wanted_index(self, file: ProjectFile) -> int:
-        mode = self.solution.find_mode(self._wanted) if self.solution and self._wanted else None
-        if mode is None:
-            return 0
-        path = self.project.currentData()
-        chosen = next((m for p, m in self.solution.built(mode) if p.path == path), None)
-        return next((i for i, m in enumerate(file.modes, 1) if chosen and m == chosen), 0)
-
-    def _modes(self) -> tuple[Mode, ...]:
-        file, mode = self.current_file(), self.mode.currentData()
-        if file is None:
-            return ()
-        return (mode,) if mode is not None else file.modes
-
-    def current_file(self) -> ProjectFile | None:
-        return self.files.get(self.project.currentData())
-
-    def _shown(self, setting: Setting) -> Shown:
-        file, before = self.current_file(), self.saved.get(self.project.currentData())
-        values = [file.value(setting, mode) for mode in self._modes()]
-        old = [before.value(setting, mode) for mode in self._modes()]
-        texts = [value.text if value else None for value in values]
-        same = len({(t or "").casefold() for t in texts}) <= 1
-        return Shown(
-            setting,
-            texts[0] if texts and same else None,
-            any(value is not None and value.own for value in values),
-            texts != [value.text if value else None for value in old],
-            not same,
-        )
-
-    def _show_values(self):
-        usable = self.current_file() is not None
-        self.tree.setEnabled(usable)
-        for key, item in self._rows.items():
-            if not usable:
-                item.setText(1, "")
-                item.setData(1, ROLE_KEY, None)
-                continue
-            shown = self._shown(SETTINGS[key])
-            item.setData(1, ROLE_KEY, shown)
-            text = value_text(shown)
-            item.setText(1, text)
-            item.setToolTip(1, (shown.text or "").replace(";", "\n") if shown.text else "")
-            tone = C.SIGNAL if shown.changed else C.TEXT if shown.own else C.FAINT
-            item.setForeground(1, QColor(tone))
-            item.setForeground(0, QColor(C.SIGNAL if shown.changed else C.TEXT))
-        self.edited.emit()
-
-    def choices(self, setting: Setting) -> list[tuple[str, str]]:
-        if setting.kind != "toolset":
-            return list(setting.choices)
-        names = sorted(self.studio.toolsets) if self.studio else []
-        return [(name, name) for name in names]
-
-    # editing
-
-    def set_value(self, setting: Setting, text: str | None):
-        path = self.project.currentData()
-        file = self.current_file()
-        if file is None:
-            return
-        try:
-            for mode in self._modes():
-                file = file.changed(setting, mode, text)
-        except PatchError as exc:
-            self.note.setText(str(exc))
-            self.note.show()
-            return
-        self.files[path] = file
-        self._show_values()
-
-    def edit_list(self, shown: Shown):
-        dialog = ListDialog(self, shown.setting, shown.text or "")
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            text = dialog.text()
-            if text != (shown.text or "") or shown.mixed:
-                self.set_value(shown.setting, text or None)
-        dialog.deleteLater()
-
-    def _clicked(self, item, column: int):
-        if item.data(1, ROLE_KEY) is not None:
-            self.tree.editItem(item, 1)
-        elif item.childCount():
-            item.setExpanded(not item.isExpanded())
-
-    def eventFilter(self, watched, event):
-        if watched is self.tree and event.type() == QEvent.Type.KeyPress:
-            item = self.tree.currentItem()
-            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and item is not None:
-                self._clicked(item, 1)
-                return True
-        return super().eventFilter(watched, event)
-
-    def _menu(self, point):
-        item = self.tree.itemAt(point)
-        shown = item.data(1, ROLE_KEY) if item is not None else None
-        if shown is None:
-            return
-        menu = QMenu(self)
-        action = menu.addAction(
-            icons.icon("undo"), "Undo change", lambda: self._undo(shown.setting)
-        )
-        action.setEnabled(shown.changed)
-        action = menu.addAction(
-            icons.icon("x"), "Not set", lambda: self.set_value(shown.setting, None)
-        )
-        action.setEnabled(shown.own)
-        menu.exec(self.tree.viewport().mapToGlobal(point))
-        menu.deleteLater()
-
-    def _undo(self, setting: Setting):
-        path = self.project.currentData()
-        file, before = self.current_file(), self.saved[path]
-        for mode in self._modes():
-            file = file.changed(setting, mode, before.own_text(setting, mode))
-        self.files[path] = file
-        self._show_values()
-
-    def _filter(self, text: str):
-        words = text.casefold().split()
-        for i in range(self.tree.topLevelItemCount()):
-            group = self.tree.topLevelItem(i)
-            some = False
-            for j in range(group.childCount()):
-                item = group.child(j)
-                content = f"{item.text(0)} {item.toolTip(0)} {item.text(1)}".casefold()
-                hit = all(word in content for word in words)
-                item.setHidden(not hit)
-                some = some or hit
-            group.setHidden(not some)
-
-    # the result
-
-    def changes(self) -> int:
-        """How many settings are different from the files."""
-        count = 0
-        for path, file in self.files.items():
-            before = self.saved[path]
-            if file.data == before.data:
-                continue
-            for setting in SETTINGS.values():
-                count += any(file.value(setting, m) != before.value(setting, m) for m in file.modes)
-        return count
-
-    def contents(self) -> dict[str, bytes]:
-        """The changed project files, by their path in the repository."""
-        root = Path(self.root).resolve()
-        return {
-            path.resolve().relative_to(root).as_posix(): file.data
-            for path, file in self.files.items()
-            if file.data != self.saved[path].data
-        }
-
-    def message(self) -> str:
-        """A commit message that says what is different."""
-        names, lines = [], []
-        for path, file in self.files.items():
-            before = self.saved[path]
-            if file.data == before.data:
-                continue
-            names.append(path.stem)
-            for setting in SETTINGS.values():
-                by_text: dict[str, list[str]] = {}
-                for mode in file.modes:
-                    new, old = file.value(setting, mode), before.value(setting, mode)
-                    if new != old:
-                        text = value_text(Shown(setting, new.text if new else None, True))
-                        by_text.setdefault(text or "not set", []).append(str(mode))
-                for text, modes in by_text.items():
-                    where = (
-                        "all configurations" if len(modes) == len(file.modes) else ", ".join(modes)
-                    )
-                    lines.append(f"- {setting.label}: {text} ({where})")
-        subject = f"Change build settings of {' and '.join(names[:3])}"
-        return "\n".join((subject[:72], "", *lines))
-
-    def pending(self) -> list[str]:
-        """Repositories with changes that were not reviewed yet."""
-        return [*([self.root] if self.changes() else []), *self._parked]
-
-    def forget(self, paths):
-        gone = {str(path) for path in paths}
-        self._parked = {root: files for root, files in self._parked.items() if root not in gone}
-
-    def discard(self):
-        self.files = dict(self.saved)
-        self._show_values()
-
-    def renew(self) -> str:
-        """Move the changes onto files that something else changed meanwhile. Otherwise the
-        patch would take that back. Returns a problem, or nothing."""
-        for path, file in list(self.files.items()):
-            before = self.saved[path]
-            if file.data == before.data:
-                continue
-            try:
-                fresh = ProjectFile.read(path)
-                if fresh.data == before.data:
-                    continue
-                result = fresh
-                for setting in SETTINGS.values():
-                    for mode in file.modes:
-                        text = file.own_text(setting, mode)
-                        if text != before.own_text(setting, mode) and mode in fresh.modes:
-                            result = result.changed(setting, mode, text)
-            except PatchError as exc:
-                return str(exc)
-            self.saved[path], self.files[path] = fresh, result
-        self._show_values()
-        return ""
+            self.solution_wanted.emit(name)
