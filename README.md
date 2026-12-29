@@ -9,7 +9,6 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/flowden-dev/FlowCodr/actions/workflows/ci.yml"><img src="https://github.com/flowden-dev/FlowCodr/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-161618" alt="Windows 10 and 11">
   <img src="https://img.shields.io/badge/Visual%20Studio-2017%20to%202026-161618" alt="Visual Studio 2017 to 2026">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-161618" alt="MIT license"></a>

@@ -11,6 +11,8 @@ Set `FLOWCODR_DATA` to a temporary folder to keep your own settings out of it.
 
 ## Checks
 
+On Windows, double-click `Test-Windows.cmd`. It runs everything below in its own environment, with the tests in parallel. Failed tests run a second time alone, and what still fails is saved to `build/test-failures.txt`.
+
 ```sh
 python -m ruff check .
 python -m ruff format --check .
@@ -18,7 +20,7 @@ python -m pytest -q
 python -m flowcodr --smoke-test
 ```
 
-CI runs them on Windows and Linux with Python 3.11 to 3.13. On Linux, set `QT_QPA_PLATFORM=offscreen`.
+There is no CI on GitHub, so run them before you push. On Linux, set `QT_QPA_PLATFORM=offscreen`.
 
 The tests use real Git and temporary repositories. Builds use `tests/fake_msbuild.py`, a stand-in that reads real solutions and prints what the Microsoft tools would print. `tests/test_real_build.py` uses the real MSBuild and runs only where Visual Studio is installed.
 

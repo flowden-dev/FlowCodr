@@ -26,7 +26,7 @@ Issues = "https://github.com/flowden-dev/FlowCodr/issues"
 Changelog = "https://github.com/flowden-dev/FlowCodr/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-dev = ["pytest==8.4.2", "pytest-qt==4.5.0", "ruff==0.17.4", "build==1.6.1"]
+dev = ["pytest==8.4.2", "pytest-qt==4.5.0", "pytest-xdist==3.8.0", "ruff==0.17.4", "build==1.6.1"]
 packaging = ["pyinstaller==6.22.3"]
 
 [project.gui-scripts]
@@ -42,7 +42,7 @@ flowcodr = ["resources/*", "resources/fonts/*"]
 testpaths = ["tests"]
 pythonpath = ["src"]
 qt_api = "pyside6"
-# a test that hangs says where, for example in a CI log
+# a test that hangs says where
 faulthandler_timeout = 120
 
 [tool.ruff]

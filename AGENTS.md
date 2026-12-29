@@ -40,5 +40,5 @@ Everything
 - Labels have one to three words. No sentences in the window, except for warnings about loss and errors
 - After visible changes run `python scripts/demo.py`, look at the pictures, and update the docs and CHANGELOG.md
 - Windows behavior needs a test on Windows. Never claim that a stand-in proves it
-- Pin CI actions to complete commit IDs
+- No GitHub Actions. Checks run on your own computer with `Test-Windows.cmd`
 - Agents never commit to or publish this repository. Only instruction files for ChatGPT and Claude belong in it
