@@ -15,12 +15,13 @@ from flowcodr.window import MainWindow, natural_key
 
 def two_file_patch(repo) -> Patch:
     lines = "".join(f"line {i}\n" for i in range(40))
-    (repo / "notes.py").write_text(lines)
+    (repo / "notes.py").write_text(lines, newline="\n")
     run(repo, "add", "notes.py")
     run(repo, "commit", "-qm", "second file")
     (repo / "hello.cpp").write_bytes(b"int main() {\n    return 2;\n}\n")
     (repo / "notes.py").write_text(
-        lines.replace("line 3\n", "line three\n").replace("line 30\n", "line thirty\n")
+        lines.replace("line 3\n", "line three\n").replace("line 30\n", "line thirty\n"),
+        newline="\n",
     )
     raw = run(repo, "diff", "--binary")
     run(repo, "checkout", "--", ".")

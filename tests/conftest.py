@@ -6,8 +6,19 @@ import pytest
 
 from flowcodr.engine import Engine
 from flowcodr.git import Git
+from flowcodr.theme import load_fonts
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+
+@pytest.fixture(scope="session")
+def qapp(qapp):
+    """The bundled fonts, so sizes are the same on every system."""
+    ui, _ = load_fonts()
+    font = qapp.font()
+    font.setFamily(ui)
+    qapp.setFont(font)
+    return qapp
 
 
 def run(repo: Path, *args: str) -> bytes:

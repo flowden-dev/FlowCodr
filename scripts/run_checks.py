@@ -1,4 +1,4 @@
-"""Run every check on this computer. Started by Test-Windows.cmd."""
+"""Run every check. Started by Test-Windows.cmd and by CI."""
 
 import os
 import subprocess
@@ -30,7 +30,7 @@ def run(env, *args):
 
 
 def run_tests(env):
-    workers = max(2, min(8, (os.cpu_count() or 2) // 2))
+    workers = max(2, min(8, os.cpu_count() or 2))
     code = run(env, "pytest", "-q", "--tb=no", "-n", str(workers))
     if code != 1:
         return code == 0

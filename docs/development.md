@@ -20,7 +20,7 @@ python -m pytest -q
 python -m flowcodr --smoke-test
 ```
 
-There is no CI on GitHub, so run them before you push. On Linux, set `QT_QPA_PLATFORM=offscreen`.
+CI runs the same script on Windows and Linux with Python 3.11 to 3.13, for `main` and pull requests. On Linux, set `QT_QPA_PLATFORM=offscreen`.
 
 The tests use real Git and temporary repositories. Builds use `tests/fake_msbuild.py`, a stand-in that reads real solutions and prints what the Microsoft tools would print. `tests/test_real_build.py` uses the real MSBuild and runs only where Visual Studio is installed.
 

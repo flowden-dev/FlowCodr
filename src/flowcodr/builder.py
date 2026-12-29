@@ -246,7 +246,7 @@ def protects_itself(solution: Solution) -> bool:
             texts = [project.path.read_text(encoding="utf-8", errors="replace")]
             for name in re.findall(r'<Import\s+Project="([^"]+)"', texts[0]):
                 name = re.sub(r"(?i)\$\((?:MSBuildThisFileDirectory|ProjectDir)\)", "", name)
-                name = re.sub(r"(?i)\$\(SolutionDir\)", f"{solution.path.parent}/", name)
+                name = re.sub(r"(?i)\$\(SolutionDir\)", lambda _: f"{solution.path.parent}/", name)
                 file = folder.joinpath(*name.replace("\\", "/").split("/"))
                 if "$(" not in name and file.is_file() and file.stat().st_size < guard.MB:
                     texts.append(file.read_text(encoding="utf-8", errors="replace"))

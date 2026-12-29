@@ -65,7 +65,11 @@ def test_add_delete_equal_and_eof_metadata(old, new, removed, added):
     assert sum(b.added for b in data.blocks) == added
 
 
-@pytest.mark.parametrize("content", [b"\0binary", b"x" * (2 * 1024 * 1024 + 1), b"x" * 10001])
+@pytest.mark.parametrize(
+    "content",
+    [b"\0binary", b"x" * (2 * 1024 * 1024 + 1), b"x" * 10001],
+    ids=["binary", "large", "long line"],
+)
 def test_unavailable_text_previews_have_no_invented_markers(content):
     result = render(FileState("x", b"old"), FileState("x", content), "x.txt")
     assert result.limited

@@ -48,12 +48,12 @@ def test_characters_the_encoding_cannot_hold_are_refused():
 
 
 def two_files(repo):
-    (repo / "notes.txt").write_text("one\ntwo\nthree\n")
+    (repo / "notes.txt").write_bytes(b"one\ntwo\nthree\n")
     run(repo, "add", ".")
     run(repo, "commit", "-qm", "notes")
     (repo / "hello.cpp").write_bytes(b"int main() {\n    return 2;\n}\n")
-    (repo / "notes.txt").write_text("one\nTWO\nthree\n")
-    (repo / "added.txt").write_text("new\n")
+    (repo / "notes.txt").write_bytes(b"one\nTWO\nthree\n")
+    (repo / "added.txt").write_bytes(b"new\n")
     run(repo, "add", "-N", ".")
     raw = run(repo, "diff", "--binary", "HEAD")
     run(repo, "reset", "-q")

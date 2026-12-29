@@ -213,7 +213,8 @@ def test_comment_markers_are_removed(raw, clean):
 )
 @pytest.mark.parametrize("path", ["a.cpp", "a.cs", "a.js", "a.py", "a.au3", "a.asm", "a.sql"])
 def test_broken_code_is_harmless_and_fast(path, text):
-    started = time.monotonic()
+    # processor time, so other programs and parallel tests do not count
+    started = time.process_time()
     file = CodeFile(path, text)
     assert len(file.code) == len(file.masked) == len(text)
     assert file.masked.count("\n") == text.count("\n")
@@ -221,4 +222,4 @@ def test_broken_code_is_harmless_and_fast(path, text):
         assert 0 <= scope.start <= scope.end <= len(text)
     for name in ("a", "X", "class"):
         file.declarations(name)
-    assert time.monotonic() - started < 5
+    assert time.process_time() - started < 5

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- The setup and project settings of a build stayed empty on Windows when the folder of the solution was in a path such as `C:\Users` or `D:\dev`
+
 ## 2.0.0 (2026-12-28)
 
 Patch2Repo is now **FlowCodr**. Setup moves your settings, history and Explorer menu.

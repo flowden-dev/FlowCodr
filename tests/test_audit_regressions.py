@@ -130,7 +130,8 @@ def test_patch_can_add_attributes_and_data_together(engine, repo, attribute):
 
 @pytest.mark.parametrize("encoding", ["crlf", "utf16"])
 def test_existing_converted_file_has_exact_preview(engine, repo, patch, encoding):
-    attribute = "text eol=crlf" if encoding == "crlf" else "text working-tree-encoding=UTF-16"
+    utf16 = "text eol=lf working-tree-encoding=UTF-16"
+    attribute = "text eol=crlf" if encoding == "crlf" else utf16
     (repo / ".gitattributes").write_text(f"*.cpp {attribute}\n")
     original = "int main() {\n    return 1;\n}\n"
     expected = original.replace("return 1", "return 2")
@@ -140,9 +141,12 @@ def test_existing_converted_file_has_exact_preview(engine, repo, patch, encoding
         before, after = (text.encode("utf-16") for text in (original, expected))
     (repo / "hello.cpp").write_bytes(before)
     review = engine.review(repo, patch)
-    assert review.pair(0)[1].content == after
+    preview = review.pair(0)[1].content
+    # git picks the byte order of UTF-16, big endian on Windows
+    assert preview == after or encoding == "utf16" and preview.decode("utf-16") == expected
     assert (repo / "hello.cpp").read_bytes() == before
     assert engine.apply(review).verified
+    assert (repo / "hello.cpp").read_bytes() == preview
 
 
 def test_ident_expansion_is_in_actual_preview(engine, repo):
