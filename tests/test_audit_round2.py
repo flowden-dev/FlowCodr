@@ -7,8 +7,8 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QApplication, QFileDialog, QMessageBox, QSpinBox
 from test_ui import make_window, ready
 
-from patch2repo.patch import Patch, PatchError
-from patch2repo.storage import Store
+from flowcodr.patch import Patch, PatchError
+from flowcodr.storage import Store
 
 
 def test_adding_repo_during_draft_edit_cannot_keep_previous_target(
@@ -313,7 +313,7 @@ def test_settings_commit_updates_ui_only_after_success(qtbot, tmp_path, repo, pa
 
     def change_settings():
         dialog = QApplication.activeModalWidget()
-        dialog.findChild(QSpinBox).setValue(16)
+        dialog.font_size.box.setValue(16)
         dialog.accept()
 
     QTimer.singleShot(10, change_settings)

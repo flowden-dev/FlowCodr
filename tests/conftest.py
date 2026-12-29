@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from patch2repo.engine import Engine
-from patch2repo.git import Git
+from flowcodr.engine import Engine
+from flowcodr.git import Git
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -40,9 +40,27 @@ def engine(tmp_path):
 
 @pytest.fixture
 def patch(repo):
-    from patch2repo.patch import Patch
+    from flowcodr.patch import Patch
 
     (repo / "hello.cpp").write_bytes(b"int main() {\n    return 2;\n}\n")
     raw = run(repo, "diff", "--binary")
     run(repo, "checkout", "--", "hello.cpp")
     return Patch.parse(raw, "hello.patch")
+
+
+@pytest.fixture
+def cpp_repo(repo):
+    """The repository with a Visual Studio solution, committed."""
+    from cpp_project import fill
+
+    fill(repo)
+    run(repo, "add", ".")
+    run(repo, "commit", "-qm", "solution")
+    return repo
+
+
+@pytest.fixture
+def studio(monkeypatch, tmp_path):
+    from cpp_project import install_studio
+
+    return install_studio(monkeypatch, tmp_path / "studio")

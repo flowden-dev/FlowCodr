@@ -3,7 +3,7 @@ import uuid
 
 import pytest
 
-from patch2repo import integration
+from flowcodr import integration
 
 pytestmark = pytest.mark.skipif(os.name != "nt", reason="native Windows boundary")
 
@@ -48,7 +48,7 @@ def _command(key_path: str) -> str:
 
 @pytest.fixture
 def isolated(tmp_path, monkeypatch):
-    base = rf"Software\Patch2RepoTests\{uuid.uuid4().hex}"
+    base = rf"Software\FlowCodrTests\{uuid.uuid4().hex}"
     monkeypatch.setattr(integration, "CLASSES", base)
     monkeypatch.setattr(integration, "_programs_folder", lambda: tmp_path / "start-menu")
     yield base

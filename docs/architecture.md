@@ -1,426 +1,94 @@
 # Architecture
 
-Python provides the patch workflow, Qt Widgets the desktop interface, and Pygments
-the syntax highlighting. The Git engine is independent of the UI.
-
-## Review lifecycle
+Python with Qt Widgets (PySide6). Git does all the patching, MSBuild all the compiling. Everything below the window works without Qt and is tested with real, temporary repositories.
 
 ```mermaid
 flowchart LR
-    open["Patch, ZIP<br>or folder"] --> find["Find the repository<br>git apply --check"]
-    find --> preview["Preview in a<br>temporary work tree"]
-    preview --> review["Review<br>every change"]
-    review --> apply["Apply<br>recheck, recovery ZIP,<br>verify bytes"]
-    apply --> commit["Commit<br>only the patch's files"]
-    commit -.-> push["Push<br>(optional)"]
+    open["Patch, ZIP<br>or folder"] --> find["Find the<br>repository"]
+    find --> review["Preview<br>and review"]
+    review --> test["Test build<br>in a copy"]
+    test --> apply["Recovery ZIP<br>and apply"]
+    apply --> commit["Commit<br>and push"]
+    commit --> build["Build the<br>real folder"]
 ```
 
-1. Expand what the user opened into patches: a file, the patches inside a ZIP
-   archive (read in memory, never extracted) or the shallowest patches in a folder.
-   Read each one as a bounded immutable byte string. Validate every path and compare
-   the parsed file inventory with Git's NUL-delimited inventory.
-2. Inspect saved repositories in a bounded background pool. Only a unique
-   compatible repository is automatically selected; ties require a choice.
-3. Check forward and reverse applicability. Reject existing conflicts, unsafe
-   paths, unsupported file kinds, repeated paths and ambiguous application.
-   Inspect staged modes as well as the filesystem to reject traversal into
-   uninitialized submodules or missing/replaced indexed symlinks.
-4. Snapshot affected working files and the ancestor attributes files they need.
-   Point Git at an isolated temporary working tree while retaining its original
-   read-only repository context, so EOL/encoding rules match actual application.
-   Refuse external filters before checks and after the trial; suppress known
-   filter commands during trial writes, including filters introduced by the patch.
-5. Display aligned code panes, syntax, intraline changes and metadata. A patch
-   draft edit invalidates previous review and requires another check.
-6. On Apply, take an application lock, repeat validation and let `still_reviewed`
-   compare the fresh check with the reviewed one: location, branch, effective
-   attributes and file bytes. Files may also be as an earlier patch from this window
-   left them. The fresh check is then what gets applied, verified and committed.
-   The UI also requires the selected repository to equal the reviewed root;
-   every target change invalidates the preview, including while editing a draft.
-7. Save a recovery bundle before invoking Git. Apply without staging or commits;
-   verify output bytes and preserve diagnostic details, including I/O failures.
-8. On Commit, take the application lock again and build a commit plan: the patch's
-   paths that differ from HEAD, new files to add, files ignored by `.gitignore`,
-   files that had local edits before the patch and files changed after Apply. The
-   user confirms the plan when it has warnings; the plan is recomputed under the lock
-   and must match what the user accepted.
-9. Mark new files with `git add --intent-to-add`, then run `git commit --only` with
-   the patch's paths from stdin and the message from a file. Other staged work is
-   untouched. If Git refuses the commit, the intent-to-add marks are removed again.
-10. Push only on request, with a plain `git push` to the configured upstream.
-11. Undo only on request, from the recovery bundle, while every file still is as the apply
-    left it and nothing was committed or staged.
+## Modules
 
-## Boundaries
-
-| Module | Responsibility |
+| Module | Job |
 | --- | --- |
-| `sources.py` | Patch files, ZIP bundles and folders to patches, report order |
-| `patch.py` | Immutable patch, strict paths, supported format inventory |
-| `preview.py` | A patch without a repository that fits: whole files from the bundle, the history or the working files, else its hunks |
-| `binary.py` | Bounded validation of Git binary payloads |
-| `git.py` | Git discovery, shell-free processes, environment, timeouts |
-| `updates.py` | Compares a branch with its server and fast-forwards it |
-| `cancel.py` | Cancellation of reads and their Git processes |
-| `engine.py` | Checks, sandbox preview, repository detection, guarded apply, commit and push |
-| `notes.py` | Delivery report and format-patch commit message parsing |
-| `symbols.py` | Scopes and declarations of one source file, without a compiler |
-| `glance.py` | What the hover card says about a declaration: value, old version, lines around it |
-| `lookup.py` | Declarations and references in the repository with the patch on top |
-| `cleanup.py` | Finds and removes the comments a patch adds |
-| `feedback.py` | Review comments and the messages for the author of a patch |
-| `storage.py` | SQLite preferences/history, legacy import, recovery data |
-| `integration.py` | Per-user Explorer verbs per kind, quoting, removal and old copy cleanup |
-| `desktop.py` | Title bars, Explorer reveal, editor detection and commands |
-| `visualstudio.py` | Opens a file at a line in a running Visual Studio |
-| `diff.py` | Bounded diff alignment and syntax spans |
-| `comparison.py` | One file ready to be shown: diff, colors, outline or formatted Markdown |
-| `helpers.py` | Helper processes for comparisons |
-| `markdown.py` | Markdown to aligned blocks, cleaned HTML and change runs |
-| `formatted.py` | View for formatted comparisons and the edit preview |
-| `theme.py`, `icons.py` | Colors, bundled fonts, style sheet, SVG icon engine |
-| `widgets.py` | Code editor, gutters, synchronized diff panes |
-| `overview.py` | Integrated change scrollbars, cached markers and count rendering |
-| `components.py` | Status bar, switch, number stepper, scan strip, repository picker, file checklist, code tools for the rail, notes and commit views |
-| `hover.py` | The hover card and its timing |
-| `inspector.py` | Inspector pages with declarations and references, and their tabs |
-| `popups.py` | Small windows for review comments |
-| `codetools.py` | Connects a comparison with name lookups and review comments |
-| `dialogs.py` | Settings, About, keyboard shortcuts, new comments and problem dialogs |
-| `history.py` | The list of applied patches |
-| `schedule.py` | Which jobs of the open patches may run at the same time |
-| `keys.py` | All hotkeys and the list in the shortcut window |
-| `jobs.py` | A cancellable background job, and the thread that saves preferences |
-| `review.py` | One patch tab: background jobs, review state, apply, commit and push |
-| `window.py` | Patch tabs, job coordination between tabs, batch actions, settings |
-| `app.py` | Arguments, startup, styling and single-instance handoff |
+| `sources`, `patch`, `binary`, `notes` | Files, ZIPs and folders to patches, strict parsing, delivery reports |
+| `git`, `engine`, `updates` | Git processes, checks, preview, apply, commit, push, undo, fast-forward |
+| `preview` | Patches that do not fit: whole files from the bundle, the history or the working files |
+| `symbols`, `lookup`, `glance` | Scopes, declarations and references without a compiler |
+| `cleanup`, `edits` | Removing new comments, changing the result of a patch |
+| `toolchain`, `solution`, `vcxproj` | Visual Studio installations, `.sln` and `.slnx`, reading and changing projects |
+| `testcopy` | The copy of a repository that a patch is compiled in |
+| `guard`, `builder`, `buildlog`, `hazards` | Memory limit, one build from start to end, output, tables that fill the memory |
+| `feedback` | Messages for the author of a patch |
+| `storage`, `integration`, `desktop`, `visualstudio` | Settings and history, Explorer menu, editors, a running Visual Studio |
+| `diff`, `comparison`, `markdown`, `helpers` | Aligned lines, colors, formatted Markdown, helper processes |
+| `cancel`, `schedule`, `keys`, `util` | Cancelling, which jobs may run together, hotkeys |
+| `theme`, `appearance`, `icons` | Colors of both themes, the choice of the system, SVG icons |
+| `widgets`, `overview`, `formatted`, `hover`, `inspector`, `popups`, `components` | Parts of the window |
+| `review`, `codetools` | One patch tab |
+| `builds`, `buildpage`, `buildview`, `buildsetup` | Build queue, build view and its pages |
+| `window`, `dialogs`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
 
-`patch`, `binary`, `git`, `engine`, `notes`, `sources`, `storage`, `diff`, `markdown`, `symbols`, `lookup`, `glance`, `schedule`, `keys`, `cleanup`, `feedback`, `comparison`, `helpers` and `visualstudio` import no Qt widgets.
+The first eleven rows and `cancel`, `schedule`, `keys` and `util` import no Qt widgets.
 
-Preference connections commit or roll back within a scope and close immediately.
-Related settings are committed together; live UI settings change only after the
-transaction succeeds. Failures remain visible in the status banner and Log tab.
+## A patch in a tab
 
-## Tabs and background jobs
+`Engine.review` checks a patch in an isolated work tree that uses the Git folder of the repository, so line endings, encodings and attributes are the real ones. The result is a `Review` with the exact bytes before and after. `Engine.apply` takes a lock, repeats the check, compares it with the review (`still_reviewed`), saves the recovery ZIP, applies, and compares the result.
 
-Each open patch is a `ReviewTab` with its own review state. Operations that touch
-Git or preferences run one at a time per tab as a `Job` and disable the controls
-that could change their inputs. Before a job starts, the window decides whether it
-may run next to the jobs of other tabs:
+`ReviewTab.view` is the `review`, or else a `Preview` that is only for reading. Code tools ask `view.sides()`, so they work in both. `Engine.landed` finds the commit that once left every file as the patch does. It explains old patches whose files changed again.
 
-| Job | Waits while another tab runs |
+`ReviewTab._doing` names the running step from the click to the end of the chain: `check`, `update`, `test`, `apply`, `build`, `commit`, `push`. `_with_update_check` and `_test_first` stand before the apply. `_chain_end` closes every chain.
+
+## Jobs
+
+Work runs in a `Job`, a thread with a cancel token. `Git.run` registers its process there, so cancelling ends it. `schedule.may_start` decides what may run together:
+
+| Job | Waits for |
 | --- | --- |
-| Write (apply, commit, push) | Any scan, or any job on the same repository |
-| Scan of all saved repositories | Any write, and its turn (see below) |
-| Check of one repository | A write to that repository |
-| Draft parsing | Nothing |
+| Write | Scans, and every job on the same repository |
+| Scan of all repositories | Writes, and its turn behind the patch in front |
+| Check | Writes to the same repository |
+| Build | Writes to the same repository. While it reads files, writes wait for it |
 
-The rules are in `schedule.py`. A scan starts Git for every saved repository, so many at once
-would leave no processor time for the window. The patch in front scans first, then up to
-`CHECK_LANES` others, and a patch the user switches to takes its turn at once. The scans of a bundle share what
-they learned about a repository (`Engine._scan_state`) while its index, branch and configuration stay the same.
-The check that follows asks Git again. Patch all does not use this queue.
+After a write, the other tabs of the repository check again. Review marks stay when every file is as reviewed or as an earlier patch from this window left it. Patch all runs one lane per repository, up to eight at a time.
 
-A commit and a push change no files, so meanwhile the tab can still be read, and names can be looked up
-(`files=False`). A waiting job starts as soon as the blocking job finishes. Window-wide jobs (Git
-discovery, saving settings, Explorer integration) pause all tab jobs.
+Reads are cancelled when a tab closes. Writes are never cancelled, and the window waits for them.
 
-After a tab writes to a repository, every other tab with a review of that
-repository checks again. The window remembers the files each applied patch produced
-(`remember_states`). When every file is as reviewed or as remembered, the review marks
-and confirmation stay; otherwise the review starts over. An Apply that was clicked
-earlier waits in the tab and runs the same comparison inside the engine, so it needs no
-second click. Tabs that found no fitting
-repository scan again, which is how a numbered part becomes ready after the part
-before it is applied. Batch apply, batch commit, batch push and Patch all call the same tab
-methods. `_batch_next` starts up to `BATCH_LANES` tabs, one per repository, and waits for
-each tab's whole apply, commit and push chain before the next patch of that repository.
-During a run no tab scans all repositories, because a scan waits for every write.
+## Builds
+
+`Builds` is a queue that runs one build at a time, because each may use most of the memory. A `Setup` per repository is saved in the setting `builds`. Without one, `Builds.plan` has a proposal: the last configuration of Visual Studio from its `.suo` file, or the release build the projects say most about.
+
+`Builder.run` executes an `Order`:
+
+1. Read the solution and pick the Visual Studio that has its toolsets.
+2. For a test, bring the copy up to date. `Mirror` only writes files that differ, so MSBuild compiles only what changed.
+3. Run MSBuild for each configuration, without a shell, in a `guard.Container`.
+4. Run VMProtect and the program after the build. Not in a test.
+5. Save the report and the log. Paths of the copy are replaced by the real ones.
+
+`Container` is a Windows job object: memory limit, below normal priority, and all programs end with it. The limit is the chosen share of the memory, and at most what is free minus a reserve. `Builder._watch` looks four times a second and ends the build when it uses more, or when the free memory stays under the reserve. The first time, it starts again with one compiler. If that is not enough, the file the compiler named last is the cause, and `hazards` lists the tables that are likely behind it.
+
+`testcopy.leads_outside` finds projects with files outside of the repository. A copy would miss them, so `_build_before_commit` builds the real folder between the apply and the commit.
+
+`ProjectFile` changes a `.vcxproj` by splicing bytes, so everything else in it stays as it is. `Engine.patch_for` turns the changes into a patch for a normal tab.
 
 ## Names in the code
 
-`Workspace` answers from the review and the working folder in a background job. `glance` picks
-what the hover card shows and returns plain data, `hover` paints it. The number of uses comes from a
-second job, so it never delays the card. `CodeTools.age` counts up when a tab gets another review. An
-inspector page compares it with the age of its answer when it is shown and looks the name up again.
-Each page runs its jobs in a slot of its own, so two pages can search at the same time.
-
-## Updates from the server
-
-`updates.py` holds the Git side and knows nothing about Qt. `check` returns an `UpdateState`,
-`forecast` tests the patch against the server's version in a temporary index, and `update`
-fast-forwards or changes nothing.
-
-`MainWindow` keeps one state per repository and shares it between tabs. Quiet background
-checks fill the button in each tab. `ReviewTab._with_update_check` stands before Apply and
-before a commit the user starts: it reuses a result from the last 30 seconds if
-`history_mark` is unchanged, otherwise it asks the server, and then continues, updates or
-asks. `ask_update` shows one question at a time. A batch checks all its repositories first and
-passes one answer on to its tabs.
-
-Checks run in parallel, so each started patch draws a ticket. `may_start` holds back a later
-one for the same repository until the earlier one is through, which keeps patches that build
-on each other in order.
-
-Without the update, `_held` carries the reason and stops the chain after the apply, or before
-the push when only the commit was asked for.
-
-## Names and references
-
-`symbols.CodeFile` masks comments and text with spaces of the same length, so every offset stays
-valid, and finds scopes with one pass over the braces, or the indentation in Python. A name is
-a declaration when the code in front of it reads like a type and the code behind it fits. This
-needs no include paths or project files, which a patch does not come with. The patterns avoid nested
-repetition and long headers are cut, so broken code cannot make them slow.
-
-`lookup.Workspace` answers questions for one review. Files of the patch come from
-`review.after`, all others from the working folder, and `git grep` names the files worth
-reading. Candidates are ranked by the class before `.`, `->` or `::`, the class around the name,
-included headers and distance. A local name stays inside its function.
-
-`CodeTools.run` starts these questions as render-like jobs: they never block a control, and a
-newer question for the same slot cancels the older one. `MainWindow.stop_code_tools` ends them in
-every tab of a repository before something changes its files, because an open file cannot be replaced on
-Windows.
-
-`PeekPopup` keeps the names that were looked up in a patch as steps, like the pages of a browser. A new check
-clears them. Its place is saved in the setting `places`, together with the size of the history.
-
-The scopes for the bar above the code are computed together with the comparison. If that fails,
-the bar stays empty and the comparison is shown.
-
-## Changing the patch
-
-An edit and the removal of comments share one path: `rebuild_files` generates the sections of the
-changed files again, the result is reviewed, and it has to produce exactly the wanted bytes and leave
-all other files as they were. Only then is the patch saved. A file that no longer differs from
-the working folder leaves the patch. A patch opened from the history has no file, so its changes stay in the
-window until **Save copy**.
-
-`cleanup.py` takes a comment for new when its lines are new, and no removed comment with the same or a
-similar text is left to match it with.
-
-## Closing during work
-
-Every `Job` carries a `cancel.Token`. Its thread publishes the token in a context variable,
-`Git.run` registers its process there, and loops over files call `cancel.check()`.
-Cancelling kills the processes and raises `Cancelled`, which derives from `BaseException` so
-error handlers do not swallow it. `ReviewTab.must_finish` tells whether work is vital. If not,
-the window detaches the job (`_retire`), closes the tab at once and keeps writes to that
-repository waiting until the job has ended. A queued apply keeps the window open, because it
-would be lost otherwise. An apply that still waits for the server keeps the window open for
-the first try only.
-
-`_missing_file` answers a scan without starting Git when a changed file exists in the
-repository under neither of its names.
-
-## Commits and pushes from other programs
-
-`MainWindow` calls `ReviewTab.look_outside` when the window becomes active and every 1.5
-seconds. The timer only compares `history_mark`, the times and sizes of HEAD, its log and the
-branch files, so it starts no Git process while nothing happens. After a change,
-`Engine.progress` runs as a quiet background read. A patch counts as committed when HEAD moved
-on the same branch, a commit since the apply touched the patch's files, and either nothing of
-them is left to commit or HEAD contains the patch. It counts as pushed when the upstream is
-missing no commit. The tab then takes the same stage as after its own commit or push. Nothing
-is committed or pushed because of this check; both still need a click.
-
-The setting `commit_elsewhere` lists repositories where Patch2Repo only applies.
-`MainWindow.commits_elsewhere` compares them by `path_key`. For these, `ReviewTab.apply` does
-not start the commit chain, and `offers_commit` keeps them out of the main button and Commit all.
-`ReviewTab.go_through` is the exception for one patch. It sets `_through` for this run and uses the
-same chain, so every check of apply, commit and push still applies.
-
-## Visual Studio
-
-`devenv.exe /edit` hands the file to a running instance and drops the line. `visualstudio.py`
-therefore looks up the instances in the running object table of Windows and calls their automation
-interface with ctypes: open the file, go to the line, bring the window to the front. It prefers the
-instance whose solution lies in the repository, waits up to four seconds while Visual Studio is busy, and
-runs in a background job. Without a running instance, or when a step fails, the command line is used.
-
-## Review flow in a tab
-
-Rendering a file comparison runs in
-separate render jobs that never block the UI. Each render carries a generation
-number and the review it was built from; results for a stale generation or a
-replaced review are dropped. After a file renders, the next visible file is
-prefetched into the eight-entry cache, so the next file is usually instant.
-
-Review progress is per file: a file counts as reviewed when every change block has
-been shown or the user marks it. Progress resets on every check, patch load and
-settings change. Apply needs the acknowledgment box. The user ticks it, or the opt-in
-switch in Settings, Commit ticks it once every file is marked. Nothing
-is written before the user clicks Apply or presses its shortcut.
-
-Notes are read once when a patch file is opened. A `__README.html` next to the
-patch is used only when its embedded report names the patch file. Report text is
-shown as escaped plain text with `code` spans. `Source.plain` keeps what the patch says about
-itself, so `use_reports` can be switched while patches are open.
-
-The report format belongs to the [code-patcher](https://github.com/flowden-dev/skills/blob/main/docs/code-patcher.md)
-skill. `notes.py` reads the JSON in the `report-data` script element and ignores fields it
-does not know. The [field list](https://github.com/flowden-dev/skills/blob/main/skills/code-patcher/SKILL.md#fields)
-describes the data.
-
-## Layout of the window
-
-`MainWindow` has the rail at the left edge and one line with the tabs and **Patch all** at the top. The rail
-holds the menu, the history and between them `rail_tools`, a stack with the `palette_bar` of every tab. The
-tab in front decides which one is shown, and a closed tab takes its own with it.
-
-A `ReviewTab` has the sidebar (repository, patch, files), the pages, the bar with the change buttons and the
-main button, and the status bar. What belongs to the comparison only, `view_bar` and `steps_bar`, is hidden on
-the other pages. `_update_finish` shows either the main button or **Close**, never both.
-
-`SettingsDialog` has no Save button. `MainWindow.settings` compares `values()` from before and after, and
-saves in one transaction when something changed. A field that does not work, such as a wrong Git path, keeps its old value
-and is named in the status bar, so it never costs the other changes.
-
-## Reading a patch that does not fit
-
-`ReviewTab.view` is what the comparison shows: the `review`, or else the `preview`. Only a `review` can be
-marked, edited or applied, so a `preview` never leads to a write. A patch that is already committed uses the
-review from `Engine.pick_up` as its preview. Every other one gets a `Preview`, which looks a file up on a
-worker thread when it is opened.
-
-The order is: a copy from `changed-files` whose Git object name is in the patch, a version from the object
-store of a saved repository (`cat-file --batch-check` once per repository), another copy from
-`changed-files`, and the working file of the selected repository. The second side always follows from the
-hunks, and a file that disagrees with them is not used. What is left are `Part`s, drawn by `render_parts`.
-
-## Status and progress
-
-Each tab ends with a `StatusBanner`; the start page has its own. A message with the tone
-`busy` starts its animation and any other message ends it. Remarks during a running job,
-such as a refused close, go through `note` and give way to the running message after a
-moment, so they never stop the animation. `set_background` names work beside the message,
-such as an update check, and turns the same circle. The bar shows `brief(text)`, the first
-sentence without its period, and keeps the whole text in the tooltip.
-
-A patch that does not fit is often made for a newer version. While an update check for its
-repository runs, `ReviewTab._mismatch` keeps the result back and the status stays `busy`.
-`updates_changed` or `update_check_ended` shows it, whichever ends the check.
-
-`ReviewTab._doing` names the running step from the click until the chain ends. The main
-button and the step list read it, so a chain never looks finished between two steps.
-
-## Formatted Markdown
-
-`markdown.py` parses both sides with markdown-it-py, whose tokens carry source line
-ranges, and splits them into blocks: one per paragraph, heading, list item, table or
-code block. Lines without a visible form, such as link definitions, get a block of their
-own, so every line with content belongs to exactly one block. Blocks are compared by
-source text, never by their formatted look. A pair that differs only in the source is
-shown as source.
-
-The parser's HTML passes a cleaner that rebuilds it from a small set of tags, closes
-everything it opens and shows anything else as text. Image paths are resolved inside
-the repository with the same checks as patch paths. Remote addresses are never requested.
-
-`formatted.py` fills one Qt table with a row per block, so both sides stay aligned at any
-width. If markup still produced a different number of rows, the blocks are shown as
-source. The plain and the formatted view implement the same change navigation, and
-switching carries over visited changes only when all of their lines were visited.
-
-Editing always works on the plain text. The preview is derived from it and never written
-back, so lines the user does not touch keep their exact bytes.
-
-## Safety contract
-
-No reset, stash, merge commit, rebase, amend, force push, partial apply, automatic
-reversal, undo over newer work, whitespace repair, permissive ownership override or three-way fallback. The
-branch only moves by a commit or a fast-forward the user asked for. Apply never
-stages or commits. Commit and push happen only on a user action; a commit names the
-patch's paths explicitly, so other staged work is never included. Git is
-responsible for hunk semantics. The Python parser is an additional inventory
-and path-safety gate, never a replacement patch engine. Original patch bytes
-are passed on stdin, so replacing the downloaded file cannot change a review.
-
-Display encoding never changes application bytes. Git's configured working-file
-conversions are reflected in the before/after byte snapshots; no extra Python
-normalization is applied to working files.
-Git-format patches (including one format-patch email), binary patches, additions,
-deletions and ordinary renames/copies are supported. Unsupported input is
-refused explicitly; see the user guide for limits. A clean Git check establishes
-textual compatibility, not whether new program behavior is correct.
-
-The application lock coordinates this program's instances; it cannot lock an
-IDE or every external Git client. Revalidation narrows the external edit race,
-post-apply verification detects discrepancies, and recovery copies preserve the
-pre-apply files. A disk failure or an external edit during Git's final write
-cannot be made fully transactional by a desktop wrapper. No automatic rollback
-is attempted because that could overwrite a newer external edit.
+`symbols.CodeFile` masks comments and strings, then finds scopes and declarations by their shape. It needs no include paths, which a patch does not come with. `lookup.Workspace` answers from the files of the patch and, with `git grep`, from the rest of the repository. Candidates are ranked by class, scope, includes and distance.
 
 ## A window that never waits
 
-Python runs one thread at a time. Comparing and coloring a large file in a thread therefore makes the window
-stutter, no matter how the thread is started. These rules keep it fluent:
+- Comparisons run in helper processes, because a busy Python thread makes the window stutter. If they end, the same function runs in a thread.
+- Editors color only the lines on screen.
+- `MainWindow.writer` saves settings and history on one thread.
+- `engine.together` asks Git independent questions at the same time.
+- Containers are added to their parent before they are filled, because Qt works out styles again whenever a widget moves.
 
-- `helpers.py` starts one or two processes with the window. `helpers.compare` sends them the bytes of a file and
-  gets plain tuples in small blocks back. The file on screen goes before work ahead of time (`Turn`). When a
-  helper ends or cannot start, the same function runs in the thread that asked, so nothing depends on them.
-- Editors color only the lines on screen, while painting. The Patch tab gets its text when it is opened.
-- `MainWindow.writer` saves preferences, history and comments in order on one thread. Whoever reads them back in a
-  job calls `settle` first. Closing waits until everything is saved.
-- `engine.together` asks Git independent questions at the same time, because starting a program takes long on
-  Windows. It is only for reads, and errors come in the order of the questions.
-- The history opens empty and is filled by jobs: the entries, the recovery copies of earlier versions, commits
-  from other programs. The files of an entry are read when it is selected.
-- Containers are added to their parent before they are filled. Qt works out the styles of everything
-  inside a widget again whenever the widget gets a new parent.
-- `sys.setswitchinterval` is one millisecond, so a busy thread hands over sooner. Windows would cut less to
-  zero. `shorten_waits` makes it keep such short waits exactly.
+## Themes
 
-The entry point of the packaged app answers `--helper` before it loads Qt.
-
-## Efficiency
-
-Read touched files and their attribute inputs, not entire repositories. Scan at most four saved repos
-at once, move Git and diff work off the UI thread, cache and prefetch render data,
-bound patch/file/output sizes, and cap expensive alignment and syntax work. File lists and editors remain native Qt controls; no embedded web
-runtime or remote service is required.
-
-Diff scrolling uses a reentrancy guard around synchronization, not signal
-blocking on Qt scrollbars. Qt's own viewport scroll and repaint notifications
-must run for both horizontal and vertical movement. Clamping the shorter pane
-does not feed its value back into the longer pane.
-
-The confirm, commit, push and close options are persisted immediately and roll back on save
-failure. Push needs a commit, so `linked_options` switches the two together. The close
-option removes a tab only when the patch is committed, its branch has nothing left to push
-and the tab is idle, and closes the window only when no tabs or loads remain. The last open
-patch of a report with required to-do items stays open to show them, unless `stay_for_notes` is off.
-
-## Patches that are already applied
-
-`Engine.review` raises `AlreadyApplied` when only the reverse check succeeds. The tab then
-calls `Engine.pick_up`, which copies the current files to a temporary folder, reverses the
-patch there and returns a normal review plus its commit plan. It compares the rebuilt files
-with HEAD to find edits from before the patch. A temporary index loaded from HEAD shows
-whether the last commit already contains the patch; if so, there is nothing to offer. The
-repository, its index and its object store are only read.
-
-## Change overview and counts
-
-`overview.py` derives immutable marker runs and change blocks from the aligned
-Rendered lines. Gap rows never add to line counts. Both editors share one map
-model; each caches and deduplicates its pixel rectangles until the file or rail
-size changes. The overview subclasses QScrollBar and replaces each editor's
-vertical scrollbar. Qt retains native thumb dragging and wheel handling; markers
-are painted over the native track/handle. A clear strip on the thumb's left edge
-allows dragging even when a marker overlaps it. Style geometry is queried once
-per paint/hit-test pass, not for every marker. Scrolling reuses cached rectangles.
-
-Marker/track navigation reuses DiffView's synchronized jump path while preserving
-horizontal positions. Wheel events must not be forwarded back to the viewport:
-QAbstractScrollArea already forwards them to its scrollbar. Both horizontal
-scrollbars reserve equal height so unequal line widths cannot misalign the panes.
-
-Toolbar badges and file-list counts come from the validated patch inventory. Marker
-tooltips describe the visible comparison, which can differ for byte-only/EOL
-changes. Limited previews do not fabricate locations. A delegate paints two
-count colors without allocating widgets per file; ordinary cell text remains
-available for accessibility. Overview controls expose accessible names and
-keyboard navigation.
+`theme.C` holds the colors in use, and `theme.use` swaps them. Widgets read `C` while they paint. Colors that are stored in text, such as syntax colors, are made for the dark theme and go through `theme.shown`. Labels with colors in their text are rewritten by `Appearance`.

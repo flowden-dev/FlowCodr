@@ -1,9 +1,9 @@
 from conftest import run
 from PySide6.QtCore import Qt
 
-from patch2repo.review import TAB_SOURCE
-from patch2repo.storage import Store
-from patch2repo.window import MainWindow
+from flowcodr.review import TAB_SOURCE
+from flowcodr.storage import Store
+from flowcodr.window import MainWindow
 
 
 def make_window(qtbot, tmp_path, repo, patch, more=(), name="sample.patch"):
@@ -122,8 +122,8 @@ def test_recheck_failed_after_file_edit_clears_apply(qtbot, tmp_path, repo, patc
 
 
 def test_longer_diff_pane_can_scroll_past_shorter_pane(qtbot):
-    from patch2repo.diff import Line, Rendered
-    from patch2repo.widgets import DiffView
+    from flowcodr.diff import Line, Rendered
+    from flowcodr.widgets import DiffView
 
     view = DiffView()
     qtbot.addWidget(view)
@@ -138,8 +138,8 @@ def test_longer_diff_pane_can_scroll_past_shorter_pane(qtbot):
 
 
 def test_patch_still_opens_when_git_is_missing(qtbot, tmp_path, patch, monkeypatch):
-    from patch2repo import window as module
-    from patch2repo.git import GitError
+    from flowcodr import window as module
+    from flowcodr.git import GitError
 
     def missing(*_):
         raise GitError("Git is missing")

@@ -7,10 +7,10 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 from test_ui import make_window, ready
 
-from patch2repo.notes import REPORT_NAME
-from patch2repo.patch import Patch
-from patch2repo.storage import Store
-from patch2repo.window import MainWindow, natural_key
+from flowcodr.notes import REPORT_NAME
+from flowcodr.patch import Patch
+from flowcodr.storage import Store
+from flowcodr.window import MainWindow, natural_key
 
 
 def two_file_patch(repo) -> Patch:

@@ -3,8 +3,8 @@ from pathlib import Path
 import pytest
 from conftest import run
 
-from patch2repo import feedback
-from patch2repo.feedback import (
+from flowcodr import feedback
+from flowcodr.feedback import (
     Remark,
     Subject,
     dump_remarks,
@@ -17,7 +17,7 @@ from patch2repo.feedback import (
     remarks_message,
     without_folders,
 )
-from patch2repo.patch import Patch
+from flowcodr.patch import Patch
 
 KNOWN = ["src/hub.cpp", "src/ui/main.cpp", "tools/main.cpp", "app/run.py", "größe/ü x.cpp"]
 

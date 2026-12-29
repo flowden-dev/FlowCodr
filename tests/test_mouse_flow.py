@@ -9,13 +9,13 @@ from PySide6.QtWidgets import QApplication, QLabel
 from test_review_workflow import two_file_patch, wait_idle
 from test_ui import make_window, ready
 
-from patch2repo.components import SearchField, primary_text
-from patch2repo.dialogs import SettingsDialog, ShortcutsDialog
-from patch2repo.integration import MENU_TEXT
-from patch2repo.keys import shortcut_columns
-from patch2repo.notes import REPORT_NAME
-from patch2repo.theme import stylesheet
-from patch2repo.window import OPTIONS
+from flowcodr.components import SearchField, primary_text
+from flowcodr.dialogs import SettingsDialog, ShortcutsDialog
+from flowcodr.integration import MENU_TEXT
+from flowcodr.keys import shortcut_columns
+from flowcodr.notes import REPORT_NAME
+from flowcodr.theme import stylesheet
+from flowcodr.window import OPTIONS
 
 LEFT = Qt.MouseButton.LeftButton
 
@@ -186,7 +186,7 @@ def test_edit_comes_before_reviewed(qtbot, tmp_path, repo, patch):
 def test_button_texts_have_no_mnemonic_marker():
     texts = [primary_text(commit, push) for commit in (False, True) for push in (False, True)]
     assert texts == ["Apply patch", "Apply patch", "Apply and commit", "Apply, commit and push"]
-    assert MENU_TEXT == "Open with Patch2Repo"
+    assert MENU_TEXT == "Open with FlowCodr"
 
 
 def test_settings_have_the_switches_of_the_menu(qtbot, tmp_path, repo, patch):

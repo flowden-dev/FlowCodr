@@ -4,12 +4,12 @@ from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QLabel, QMessageBox
 from test_ui import make_window, ready
 
-from patch2repo.dialogs import SettingsDialog
-from patch2repo.diff import Line, Rendered
-from patch2repo.engine import Applied
-from patch2repo.patch import PatchError
-from patch2repo.widgets import DiffView
-from patch2repo.window import MainWindow
+from flowcodr.dialogs import SettingsDialog
+from flowcodr.diff import Line, Rendered
+from flowcodr.engine import Applied
+from flowcodr.patch import PatchError
+from flowcodr.widgets import DiffView
+from flowcodr.window import MainWindow
 
 
 @pytest.mark.parametrize("side", ["left", "right"])

@@ -8,11 +8,11 @@ from test_mouse_flow import report
 from test_review_workflow import two_file_patch, wait_idle
 from test_ui import make_window, ready
 
-from patch2repo.dialogs import ShortcutsDialog
-from patch2repo.history import HistoryDialog
-from patch2repo.keys import shortcut_columns
-from patch2repo.review import TAB_COMMIT, TAB_COMPARE, TAB_NOTES
-from patch2repo.window import KEYS
+from flowcodr.dialogs import ShortcutsDialog
+from flowcodr.history import HistoryDialog
+from flowcodr.keys import shortcut_columns
+from flowcodr.review import TAB_COMMIT, TAB_COMPARE, TAB_NOTES
+from flowcodr.window import KEYS
 
 LEFT = Qt.MouseButton.LeftButton
 
@@ -161,7 +161,7 @@ def test_close_goes_to_the_next_patch_and_then_leaves(qtbot, tmp_path, repo, pat
     qtbot.waitUntil(lambda: window.tabs() == [first])
     assert window.isVisible()
     first._controls()
-    assert "Patch2Repo" in first.finish_button.toolTip()
+    assert "FlowCodr" in first.finish_button.toolTip()
     qtbot.keyClick(window, Qt.Key.Key_Q, Qt.KeyboardModifier.ControlModifier)
     qtbot.waitUntil(lambda: not window.isVisible())
 

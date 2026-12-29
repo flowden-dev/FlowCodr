@@ -9,12 +9,12 @@ from conftest import run
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QLabel, QPushButton
 
-from patch2repo import cancel
-from patch2repo.dialogs import UpdateDialog
-from patch2repo.review import TAB_COMPARE
-from patch2repo.storage import Store
-from patch2repo.updates import Incoming, UpdateState, check
-from patch2repo.window import MainWindow
+from flowcodr import cancel
+from flowcodr.dialogs import UpdateDialog
+from flowcodr.review import TAB_COMPARE
+from flowcodr.storage import Store
+from flowcodr.updates import Incoming, UpdateState, check
+from flowcodr.window import MainWindow
 
 LINES = [f"line {i}\n" for i in range(60)]
 CHAIN = ("commit_after_apply", "push_after_commit")
@@ -369,8 +369,8 @@ def test_checks_can_be_switched_off_for_one_repository(qtbot, tmp_path, team, op
         asked.append(root.name)
         return real(engine, root, prompts)
 
-    monkeypatch.setattr("patch2repo.window.check_updates", spy)
-    monkeypatch.setattr("patch2repo.review.check_updates", spy)
+    monkeypatch.setattr("flowcodr.window.check_updates", spy)
+    monkeypatch.setattr("flowcodr.review.check_updates", spy)
     other = Team(tmp_path, "tool")
     patches = [("a", team.patch({5: "patched"})), ("b", other.patch({7: "tool"}, "other.txt"))]
     run(other.repo, "mv", "main.txt", "renamed.txt")
@@ -738,8 +738,8 @@ def test_closing_during_a_check(qtbot, team, opened, monkeypatch):
     window = opened([("p", team.patch({5: "patched"}))], [team])
     tab = window.current_tab()
     window._update_states.clear()
-    monkeypatch.setattr("patch2repo.window.check_updates", endless)
-    monkeypatch.setattr("patch2repo.review.check_updates", endless)
+    monkeypatch.setattr("flowcodr.window.check_updates", endless)
+    monkeypatch.setattr("flowcodr.review.check_updates", endless)
     window.look_for_updates(team.repo, force=True)
     qtbot.wait(30)
     tab.ack.setChecked(True)
@@ -755,7 +755,7 @@ def test_closing_during_a_check(qtbot, team, opened, monkeypatch):
 
 def test_a_background_check_never_keeps_the_window_open(qtbot, team, opened, monkeypatch):
     window = opened([("p", team.patch({5: "patched"}))], [team])
-    monkeypatch.setattr("patch2repo.window.check_updates", endless)
+    monkeypatch.setattr("flowcodr.window.check_updates", endless)
     window.look_for_updates(team.repo, force=True)
     qtbot.wait(30)
     assert window.close()
@@ -766,7 +766,7 @@ def test_closing_a_tab_during_its_check(qtbot, team, opened, monkeypatch):
     window = opened(patches, [team])
     first, second = window.tabs()
     window._update_states.clear()
-    monkeypatch.setattr("patch2repo.review.check_updates", endless)
+    monkeypatch.setattr("flowcodr.review.check_updates", endless)
     for tab in (first, second):
         tab.ack.setChecked(True)
         tab.apply()
@@ -881,7 +881,7 @@ def slow_server(monkeypatch):
         assert answer.wait(20)
         return check(*args, **kwargs)
 
-    monkeypatch.setattr("patch2repo.window.check_updates", slow)
+    monkeypatch.setattr("flowcodr.window.check_updates", slow)
     yield answer
     answer.set()
 

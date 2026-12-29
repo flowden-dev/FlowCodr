@@ -11,12 +11,12 @@ from PySide6.QtWidgets import QApplication
 from test_mouse_flow import report
 from test_ui import make_window, ready
 
-from patch2repo import icons
-from patch2repo import window as module
-from patch2repo.components import EmptyState, StatusBanner
-from patch2repo.engine import CommitError, Engine
-from patch2repo.storage import Store
-from patch2repo.window import RAIL_WIDTH
+from flowcodr import icons
+from flowcodr import window as module
+from flowcodr.components import EmptyState, StatusBanner
+from flowcodr.engine import CommitError, Engine
+from flowcodr.storage import Store
+from flowcodr.window import RAIL_WIDTH
 
 LEFT = Qt.MouseButton.LeftButton
 

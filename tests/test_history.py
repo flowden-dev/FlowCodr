@@ -13,9 +13,9 @@ from test_finish import applied
 from test_review_workflow import two_file_patch, wait_idle
 from test_ui import make_window, ready
 
-from patch2repo.components import FileRow
-from patch2repo.history import SEARCHED, HistoryDialog, fate
-from patch2repo.storage import HistoryEntry, Store
+from flowcodr.components import FileRow
+from flowcodr.history import SEARCHED, HistoryDialog, fate
+from flowcodr.storage import HistoryEntry, Store
 
 
 @pytest.fixture
@@ -128,7 +128,7 @@ def test_recovery_copies_of_earlier_versions_come_in_later(qtbot, window, patch)
 
 
 def test_the_import_can_be_interrupted(qtbot, window, patch, monkeypatch):
-    from patch2repo import storage
+    from flowcodr import storage
 
     folder = window.store.folder / "backups"
     folder.mkdir(exist_ok=True)
@@ -182,7 +182,7 @@ def test_the_size_is_kept(qtbot, window):
 
 
 def test_many_files_stay_readable(qtbot):
-    from patch2repo.components import FileList
+    from flowcodr.components import FileList
 
     files = FileList()
     qtbot.addWidget(files)
@@ -193,3 +193,15 @@ def test_many_files_stay_readable(qtbot):
     files.show()
     files.grab()
     assert files.count() == 2
+
+
+def test_an_undo_goes_on_when_the_history_is_closed(qtbot, window, repo):
+    tab = window.current_tab()
+    applied(qtbot, window, tab)
+    window.close_tab(tab)
+    dialog = open_history(qtbot, window)
+    dialog._undo()
+    dialog.reject()
+    dialog.deleteLater()
+    qtbot.waitUntil(window.idle, timeout=10000)
+    assert run(repo, "status", "--porcelain") == b""

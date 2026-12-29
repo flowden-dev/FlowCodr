@@ -2,7 +2,7 @@ import time
 
 import pytest
 
-from patch2repo.symbols import CodeFile, chain, clean_comment, family, is_keyword, outline
+from flowcodr.symbols import CodeFile, chain, clean_comment, family, is_keyword, outline
 
 HEADER = """#pragma once
 

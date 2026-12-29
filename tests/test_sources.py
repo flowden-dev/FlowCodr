@@ -6,9 +6,9 @@ import zipfile
 
 import pytest
 
-from patch2repo.notes import REPORT_NAME, report_order
-from patch2repo.patch import PatchError
-from patch2repo.sources import MAX_SOURCES, expand
+from flowcodr.notes import REPORT_NAME, report_order
+from flowcodr.patch import PatchError
+from flowcodr.sources import MAX_SOURCES, expand
 
 PATCH = (
     b"diff --git a/hello.cpp b/hello.cpp\n--- a/hello.cpp\n+++ b/hello.cpp\n"

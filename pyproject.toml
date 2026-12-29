@@ -3,15 +3,15 @@ requires = ["setuptools>=77,<85"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "patch2repo"
-version = "1.11.0"
-description = "Review Git patches, ZIP bundles and folders side by side against your working files, apply them safely and commit them from one window."
+name = "flowcodr"
+version = "2.0.0"
+description = "Review patches, test them with Visual Studio, then apply, commit and push them from one window."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "MIT"
-authors = [{name = "Patch2Repo contributors"}]
+authors = [{name = "FlowCodr contributors"}]
 dependencies = ["PySide6-Essentials==6.8.3", "Pygments==2.21.0", "markdown-it-py==4.4.0"]
-keywords = ["git", "patch", "diff", "code-review", "commit", "windows", "qt"]
+keywords = ["git", "patch", "diff", "code-review", "visual-studio", "msbuild", "cpp", "windows", "qt"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Operating System :: Microsoft :: Windows",
@@ -21,22 +21,22 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/flowden-dev/Patch2Repo"
-Issues = "https://github.com/flowden-dev/Patch2Repo/issues"
-Changelog = "https://github.com/flowden-dev/Patch2Repo/blob/main/CHANGELOG.md"
+Homepage = "https://github.com/flowden-dev/FlowCodr"
+Issues = "https://github.com/flowden-dev/FlowCodr/issues"
+Changelog = "https://github.com/flowden-dev/FlowCodr/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
 dev = ["pytest==8.4.2", "pytest-qt==4.5.0", "ruff==0.17.4", "build==1.6.1"]
 packaging = ["pyinstaller==6.22.3"]
 
 [project.gui-scripts]
-patch2repo = "patch2repo.app:main"
+flowcodr = "flowcodr.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.setuptools.package-data]
-patch2repo = ["resources/*", "resources/fonts/*"]
+flowcodr = ["resources/*", "resources/fonts/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

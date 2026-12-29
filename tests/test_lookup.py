@@ -1,9 +1,9 @@
 import pytest
 from conftest import run
 
-from patch2repo import cancel, lookup
-from patch2repo.lookup import Place, Workspace, added_lines, source_text
-from patch2repo.patch import Patch
+from flowcodr import cancel, lookup
+from flowcodr.lookup import Place, Workspace, added_lines, source_text
+from flowcodr.patch import Patch
 
 FILES = {
     "src/hub.hpp": (

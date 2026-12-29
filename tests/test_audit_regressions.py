@@ -3,10 +3,10 @@ from conftest import run
 from PySide6.QtWidgets import QMessageBox
 from test_ui import make_window, ready
 
-from patch2repo.diff import render
-from patch2repo.engine import ApplyError, FileState
-from patch2repo.patch import Patch, PatchError
-from patch2repo.review import TAB_SOURCE
+from flowcodr.diff import render
+from flowcodr.engine import ApplyError, FileState
+from flowcodr.patch import Patch, PatchError
+from flowcodr.review import TAB_SOURCE
 
 ADDITION = (
     b"diff --git a/new.txt b/new.txt\nnew file mode 100644\n"
@@ -215,7 +215,7 @@ def test_attributes_changed_during_backup_block_write(engine, repo, monkeypatch)
 
 
 def test_unicode_controls_have_visible_labels_in_qt(qtbot):
-    from patch2repo.widgets import DiffView
+    from flowcodr.widgets import DiffView
 
     view = DiffView()
     qtbot.addWidget(view)
@@ -252,7 +252,7 @@ def test_unrepresentable_patch_source_is_read_only(qtbot, tmp_path, repo, patch,
 
 
 def test_render_failure_clears_stale_code_and_apply(qtbot, tmp_path, repo, patch, monkeypatch):
-    from patch2repo import comparison as module
+    from flowcodr import comparison as module
 
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)

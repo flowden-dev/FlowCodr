@@ -19,23 +19,25 @@ os.environ.setdefault(
     f"offscreen:configfile={os.path.relpath(Path(__file__).with_name('demo-screen.json'))}",
 )
 os.environ.setdefault("QT_SCALE_FACTOR", "2")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from PySide6.QtCore import QPoint, QRectF, Qt, QTimer
+from cpp_project import install_studio, project_text, solution_text
+from PySide6.QtCore import QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QApplication
 
-from patch2repo import cleanup
-from patch2repo.app import configure
-from patch2repo.components import ROLE_LABEL, mono
-from patch2repo.dialogs import CleanupDialog, SettingsDialog, ShortcutsDialog, UpdateDialog
-from patch2repo.engine import Engine
-from patch2repo.history import HistoryDialog
-from patch2repo.keys import shortcut_columns
-from patch2repo.storage import HistoryEntry, Store
-from patch2repo.theme import C
-from patch2repo.updates import Incoming, UpdateState
-from patch2repo.window import TAB_COMMIT, TAB_NOTES, MainWindow
+from flowcodr import guard
+from flowcodr.app import configure
+from flowcodr.builder import Setup
+from flowcodr.buildpage import PAGE_OUTPUT, PAGE_PROJECT, PAGE_SETUP
+from flowcodr.components import ROLE_LABEL, mono
+from flowcodr.dialogs import SettingsDialog
+from flowcodr.history import HistoryDialog
+from flowcodr.storage import HistoryEntry, Store
+from flowcodr.theme import C
+from flowcodr.vcxproj import SETTINGS
+from flowcodr.window import TAB_NOTES, MainWindow
 
 FILES = {
     "src/ring_buffer.hpp": """#pragma once
@@ -334,6 +336,107 @@ def pack(folder: Path, target: Path) -> int:
 ''',
 }
 
+# a Visual Studio solution for the pictures of the builds
+VIEWER = {
+    "frame-viewer.sln": solution_text(("viewer", "render")),
+    "viewer/viewer.vcxproj": project_text("viewer", ["main.cpp", "Window.cpp"]),
+    "render/render.vcxproj": project_text("render", ["Renderer.cpp", "FrameClock.cpp"]),
+    "viewer/main.cpp": """#include "Window.hpp"
+
+int main() {
+    Window window(1280, 720);
+    return window.run();
+}
+""",
+    "viewer/Window.hpp": """#pragma once
+
+class Window {
+public:
+    Window(int width, int height);
+    int run();
+};
+""",
+    "viewer/Window.cpp": '#include "Window.hpp"\n\nint Window::run() { return 0; }\n',
+    "render/FrameClock.hpp": """#pragma once
+
+#include <chrono>
+
+class FrameClock {
+public:
+    using Time = std::chrono::steady_clock::time_point;
+
+    // sleeps until the next frame is due
+    void waitFor(double framesPerSecond);
+    double seconds() const;
+
+private:
+    Time last{};
+};
+""",
+    "render/FrameClock.cpp": """#include "FrameClock.hpp"
+
+#include <thread>
+
+// TAKE_TIME(4)
+void FrameClock::waitFor(double framesPerSecond) {
+    const std::chrono::duration<double> frame(1.0 / framesPerSecond);
+    std::this_thread::sleep_until(last + frame);
+    last = std::chrono::steady_clock::now();
+}
+
+double FrameClock::seconds() const {
+    return std::chrono::duration<double>(last.time_since_epoch()).count();
+}
+""",
+    "render/Renderer.hpp": """#pragma once
+
+#include "FrameClock.hpp"
+
+class Renderer {
+public:
+    void draw();
+    int frames() const { return drawn; }
+
+private:
+    FrameClock clock;
+    int drawn = 0;
+};
+""",
+    "render/Renderer.cpp": """#include "Renderer.hpp"
+
+#include <cmath>
+
+static void clear();
+static void present();
+
+void Renderer::draw() {
+    clear();
+    ++drawn;
+    present();
+}
+""",
+}
+VIEWER_CHANGED = {
+    "render/Renderer.cpp": VIEWER["render/Renderer.cpp"].replace(
+        "    ++drawn;\n    present();\n",
+        "    ++drawn;\n"
+        "    // the display shows no more than this\n"
+        "    clock.wait(kTargetFps);\n"
+        "    present();\n",
+    ),
+}
+VIEWER_FIXED = {
+    "render/Renderer.cpp": VIEWER_CHANGED["render/Renderer.cpp"]
+    .replace("static void clear();", "constexpr double kTargetFps = 60.0;\n\nstatic void clear();")
+    .replace("clock.wait(", "clock.waitFor("),
+}
+MISTAKES = {
+    "Renderer.cpp": [
+        ["clock.wait(", "error C2039", "'wait': is not a member of 'FrameClock'"],
+        ["wait(kTargetFps", "error C2065", "'kTargetFps': undeclared identifier"],
+    ]
+}
+
 REPORT = {
     "schema": 1,
     "title": "Thread-safe ring buffer and cleaner asset packs",
@@ -423,7 +526,7 @@ def make_repo(folder: Path, name: str, files: dict) -> Path:
     for path, text in files.items():
         target = repo / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        target.write_bytes(text.encode("utf-8"))
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "sample")
     return repo
@@ -433,7 +536,7 @@ def changed_patch(repo: Path, changes: dict) -> bytes:
     for path, text in changes.items():
         target = repo / path
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(text, encoding="utf-8")
+        target.write_bytes(text.encode("utf-8"))
     git(repo, "add", "-N", ".")
     data = git(repo, "diff", "--binary")
     git(repo, "reset", "-q")
@@ -458,277 +561,267 @@ def build(folder: Path):
         archive.writestr("01-sensor-hub.patch", changed_patch(hub, CHANGED))
         archive.writestr("02-asset-packer.patch", changed_patch(packer, PACKER_CHANGED))
     others = [make_repo(folder / "dev", n, {"README.md": f"# {n}\n"}) for n in OTHER_REPOS]
-    return hub, packer, bundle, others
+    viewer = make_repo(folder / "dev", "frame-viewer", VIEWER)
+    broken = folder / "downloads" / "frame-viewer.patch"
+    broken.write_bytes(changed_patch(viewer, VIEWER_CHANGED))
+    return hub, packer, viewer, bundle, broken, others
 
 
-def main():
+class Patcher:
+    """Replaces something for good, because the script ends afterwards."""
+
+    @staticmethod
+    def setattr(target, name, value):
+        setattr(target, name, value)
+
+
+class Stage:
+    """A window with sample repositories, and the pictures taken of it."""
+
+    def __init__(self, app, output: Path, folder: Path):
+        self.app, self.output, self.folder = app, output, folder
+        self.shots: list[Path] = []
+        (self.hub, self.packer, self.viewer, self.bundle, self.broken, others) = build(folder)
+        self.store = Store(folder / "settings")
+        for repo in (*others[:3], self.packer, self.hub, self.viewer, *others[3:]):
+            self.store.remember(repo)
+        self.store.set("font_size", 11)
+        self.window = MainWindow(self.store, [])
+        self.window.resize(1440, 860)
+        self.window.show()
+
+    def wait(self, ready, seconds: float = 40):
+        deadline = time.monotonic() + seconds
+        while not ready():
+            if time.monotonic() > deadline:
+                raise TimeoutError("The window did not get ready for a picture.")
+            self.app.processEvents()
+            time.sleep(0.005)
+        self.app.processEvents()
+
+    def idle(self):
+        view = self.window.build_view
+        self.wait(lambda: self.window.engine and self.window.idle() and not view._jobs)
+
+    def open(self, path: Path, count: int):
+        self.window.open_path(str(path))
+        tabs = self.window.tabs
+        self.wait(lambda: len(tabs()) == count and self.window.idle())
+        self.wait(lambda: all(t.review and t.diff.rendered.left for t in tabs()))
+        return tabs()
+
+    def show_file(self, tab, name: str):
+        files = tab.patch.files
+        tab._select_file(next(i for i, c in enumerate(files) if c.path.endswith(name)))
+        self.wait(lambda: self.window.idle() and tab.diff.rendered.left)
+        self.app.processEvents()
+
+    def _label_paths(self):
+        """Folders look as on Windows."""
+        for tab in self.window.tabs():
+            tab.splitter.setSizes([300, 1140])
+            for i in range(tab.repos.count()):
+                path = Path(tab.repos.itemData(i))
+                tab.repos.setItemData(i, f"C:\\dev\\{path.name}", ROLE_LABEL)
+            tab.repos.update()
+        output = self.window.build_view.output
+        text = output.toPlainText()
+        if str(self.folder) in text:
+            lines = [
+                line.replace(f"{self.folder}/dev", "C:/dev").replace("/", "\\")
+                if str(self.folder) in line
+                else line
+                for line in text.split("\n")
+            ]
+            output.show_lines(lines)
+
+    def save(self, name: str, widget=None, popup=None):
+        self._label_paths()
+        self.app.processEvents()
+        image = (widget or self.window).grab()
+        if popup is not None:
+            # a window of its own, on top of the other one
+            painter = QPainter(image)
+            painter.drawPixmap(popup.pos() - self.window.pos(), popup.grab())
+            painter.end()
+        self._write(name, image)
+
+    def _write(self, name: str, image):
+        target = self.output / name
+        image.save(str(target))
+        self.shots.append(target)
+
+    def spot(self, tab, needle: str, name: str):
+        """Row and column of a name in the new version."""
+        for row, line in enumerate(tab.diff.right.lines):
+            if needle in line.text:
+                return row, line.text.index(needle) + needle.index(name)
+        raise ValueError(needle)
+
+    # pictures
+
+    def review(self):
+        window = self.window
+        hub, _ = self.open(self.bundle, 2)
+        window.select_tab(hub)
+        self.show_file(hub, "ring_buffer.hpp")
+        hub.diff.navigate(1)
+        self.save("review.png")
+        hub.set_page(TAB_NOTES)
+        self.save("notes.png")
+        hub.set_page(0)
+        self.show_file(hub, "README.md")
+        hub.diff.navigate(1)
+        self.save("markdown.png")
+        self.show_file(hub, "hub.cpp")
+        hub.diff.navigate(1)
+        window.activateWindow()
+        row, column = self.spot(hub, "Outcome::Dropped", "Dropped")
+        hover = hub.tools.hover
+        hover.moved(hub.diff.right, row, column + 1, lambda *at: hub.tools._place(True, *at))
+        self.wait(lambda: hover.card and hover.card.isVisible() and hover.card.uses.text())
+        self.save("hover.png", popup=hover.card)
+        hover.hide()
+        hub.tools.look_up("references", True, *self.spot(hub, "pending.push", "push"))
+        pages = hub.tools.inspectors
+        self.wait(lambda: pages.current() and pages.current().found)
+        self.wait(lambda: pages.current().pages.currentIndex() == 0)
+        self.save("references.png")
+        hub.tools.show_compare()
+        row, _ = self.spot(hub, "dropped.fetch_add", "dropped")
+        hub.tools.write_remark(True, row)
+        box = hub.tools._remark_popup
+        box.editor.setPlainText("Why relaxed? The UI reads this value too.")
+        self.save("comments.png", popup=box)
+        box.cancel()
+        for key in ONE_CLICK:
+            window.set_option(key, True)
+        for i in range(len(hub.patch.files)):
+            hub._set_reviewed(i, True)
+        self.steps(hub)
+        for key in ONE_CLICK:
+            window.set_option(key, False)
+        for tab in window.tabs():
+            window.close_tab(tab)
+
+    def steps(self, tab):
+        """The window with a number on each control of the usual workflow."""
+        self._label_paths()
+        self.app.processEvents()
+        image = self.window.grab()
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setFont(mono(12, True))
+        anchors = (
+            tab.next_change.mapTo(self.window, tab.next_change.rect().topRight()),
+            tab.ack.mapTo(self.window, QPoint(4, -8)),
+            tab.apply_button.mapTo(self.window, tab.apply_button.rect().topRight()),
+        )
+        for number, center in enumerate(anchors, 1):
+            badge = QRectF(center.x() - 13, center.y() - 13, 26, 26)
+            painter.setPen(QColor(C.VOID))
+            painter.setBrush(QColor(C.AMBER))
+            painter.drawEllipse(badge)
+            painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, str(number))
+        painter.end()
+        self._write("steps.png", image)
+
+    def builds(self):
+        window, view = self.window, self.window.build_view
+        window.builds.save_setup(self.viewer, Setup("frame-viewer.sln", ("Release|x64",)))
+        (tab,) = self.open(self.broken, 1)
+        tab.ack.setChecked(True)
+        tab.apply()
+        self.wait(lambda: tab.failed_test() and window.idle())
+        self.wait(lambda: tab.problems.code.lines)
+        self.save("test-build.png")
+        window.close_tab(tab)
+        for path, text in VIEWER_FIXED.items():
+            (self.viewer / path).write_bytes(text.encode())
+        window.show_builds(str(self.viewer))
+        self.idle()
+        view.build()
+        self.wait(lambda: "FrameClock.cpp" in view.output.toPlainText())
+        self.wait(lambda: view.status.elapsed.text())
+        view.pages.setCurrentIndex(PAGE_OUTPUT)
+        self.save("build.png")
+        self.wait(lambda: not window.builds.active())
+        view.pages.setCurrentIndex(PAGE_SETUP)
+        self.save("build-setup.png")
+        view.pages.setCurrentIndex(PAGE_PROJECT)
+        page = view.project_page
+        page.project.setCurrentIndex(page.project.findText("render"))
+        page.set_value(SETTINGS["ClCompile/LanguageStandard"], "stdcpp17")
+        page.set_value(SETTINGS["ClCompile/WarningLevel"], "Level3")
+        self.save("project.png")
+        page.discard()
+        window.leave_builds()
+
+    def light(self):
+        self.app._appearance.choose("light")
+        hub, _ = self.open(self.bundle, 2)
+        self.window.select_tab(hub)
+        self.show_file(hub, "hub.cpp")
+        hub.diff.navigate(1)
+        self.save("light.png")
+        self.app._appearance.choose("dark")
+
+    def dialogs(self):
+        window = self.window
+        settings = SettingsDialog(window, "Commit")
+        for key in ONE_CLICK:
+            settings.options[key].setChecked(True)
+        settings.show()
+        self.save("settings.png", settings)
+        settings.close()
+        now = time.time()
+        for days, repo, title, commit, subject, pushed, undone in EARLIER:
+            self.store.add_history(
+                HistoryEntry(
+                    now - days * 86400,
+                    f"{repo}.patch",
+                    str(self.folder / "dev" / repo),
+                    title=title,
+                    branch="main",
+                    files=("src/main.cpp", "README.md"),
+                    added=42,
+                    removed=17,
+                    commit_id=commit,
+                    subject=subject,
+                    pushed=bool(pushed),
+                    undone=bool(undone),
+                )
+            )
+        history = HistoryDialog(window)
+        history.show()
+        self.wait(lambda: not history.busy())
+        self.save("history.png", history)
+        history.close()
+
+    def close(self):
+        self.window._closing_done = True
+        self.window.close()
+
+
+def main() -> int:
     output = Path(sys.argv[1] if len(sys.argv) > 1 else "docs/images").resolve()
     output.mkdir(parents=True, exist_ok=True)
     app = QApplication([])
     configure(app)
-    with tempfile.TemporaryDirectory(prefix="patch2repo-demo-") as temporary:
+    os.environ["MSBUILD_STANDIN"] = json.dumps(MISTAKES)
+    guard.memory = lambda: guard.Memory(32 * guard.GB, 26 * guard.GB, 40 * guard.GB)
+    guard.Container.usage = lambda container: int(6.4 * guard.GB)
+    with tempfile.TemporaryDirectory(prefix="flowcodr-demo-") as temporary:
         folder = Path(temporary)
-        hub_repo, packer, bundle, others = build(folder)
-        remote = folder / "remote.git"
-        git(packer, "init", "-q", "--bare", str(remote))
-        git(packer, "remote", "add", "origin", str(remote))
-        git(packer, "push", "-qu", "origin", "main")
-        push = Engine.push
-
-        def slow_push(engine, root, *branch):
-            time.sleep(3)
-            return push(engine, root, *branch)
-
-        Engine.push = slow_push
-        store = Store(folder / "settings")
-        for repo in (*others[:3], packer, hub_repo, *others[3:]):
-            store.remember(repo)
-        store.set("font_size", 11)
-        window = MainWindow(store, [str(bundle)])
-        window.resize(1440, 860)
-        window.show()
-        shots = []
-        state = {"step": 0}
-
-        def label_paths():
-            for tab in window.tabs():
-                tab.splitter.setSizes([300, 1140])
-                for i in range(tab.repos.count()):
-                    path = Path(tab.repos.itemData(i))
-                    tab.repos.setItemData(i, f"C:\\dev\\{path.name}", ROLE_LABEL)
-                tab.repos.update()
-
-        def save(name, widget=window):
-            label_paths()
-            QApplication.processEvents()
-            target = output / name
-            widget.grab().save(str(target))
-            shots.append(target)
-
-        def save_popup(name, popup):
-            """The window with a popup on top, which is a window of its own."""
-            label_paths()
-            QApplication.processEvents()
-            image = window.grab()
-            painter = QPainter(image)
-            painter.drawPixmap(popup.pos() - window.pos(), popup.grab())
-            painter.end()
-            target = output / name
-            image.save(str(target))
-            shots.append(target)
-
-        def spot(tab, needle, name):
-            """Row and column of a name in the new version."""
-            for row, line in enumerate(tab.diff.right.lines):
-                if needle in line.text:
-                    return row, line.text.index(needle) + needle.index(name)
-            raise ValueError(needle)
-
-        def save_comments(tab):
-            tools = tab.tools
-            row, _ = spot(tab, "dropped.fetch_add", "dropped")
-            tools.write_remark(True, row)
-            box = tools._remark_popup
-            box.editor.setPlainText("Why relaxed? The UI reads this value too.")
-            save_popup("comments.png", box)
-            box.cancel()
-
-        def save_cleanup(tab):
-            dialog = CleanupDialog(tab, cleanup.find(tab.review), tab._current)
-            dialog.patch_chip.click()
-            dialog.show()
-            save("cleanup.png", dialog)
-            dialog.close()
-
-        def save_once(tab):
-            window.set_commits_elsewhere(tab.target(), True)
-            QApplication.processEvents()
-            save("once.png", tab.dock)
-            window.set_commits_elsewhere(tab.target(), False)
-
-        def save_history():
-            now = time.time()
-            for days, repo, title, commit, subject, pushed, undone in EARLIER:
-                store.add_history(
-                    HistoryEntry(
-                        now - days * 86400,
-                        f"{repo}.patch",
-                        str(folder / "dev" / repo),
-                        title=title,
-                        branch="main",
-                        files=("src/main.cpp", "README.md"),
-                        added=42,
-                        removed=17,
-                        commit_id=commit,
-                        subject=subject,
-                        pushed=bool(pushed),
-                        undone=bool(undone),
-                    )
-                )
-            dialog = HistoryDialog(window)
-            dialog.show()
-            deadline = time.monotonic() + 20
-            while dialog.busy() and time.monotonic() < deadline:
-                QApplication.processEvents()
-            save("history.png", dialog)
-            dialog.close()
-
-        def save_steps(name, tab):
-            """The window with a number on each control of the usual workflow."""
-            label_paths()
-            QApplication.processEvents()
-            image = window.grab()
-            painter = QPainter(image)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.setFont(mono(12, True))
-            anchors = (
-                tab.next_change.mapTo(window, tab.next_change.rect().topRight()),
-                tab.ack.mapTo(window, QPoint(4, -8)),
-                tab.apply_button.mapTo(window, tab.apply_button.rect().topRight()),
-            )
-            for number, center in enumerate(anchors, 1):
-                badge = QRectF(center.x() - 13, center.y() - 13, 26, 26)
-                painter.setPen(QColor(C.VOID))
-                painter.setBrush(QColor(C.AMBER))
-                painter.drawEllipse(badge)
-                painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, str(number))
-            painter.end()
-            target = output / name
-            image.save(str(target))
-            shots.append(target)
-
-        def save_dialogs():
-            shortcuts = ShortcutsDialog(window, shortcut_columns())
-            shortcuts.show()
-            save("shortcuts.png", shortcuts)
-            shortcuts.close()
-            settings = SettingsDialog(window, "Commit")
-            for key in ONE_CLICK:
-                settings.options[key].setChecked(True)
-            settings.show()
-            save("settings.png", settings)
-            settings.close()
-            incoming = UpdateState(
-                Path("shop-api"),
-                "behind",
-                "main",
-                "origin/main",
-                behind=2,
-                commits=(
-                    Incoming("8f41c2e", "Mira", "Round prices to whole cents"),
-                    Incoming("1d90ab7", "Jonas", "Log failed payments"),
-                ),
-            )
-            question = UpdateDialog(window, "apply", [(incoming, "", [])])
-            question.show()
-            save("update.png", question)
-            question.close()
-
-        def tick():
-            tabs = window.tabs()
-            if len(tabs) < 2 or (state["step"] != 4 and not window.idle()):
-                return
-            if not all(t.review and t.diff.rendered.left for t in tabs):
-                return
-            hub, packs = tabs
-            step = state["step"]
-            if step == 0:
-                window.select_tab(hub)
-                files = hub.patch.files
-                hub._select_file(next(i for i, c in enumerate(files) if c.path.endswith(".hpp")))
-                state["step"] = 1
-            elif step == 1:
-                hub.diff.navigate(1)
-                save("review.png")
-                hub.set_page(TAB_NOTES)
-                save("notes.png")
-                hub.set_page(0)
-                hub._select_file(
-                    next(i for i, c in enumerate(hub.patch.files) if c.path == "README.md")
-                )
-                state["step"] = 1.5
-            elif step == 1.5:
-                hub.diff.navigate(1)
-                save("markdown.png")
-                hub.edit_result()
-                save("markdown-edit.png")
-                hub.cancel_edit(ask=False)
-                files = hub.patch.files
-                hub._select_file(next(i for i, c in enumerate(files) if c.path.endswith("hub.cpp")))
-                state["step"] = 1.6
-            elif step == 1.6:
-                hub.diff.navigate(1)
-                window.activateWindow()
-                row, column = spot(hub, "Outcome::Dropped", "Dropped")
-                hub.tools.hover.moved(
-                    hub.diff.right, row, column + 1, lambda *at: hub.tools._place(True, *at)
-                )
-                state["step"] = 1.65
-            elif step == 1.65:
-                card = hub.tools.hover.card
-                if card is None or not card.isVisible() or not card.uses.text():
-                    return
-                save_popup("hover.png", card)
-                hub.tools.hover.hide()
-                hub.tools.look_up("references", True, *spot(hub, "pending.push", "push"))
-                state["step"] = 1.7
-            elif step == 1.7:
-                page = hub.tools.inspectors.current()
-                if page.found is None or page.pages.currentIndex() != 0:
-                    return
-                save("references.png")
-                hub.tools.show_compare()
-                save_comments(hub)
-                save_cleanup(hub)
-                for key in ONE_CLICK:
-                    window.set_option(key, True)
-                for tab in tabs:
-                    for i in range(len(tab.patch.files)):
-                        tab._set_reviewed(i, True)
-                files = hub.patch.files
-                hub._select_file(next(i for i, c in enumerate(files) if c.path.endswith(".cpp")))
-                state["step"] = 2
-            elif step == 2:
-                save_steps("steps.png", hub)
-                save_once(hub)
-                for key in ONE_CLICK:
-                    window.set_option(key, False)
-                save_dialogs()
-                window.select_tab(packs)
-                packs.apply()
-                state["step"] = 3
-            elif step == 3 and packs._applied:
-                packs.set_page(TAB_COMMIT)
-                save("commit.png")
-                packs.set_page(0)
-                window.set_option("push_after_commit", True)
-                packs.commit()
-                state["step"] = 4
-            elif step == 4 and packs._doing == "push" and packs.status.elapsed.text():
-                save("push.png")
-                state["step"] = 5
-            elif step == 5 and packs.stage == "pushed":
-                window.set_option("push_after_commit", False)
-                window.select_tab(hub)
-                hub.ack.setChecked(True)
-                hub.apply()
-                state["step"] = 6
-            elif step == 6 and hub.stage == "committed":
-                save("todo.png")
-                save_history()
-                timer.stop()
-                window.close()
-                app.quit()
-
-        timer = QTimer(window)
-        timer.timeout.connect(tick)
-        timer.start(120)
-        QTimer.singleShot(60000, app.quit)
-        app.exec()
-    if len(shots) < 17:
-        print("Screenshot capture did not complete.", file=sys.stderr)
-        return 1
-    for shot in shots:
+        install_studio(Patcher, folder / "studio")
+        stage = Stage(app, output, folder)
+        stage.idle()
+        stage.review()
+        stage.builds()
+        stage.dialogs()
+        stage.light()
+        stage.close()
+    for shot in stage.shots:
         print(f"Saved {shot}")
     return 0
 

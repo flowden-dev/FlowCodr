@@ -1,0 +1,432 @@
+"""Runs builds in the background, one after the other, and keeps the setup of each repository."""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field, replace
+from pathlib import Path, PurePosixPath
+
+from PySide6.QtCore import QObject, QTimer, Signal
+
+from . import testcopy
+from .builder import Builder, Options, Order, Report, Setup, State, proposed, reports
+from .jobs import Job
+from .patch import PatchError
+from .solution import read
+from .storage import path_key
+
+# the output goes to the window in small portions
+PACE = 60
+# a patch with nothing else cannot break a build. Pictures and texts can be resources
+_HARMLESS = (".md", ".rst", ".adoc", ".yml", ".yaml")
+_HARMLESS += (".gitignore", ".gitattributes", ".editorconfig", "license")
+
+
+@dataclass(eq=False)
+class Ticket:
+    """A build that waits, runs or is over."""
+
+    root: str
+    test: bool = False
+    title: str = ""
+    order: Order | None = None
+    done: Callable[[Report], None] | None = None
+    state: State = State(phase="Waiting")
+    lines: list[str] = field(default_factory=list)
+    started: float = 0.0
+    job: Job | None = None
+    cancelled: bool = False
+    # the patch that waits for the result
+    owner: object = None
+    over: bool = False
+
+    @property
+    def running(self) -> bool:
+        return self.job is not None
+
+    @property
+    def reads_files(self) -> bool:
+        """The files of the repository must stay as they are for the moment."""
+        return self.running and (not self.test or self.state.phase in ("Preparing", "Copying"))
+
+
+class Builds(QObject):
+    # a repository, by its path
+    changed = Signal(str)
+    progressed = Signal(object)
+    printed = Signal(object, list)
+    finished = Signal(object, object)
+    # solutions were looked for in more repositories
+    looked = Signal()
+
+    def __init__(self, host):
+        super().__init__(host)
+        self.host = host
+        self.waiting: deque[Ticket] = deque()
+        self.running: Ticket | None = None
+        self._setups: dict[str, tuple[str, Setup]] = {}
+        # what repositories without a setup would build. Empty without a solution
+        self._proposals: dict[str, Setup] = {}
+        self._search: Job | None = None
+        self._wanted: dict[str, str] = {}
+        self._reports: dict[str, Report | None] = {}
+        self._outside: dict[str, tuple[float, str]] = {}
+        # repositories to build once their patches are through
+        self.due: dict[str, str] = {}
+        self._heard: deque[str] = deque()
+        self._state: State | None = None
+        self._timer = QTimer(self)
+        self._timer.setInterval(PACE)
+        self._timer.timeout.connect(self._flush)
+        self._load()
+
+    @staticmethod
+    def matters(paths) -> bool:
+        """Whether one of the files can change what the compiler sees."""
+        return not all(PurePosixPath(path).name.casefold().endswith(_HARMLESS) for path in paths)
+
+    # setup
+
+    @property
+    def logs(self) -> Path:
+        return self.host.store.folder / "build-logs"
+
+    @property
+    def copies(self) -> Path:
+        chosen = self.host.store.get("test_copies", "")
+        usual = self.host.store.folder / "test-copies"
+        return Path(chosen) if chosen and Path(chosen).is_absolute() else usual
+
+    def _load(self):
+        saved = self.host.store.get("builds", [])
+        for entry in saved if isinstance(saved, list) else ():
+            if isinstance(entry, dict) and isinstance(entry.get("root"), str):
+                self._setups[path_key(entry["root"])] = entry["root"], Setup.load(entry)
+
+    def options(self) -> Options:
+        get = self.host.store.get
+        share, jobs = get("build_memory", Options.share), get("build_jobs", 0)
+        return Options(
+            share if type(share) is int else Options.share,
+            jobs if type(jobs) is int else 0,
+            str(get("vmprotect", "") or ""),
+            str(get("msbuild", "") or ""),
+        )
+
+    def setup(self, root) -> Setup:
+        """The saved setup, or an empty one for a repository that is not built here."""
+        found = self._setups.get(path_key(root)) if root else None
+        return found[1] if found else Setup()
+
+    def is_ready(self, root) -> bool:
+        return self.setup(root).ready
+
+    def plan(self, root) -> Setup:
+        """The saved setup, or the proposal until something is changed or built."""
+        saved = self.setup(root)
+        if saved.solution or not root:
+            return saved
+        return self._proposals.get(path_key(root), Setup())
+
+    def keep_plan(self, root) -> bool:
+        """The first build saves what was proposed."""
+        plan = self.plan(root)
+        return plan.ready and self.save_setup(root, plan)
+
+    @property
+    def looking(self) -> bool:
+        return self._search is not None
+
+    def look(self, roots, again: bool = False):
+        """Look for solutions in the background. `again` repeats it where none was found."""
+        for root in roots:
+            key = path_key(root)
+            found = self._proposals.get(key)
+            if not self.setup(root).solution and (found is None or (again and not found.ready)):
+                self._wanted[key] = str(root)
+        self._look_next()
+
+    def _look_next(self):
+        if self._search is not None or not self._wanted:
+            return
+        roots, self._wanted = dict(self._wanted), {}
+
+        def work():
+            return {
+                key: propose(Path(root)) if Path(root).is_dir() else Setup()
+                for key, root in roots.items()
+            }
+
+        job = Job(work, self.host)
+        self._search = job
+
+        def finished():
+            if job.abandoned or self._search is not job:
+                return
+            self._search = None
+            job.deleteLater()
+            self._proposals.update(job.value or dict.fromkeys(roots, Setup()))
+            self._look_next()
+            self.looked.emit()
+
+        job.finished.connect(finished)
+        job.start()
+
+    def save_setup(self, root, setup: Setup) -> bool:
+        key = path_key(root)
+        if self.setup(root) == setup:
+            return True
+        setups = {**self._setups, key: (str(root), setup)}
+        rows = [{"root": place, **chosen.dump()} for place, chosen in setups.values()]
+        if not self.host.save(lambda: self.host.store.set("builds", rows)):
+            return False
+        self._setups = setups
+        self._outside.pop(key, None)
+        self.changed.emit(str(root))
+        return True
+
+    def forget(self, paths):
+        for path in paths:
+            self._setups.pop(path_key(path), None)
+            self._proposals.pop(path_key(path), None)
+        rows = [{"root": place, **chosen.dump()} for place, chosen in self._setups.values()]
+        self.host.save(lambda: self.host.store.set("builds", rows))
+
+    def leads_outside(self, root) -> str:
+        """Why a test in a copy would not work here. Reads the projects when they changed."""
+        setup, key = self.plan(root), path_key(root)
+        path = Path(root) / setup.solution
+        try:
+            seen = path.stat().st_mtime
+            known = self._outside.get(key)
+            if known is None or known[0] != seen:
+                known = seen, testcopy.leads_outside(Path(root), read(path))
+                self._outside[key] = known
+            return known[1]
+        except (PatchError, OSError) as exc:
+            logging.getLogger("flowcodr").info("Projects of %s: %s", root, exc)
+            return ""
+
+    def tests(self, root) -> bool:
+        """A patch is compiled in a copy before it is applied."""
+        setup = self.setup(root)
+        return setup.ready and setup.test_first and not self.leads_outside(root)
+
+    def builds_after(self, root) -> bool:
+        """The real folder is built after a patch, or because a copy is not possible."""
+        setup = self.setup(root)
+        return setup.ready and (setup.build_after or (setup.test_first and not self.tests(root)))
+
+    # reports
+
+    def report(self, root) -> Report | None:
+        """The last build of the real folder, also from an earlier start of the app."""
+        key = path_key(root)
+        if key not in self._reports:
+            found = [r for r in reports(self.logs, root) if not r.test]
+            self._reports[key] = found[0] if found else None
+        return self._reports[key]
+
+    def ticket(self, root) -> Ticket | None:
+        """The build of a repository that runs or waits."""
+        key = path_key(root) if root else ""
+        candidates = (self.running, *self.waiting)
+        return next((t for t in candidates if t and path_key(t.root) == key), None)
+
+    def active(self) -> bool:
+        return self.running is not None or bool(self.waiting) or bool(self.due)
+
+    def holds(self, root) -> bool:
+        """A build reads the files of this repository, so nothing may write them."""
+        ticket = self.running
+        return bool(ticket and ticket.reads_files and path_key(ticket.root) == path_key(root))
+
+    # building
+
+    def start(
+        self,
+        root,
+        *,
+        action: str = "Build",
+        modes: tuple[str, ...] = (),
+        test: bool = False,
+        patched: tuple = (),
+        title: str = "",
+        done=None,
+        owner=None,
+    ) -> Ticket | None:
+        """Queue a build. The same build is not queued twice."""
+        setup = self.setup(root)
+        chosen = modes or setup.wanted(test)
+        if not setup.solution or not chosen:
+            return None
+        if not test:
+            twin = next(
+                (t for t in self.waiting if not t.test and path_key(t.root) == path_key(root)), None
+            )
+            if twin is not None:
+                self._remove(twin)
+        order = Order(
+            Path(root),
+            Path(root) / setup.solution,
+            tuple(chosen),
+            setup,
+            self.options(),
+            action,
+            test,
+            tuple(patched),
+            self.copies,
+            self.logs,
+            title,
+        )
+        ticket = Ticket(str(root), test, title, order, done, owner=owner)
+        ticket.state = replace(ticket.state, steps=len(chosen))
+        self.waiting.append(ticket)
+        self.changed.emit(str(root))
+        self.resume()
+        return ticket
+
+    def resume(self):
+        """Start the next build whose repository is not being written."""
+        if self.running is not None:
+            return
+        for ticket in list(self.waiting):
+            if not self.host.may_build(ticket):
+                continue
+            self.waiting.remove(ticket)
+            self._run(ticket)
+            return
+
+    def _run(self, ticket: Ticket):
+        engine = self.host.engine
+        self._heard.clear()
+        self._state = None
+        ticket.state = replace(ticket.state, phase="Preparing")
+        ticket.started = time.monotonic()
+        git = engine.git if engine else None
+
+        def show(state: State):
+            self._state = state
+
+        builder = Builder(ticket.order, git, self._heard.append, show)
+        job = Job(builder.run, self.host)
+        ticket.job, self.running = job, ticket
+
+        def finished():
+            self._timer.stop()
+            self._flush()
+            self.running = None
+            ticket.job = None
+            report = job.value
+            if ticket.cancelled and report is not None and not report.ok:
+                report.stopped = "cancelled"
+            if report is None:
+                report = Report(ticket.root, stopped="cancelled" if ticket.cancelled else "")
+                if job.error is not None:
+                    logging.getLogger("flowcodr").error("Build: %s\n%s", job.error, job.trace)
+                    report.lines = [str(job.error)]
+            job.deleteLater()
+            if not ticket.test:
+                self._reports[path_key(ticket.root)] = report
+            ticket.over = True
+            if ticket.done is not None:
+                ticket.done(report)
+            self.finished.emit(ticket, report)
+            self.changed.emit(ticket.root)
+            self.host.build_finished(ticket, report)
+            self.resume()
+
+        job.finished.connect(finished)
+        self._timer.start()
+        self.changed.emit(ticket.root)
+        job.start()
+
+    def _flush(self):
+        ticket = self.running
+        if ticket is None:
+            return
+        lines = []
+        while self._heard and len(lines) < 2000:
+            lines.append(self._heard.popleft())
+        if lines:
+            ticket.lines += lines
+            self.printed.emit(ticket, lines)
+        if self._state is not None and self._state is not ticket.state:
+            before, ticket.state = ticket.state, self._state
+            self.progressed.emit(ticket)
+            if before.phase in ("Preparing", "Copying") and not ticket.reads_files:
+                self.host.job_finished()
+
+    def cancel(self, ticket: Ticket | None):
+        if ticket is None:
+            return
+        ticket.cancelled = True
+        if ticket.job is not None:
+            ticket.job.token.cancel()
+        else:
+            self._remove(ticket)
+
+    def _remove(self, ticket: Ticket):
+        if ticket in self.waiting:
+            self.waiting.remove(ticket)
+            report = Report(ticket.root, test=ticket.test, stopped="cancelled")
+            ticket.over = True
+            if ticket.done is not None:
+                ticket.done(report)
+            self.changed.emit(ticket.root)
+
+    def stop(self) -> list[Job]:
+        """End everything because the window closes."""
+        self.waiting.clear()
+        self.due.clear()
+        self._wanted.clear()
+        self._timer.stop()
+        search, self._search = self._search, None
+        if search is not None:
+            search.token.cancel()
+            search.wait()
+        ticket, self.running = self.running, None
+        if ticket is None or ticket.job is None:
+            return []
+        ticket.job.finished.disconnect()
+        ticket.job.token.cancel()
+        return [ticket.job]
+
+    # after patches
+
+    def build_later(self, root):
+        """Build the real folder as soon as no patch for it is on its way any more."""
+        self.due[path_key(root)] = str(root)
+
+    def start_due(self):
+        for key, root in list(self.due.items()):
+            if not self.host.patches_running(root):
+                del self.due[key]
+                self.start(root)
+
+    # test copies
+
+    def testing(self) -> bool:
+        """A test needs its copy at the moment."""
+        return self.running is not None and self.running.test
+
+    def clear_copies(self):
+        testcopy.clear(self.copies)
+
+    def space(self) -> int:
+        try:
+            return testcopy.used_space(self.copies)
+        except OSError:
+            return 0
+
+
+def propose(root: Path) -> Setup:
+    """For a job: what a repository would build. Empty without a C++ solution."""
+    try:
+        return proposed(root)
+    except (PatchError, OSError) as exc:
+        logging.getLogger("flowcodr").info("Solutions in %s: %s", root, exc)
+        return Setup()

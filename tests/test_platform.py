@@ -8,11 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from patch2repo import integration
-from patch2repo.desktop import resolve_editor, split_command
-from patch2repo.engine import Engine, is_link
-from patch2repo.git import Git, git_candidates
-from patch2repo.patch import Patch, PatchError
+from flowcodr import integration
+from flowcodr.desktop import resolve_editor, split_command
+from flowcodr.engine import Engine, is_link
+from flowcodr.git import Git, git_candidates
+from flowcodr.patch import Patch, PatchError
 
 
 def test_split_command_keeps_quoted_paths_together():
@@ -74,8 +74,8 @@ def test_prune_keeps_registered_running_and_requested_copies(tmp_path, monkeypat
     folder = tmp_path / "applications"
     old, other, registered, keep = (uuid.uuid4().hex for _ in range(4))
     for name in (old, other, registered, keep):
-        (folder / name / "patch2repo").mkdir(parents=True)
-    command = f'"{folder / registered / "Patch2Repo.exe"}" -- "%1"'
+        (folder / name / "flowcodr").mkdir(parents=True)
+    command = f'"{folder / registered / "FlowCodr.exe"}" -- "%1"'
     monkeypatch.setattr(integration, "registered_command", lambda extension=".patch": command)
     assert integration.prune_installations(tmp_path, {folder / keep}) == []
     removed = integration.prune_installations(tmp_path, {folder / keep}, min_age=0)
@@ -105,7 +105,7 @@ def test_scan_keeps_saved_spelling_and_drops_duplicates(engine, repo, patch, tmp
 
 
 def test_saved_editor_path_wins_and_missing_editor_names_it(tmp_path, monkeypatch):
-    from patch2repo import desktop
+    from flowcodr import desktop
 
     program = tmp_path / "Notepad++" / "notepad++.exe"
     program.parent.mkdir()
@@ -120,7 +120,7 @@ def test_saved_editor_path_wins_and_missing_editor_names_it(tmp_path, monkeypatc
 
 
 def test_notepadpp_is_found_on_path_and_registry_values_are_cleaned(tmp_path, monkeypatch):
-    from patch2repo import desktop
+    from flowcodr import desktop
 
     program = tmp_path / "bin" / "notepad++.exe"
     program.parent.mkdir()
@@ -141,12 +141,13 @@ def test_notepadpp_is_found_on_path_and_registry_values_are_cleaned(tmp_path, mo
 def test_menu_verbs_cover_files_archives_and_folders():
     keys = {kind: [v.key for v in integration.verbs(kind)] for kind in integration.KINDS}
     assert [k.split("\\")[-3] for k in keys["files"]] == [".patch", ".diff", ".mpatch"]
-    assert keys["archives"][0].endswith(r"SystemFileAssociations\.zip\shell\Patch2Repo")
+    assert keys["archives"][0].endswith(r"SystemFileAssociations\.zip\shell\FlowCodr")
     assert keys["folders"] == [
-        r"Software\Classes\Directory\shell\Patch2Repo",
-        r"Software\Classes\Directory\Background\shell\Patch2Repo",
+        r"Software\Classes\Directory\shell\FlowCodr",
+        r"Software\Classes\Directory\Background\shell\FlowCodr",
     ]
     assert [v.placeholder for v in integration.verbs("folders")] == ["%1", "%V"]
-    assert all(r"\PatchToRepo" in v.key for v in integration.legacy_verbs())
+    old = [v.key.rsplit("\\", 1)[-1] for v in integration.legacy_verbs()]
+    assert set(old) == {"Patch2Repo", "PatchToRepo"}
     assert integration.normalize_kinds(["folders", "files", "bogus"]) == ("files", "folders")
     assert integration.launch_command(["C:\\app.exe"], "%V") == 'C:\\app.exe -- "%V"'

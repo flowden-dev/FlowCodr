@@ -1,11 +1,13 @@
 """What the card over a name shows."""
 
+from itertools import starmap
 from types import SimpleNamespace
 
 import pytest
 
-from patch2repo.hover import short_doc
-from patch2repo.lookup import Place, Workspace
+from flowcodr.engine import FileState, Review
+from flowcodr.hover import short_doc
+from flowcodr.lookup import Place, Workspace
 
 HEADER = """#pragma once
 
@@ -92,18 +94,18 @@ hub = Hub()
 
 
 def state(path, text):
-    return SimpleNamespace(path=path, content=text.encode())
+    return FileState(path, text.encode())
+
+
+def review_of(root, before, after):
+    return Review(None, SimpleNamespace(root=root), tuple(before), tuple(after), "", "")
 
 
 @pytest.fixture
 def look(tmp_path):
     after = {"src/hub.hpp": HEADER, "src/hub.cpp": SOURCE, "tools/hub.py": PYTHON}
     before = {**after, "src/hub.hpp": OLD_HEADER}
-    review = SimpleNamespace(
-        repo=SimpleNamespace(root=tmp_path),
-        before=[state(*item) for item in before.items()],
-        after=[state(*item) for item in after.items()],
-    )
+    review = review_of(tmp_path, starmap(state, before.items()), starmap(state, after.items()))
     git = SimpleNamespace(run=lambda *_: SimpleNamespace(code=1, stdout=b""))
     workspace = Workspace(git, review)
 
@@ -159,9 +161,7 @@ def test_a_new_value_above_moves_the_number(look):
 )
 def test_numbers_are_only_shown_when_they_are_certain(tmp_path, values, expected):
     text = f"enum Kind {{ {values} }};\n"
-    review = SimpleNamespace(
-        repo=SimpleNamespace(root=tmp_path), before=[], after=[state("kind.h", text)]
-    )
+    review = review_of(tmp_path, (), [state("kind.h", text)])
     git = SimpleNamespace(run=lambda *_: SimpleNamespace(code=1, stdout=b""))
     found = Workspace(git, review).glance(Place("kind.h", 1, text.rindex("C")))
     assert found.headline == ("Kind::C" if expected is None else f"Kind::C = {expected}")

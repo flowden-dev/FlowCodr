@@ -9,10 +9,10 @@ from types import SimpleNamespace
 import pytest
 from conftest import run
 
-from patch2repo import cancel
-from patch2repo.engine import PatchError
-from patch2repo.patch import Patch
-from patch2repo.updates import (
+from flowcodr import cancel
+from flowcodr.engine import PatchError
+from flowcodr.patch import Patch
+from flowcodr.updates import (
     UpdateError,
     UpdateState,
     check,

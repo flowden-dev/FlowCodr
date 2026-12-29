@@ -9,13 +9,13 @@ from PySide6.QtCore import QPoint
 from test_review_workflow import wait_idle
 from test_ui import make_window, ready
 
-from patch2repo.comparison import compared
-from patch2repo.patch import Patch
-from patch2repo.preview import Preview, both_sides, hunks_of
-from patch2repo.review import TAB_COMPARE
-from patch2repo.sources import Source, expand
-from patch2repo.storage import Store
-from patch2repo.window import MainWindow
+from flowcodr.comparison import compared
+from flowcodr.patch import Patch
+from flowcodr.preview import Preview, both_sides, hunks_of
+from flowcodr.review import TAB_COMPARE
+from flowcodr.sources import Source, expand
+from flowcodr.storage import Store
+from flowcodr.window import MainWindow
 
 OLD = "".join(f"line {i}\n" for i in range(1, 61)).encode()
 NEW = OLD.replace(b"line 5\n", b"line five\n").replace(b"line 50\n", b"line 50\nadded\n")

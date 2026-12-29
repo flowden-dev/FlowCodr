@@ -1,9 +1,9 @@
 import pytest
 from conftest import run
 
-from patch2repo import cleanup
-from patch2repo.cleanup import new_comments, without
-from patch2repo.patch import Patch, PatchError
+from flowcodr import cleanup
+from flowcodr.cleanup import new_comments, without
+from flowcodr.patch import Patch, PatchError
 
 OLD = """#include <vector>
 

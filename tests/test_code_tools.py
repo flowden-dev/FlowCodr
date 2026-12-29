@@ -11,12 +11,12 @@ from test_mouse_flow import report
 from test_review_workflow import wait_idle
 from test_ui import make_window, ready
 
-from patch2repo import codetools, dialogs, inspector
-from patch2repo.dialogs import CleanupDialog, ProblemDialog
-from patch2repo.patch import Patch
-from patch2repo.review import TAB_COMPARE, TAB_LOG
-from patch2repo.storage import Store
-from patch2repo.window import KEYS, MainWindow
+from flowcodr import codetools, dialogs, inspector
+from flowcodr.dialogs import CleanupDialog, ProblemDialog
+from flowcodr.patch import Patch
+from flowcodr.review import TAB_COMPARE, TAB_LOG
+from flowcodr.storage import Store
+from flowcodr.window import KEYS, MainWindow
 
 LEFT = Qt.MouseButton.LeftButton
 HEADER = """#pragma once
@@ -698,7 +698,7 @@ def test_palette_follows_the_state(qtbot, tmp_path, repo, hub):
 
 
 def test_dialogs_fit_a_small_screen(qtbot, window):
-    from patch2repo import cleanup
+    from flowcodr import cleanup
 
     tab = show(qtbot, window, "hub.cpp")
     items = cleanup.find(tab.review)

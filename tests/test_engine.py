@@ -7,10 +7,10 @@ import zipfile
 import pytest
 from conftest import run
 
-from patch2repo import cancel
-from patch2repo.engine import ApplyError, Outdated
-from patch2repo.patch import Patch, PatchError
-from patch2repo.storage import repository_lock
+from flowcodr import cancel
+from flowcodr.engine import ApplyError, Outdated
+from flowcodr.patch import Patch, PatchError
+from flowcodr.storage import repository_lock
 
 
 def test_preview_and_apply_preserve_index_history_and_local_edits(engine, repo, patch):
@@ -96,7 +96,7 @@ def test_short_index_lock_is_waited_for(engine, repo, patch, monkeypatch):
     threading.Timer(0.3, lock.unlink).start()
     engine.commit(review, "Return two", plan)
     assert run(repo, "log", "-1", "--format=%s").strip() == b"Return two"
-    monkeypatch.setattr("patch2repo.engine.LOCK_WAIT", 0.1)
+    monkeypatch.setattr("flowcodr.engine.LOCK_WAIT", 0.1)
     lock.touch()
     with pytest.raises(PatchError, match="in use by another program"):
         engine.repo_state(repo)
@@ -225,7 +225,7 @@ def test_detect_unique_and_ambiguous_matches(engine, repo, patch, tmp_path):
 def test_application_lock_rejects_second_writer(engine, repo, patch):
     review = engine.review(repo, patch)
     with repository_lock(engine.data_dir, repo):
-        with pytest.raises(PatchError, match="Another Patch"):
+        with pytest.raises(PatchError, match="Another FlowCodr"):
             engine.apply(review)
 
 
@@ -297,7 +297,7 @@ def test_copy_patch_preserves_source(engine, repo):
 def test_failed_apply_keeps_recovery_bundle_and_does_not_claim_success(
     engine, repo, patch, monkeypatch
 ):
-    from patch2repo.git import Result
+    from flowcodr.git import Result
 
     review = engine.review(repo, patch)
     original = engine.git.apply

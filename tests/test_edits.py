@@ -5,9 +5,9 @@ import zipfile
 import pytest
 from conftest import run
 
-from patch2repo.edits import edit_blocker, editable
-from patch2repo.patch import Patch, PatchError, replace_block
-from patch2repo.sources import expand, save_patch
+from flowcodr.edits import edit_blocker, editable
+from flowcodr.patch import Patch, PatchError, replace_block
+from flowcodr.sources import expand, save_patch
 
 
 @pytest.mark.parametrize(

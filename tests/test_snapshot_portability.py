@@ -7,9 +7,9 @@ import pytest
 from PySide6.QtCore import Qt
 from test_ui import make_window, ready
 
-from patch2repo.components import ROLE_STATUS
-from patch2repo.engine import snapshot
-from patch2repo.patch import PatchError
+from flowcodr.components import ROLE_STATUS
+from flowcodr.engine import snapshot
+from flowcodr.patch import PatchError
 
 
 def changed_stat(info, **values):

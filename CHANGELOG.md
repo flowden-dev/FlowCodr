@@ -1,6 +1,30 @@
 # Changelog
 
-## Unreleased
+## 2.0.0 (2026-12-28)
+
+Patch2Repo is now **FlowCodr**. Setup moves your settings, history and Explorer menu.
+
+### Added
+
+- **Visual Studio builds** (Ctrl+B) for solutions, C++ projects and every version from 2017 to 2026, with several configurations, rebuild, clean, problems with their code, the full log and earlier builds
+- **Test build**: a patch is compiled in a copy of the repository before it is applied. If it fails, nothing changes and **Copy for Claude** has the errors with their code
+- Builds after applying, once per repository after **Patch all**. The window stays open until they are done
+- **VMProtect** as a step after a build, or as part of the project
+- **Project** edits compiler, linker and build event settings. The changes become a patch with a commit message
+- **Build guard**: every build has a memory limit. At the limit it goes on with one file at a time, then it stops and names the file and the tables that are likely the cause
+- A warning when a patch adds a table that can fill the memory while compiling
+- Light theme, and a setting that follows Windows
+- F9 for a test build or a build, Ctrl+F9 to rebuild, Shift+F9 to stop
+- Colors for Visual Studio project files and `.inl`, `.ipp`, `.tpp` and `.ixx`
+
+### Changed
+
+- New name, icon, README and shorter docs
+- `FLOWCODR_DATA` replaces `PATCH2REPO_DATA`, which still works
+
+### Fixed
+
+- Declarations, references and the card over a name work in patches that were applied a while ago, also when their files changed since. The status bar names the commit
 
 ## 1.11.0 (2026-12-28)
 

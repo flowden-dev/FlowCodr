@@ -11,12 +11,12 @@ from PySide6.QtGui import QColor, QImage
 from test_review_workflow import wait_idle
 from test_ui import make_window, ready
 
-from patch2repo.diff import render
-from patch2repo.engine import FileState, repository_image
-from patch2repo.formatted import FormattedView
-from patch2repo.keys import shortcut_columns
-from patch2repo.markdown import changed_words, compare, is_markdown, preview
-from patch2repo.patch import Patch
+from flowcodr.diff import render
+from flowcodr.engine import FileState, repository_image
+from flowcodr.formatted import FormattedView
+from flowcodr.keys import shortcut_columns
+from flowcodr.markdown import changed_words, compare, is_markdown, preview
+from flowcodr.patch import Patch
 
 LEFT = Qt.MouseButton.LeftButton
 OLD = """# Guide
@@ -358,7 +358,7 @@ def test_images_fit_their_column(qtbot, tmp_path, repo):
 def test_removed_hints_are_gone(qtbot, tmp_path, repo, patch):
     from PySide6.QtWidgets import QLabel
 
-    from patch2repo.dialogs import SettingsDialog, ShortcutsDialog
+    from flowcodr.dialogs import SettingsDialog, ShortcutsDialog
 
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)

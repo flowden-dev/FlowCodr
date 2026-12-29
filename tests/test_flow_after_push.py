@@ -6,8 +6,8 @@ from conftest import run
 from PySide6.QtCore import Qt
 from test_tabs import diff, new_repo, open_window
 
-from patch2repo.engine import named_after
-from patch2repo.storage import Store
+from flowcodr.engine import named_after
+from flowcodr.storage import Store
 
 
 def with_server(folder, repo):
@@ -55,7 +55,7 @@ def tab_of(window, name):
 
 def add(qtbot, window, tab, repo, monkeypatch):
     window.select_tab(tab)
-    monkeypatch.setattr("patch2repo.review.QFileDialog.getExistingDirectory", lambda *a: str(repo))
+    monkeypatch.setattr("flowcodr.review.QFileDialog.getExistingDirectory", lambda *a: str(repo))
     qtbot.mouseClick(tab.add_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(window.idle, timeout=20000)
 
@@ -151,9 +151,10 @@ def test_the_order_of_the_repository_buttons(window):
 
 
 def test_the_rail_has_the_menu_on_top_and_the_history_below(window):
-    menu, history = window.rail_buttons
-    assert [menu.accessibleName(), history.accessibleName()] == ["Menu", "History"]
-    assert menu.y() < window.rail_tools.y() < history.y()
+    menu, builds, history = window.rail_buttons
+    names = [button.accessibleName() for button in window.rail_buttons]
+    assert names == ["Menu", "Builds", "History"]
+    assert menu.y() < window.rail_tools.y() < builds.y() < history.y()
     entries = [action.text() for action in window.menu_button.menu().actions()]
     assert "Open patches or ZIP…" in entries
     assert "Settings…" in entries

@@ -12,14 +12,14 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QDialogButtonBox, QLabel, QMessageBox, QPushButton, QToolButton
 from test_ui import make_window, ready
 
-from patch2repo import cancel
-from patch2repo.engine import Engine
-from patch2repo.keys import shortcut_columns
-from patch2repo.notes import REPORT_NAME
-from patch2repo.patch import Patch
-from patch2repo.schedule import may_start
-from patch2repo.storage import Store
-from patch2repo.window import TAB_COMMIT, MainWindow
+from flowcodr import cancel
+from flowcodr.engine import Engine
+from flowcodr.keys import shortcut_columns
+from flowcodr.notes import REPORT_NAME
+from flowcodr.patch import Patch
+from flowcodr.schedule import may_start
+from flowcodr.storage import Store
+from flowcodr.window import TAB_COMMIT, MainWindow
 
 
 def new_repo(folder, name, text):
@@ -356,7 +356,7 @@ def test_window_closes_while_a_file_is_read(qtbot, two, monkeypatch):
             cancel.check()
             time.sleep(0.01)
 
-    monkeypatch.setattr("patch2repo.window.expand", expand)
+    monkeypatch.setattr("flowcodr.window.expand", expand)
     window = open_window(qtbot, two.store, two.archive)
     qtbot.waitUntil(lambda: window._loader is not None and window._job is None)
     assert window.close()
@@ -563,7 +563,7 @@ def test_only_apply_in_repositories_committed_elsewhere(qtbot, tmp_path, two):
 
 
 def test_repositories_committed_elsewhere_are_kept_in_settings(qtbot, two):
-    from patch2repo.dialogs import SettingsDialog
+    from flowcodr.dialogs import SettingsDialog
 
     window = open_window(qtbot, two.store)
     qtbot.waitUntil(window.idle)
@@ -728,7 +728,7 @@ def test_a_later_patch_waits_from_its_first_step(tmp_path):
 
 
 def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):
-    from patch2repo.dialogs import AboutDialog, SettingsDialog, ShortcutsDialog
+    from flowcodr.dialogs import AboutDialog, SettingsDialog, ShortcutsDialog
 
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
@@ -743,9 +743,9 @@ def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):
     assert not shortcuts.findChildren(QDialogButtonBox)
     settings = SettingsDialog(window, "System")
     qtbot.addWidget(settings)
-    assert settings.pages.count() == 5
+    assert settings.pages.count() == 6
     assert settings.categories.currentItem().text() == "System"
-    assert settings.pages.currentIndex() == 4
+    assert settings.pages.currentIndex() == 5
     assert any(b.toolTip() == "Open folder" for b in settings.findChildren(QToolButton))
     menu = [a.text() for a in window.menu_button.menu().actions()]
     assert "About" in menu

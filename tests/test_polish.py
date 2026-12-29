@@ -12,10 +12,10 @@ from test_finish import applied, remote  # noqa: F401
 from test_review_workflow import two_file_patch, wait_idle
 from test_ui import make_window, ready
 
-from patch2repo.components import ElidedLabel, StatusBanner, Stepper, brief
-from patch2repo.dialogs import SettingsDialog
-from patch2repo.history import HistoryDialog
-from patch2repo.review import FILTER_FROM, TAB_COMPARE, TAB_LOG
+from flowcodr.components import ElidedLabel, StatusBanner, brief
+from flowcodr.dialogs import SettingsDialog
+from flowcodr.history import HistoryDialog
+from flowcodr.review import FILTER_FROM, TAB_COMPARE, TAB_LOG
 
 LEFT = Qt.MouseButton.LeftButton
 
@@ -124,9 +124,9 @@ def test_the_pages_have_the_usual_order(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
     names = [tab.tabs.tabText(i).split()[0] for i in range(tab.tabs.count())]
-    assert names == ["Compare", "Notes", "Commit", "Patch", "Log"]
-    # without a report there are no notes, and the keys count the pages that are there
-    assert not tab.tabs.isTabVisible(1)
+    assert names == ["Compare", "Notes", "Commit", "Patch", "Build", "Log"]
+    # without a report there are no notes and without a test no build, and the keys count the pages that are there
+    assert not tab.tabs.isTabVisible(1) and not tab.tabs.isTabVisible(4)
     shown = [i for i in range(tab.tabs.count()) if tab.tabs.isTabVisible(i)]
     assert len(shown) == 4
     for number, i in enumerate(shown):
@@ -233,7 +233,7 @@ def test_the_font_size_has_visible_buttons(qtbot, tmp_path, repo, patch):
     dialog = SettingsDialog(window)
     qtbot.addWidget(dialog)
     dialog.show()
-    size = dialog.findChild(Stepper)
+    size = dialog.font_size
     start = size.value()
     for button in (size.less, size.more):
         assert button.isVisible() and button.width() >= 24 and button.height() >= 24

@@ -7,10 +7,10 @@ import zipfile
 import pytest
 from conftest import run
 
-from patch2repo.engine import UndoError, read_recovery
-from patch2repo.history import fate, when_text
-from patch2repo.patch import Patch, PatchError
-from patch2repo.storage import HistoryEntry, Store
+from flowcodr.engine import UndoError, read_recovery
+from flowcodr.history import fate, when_text
+from flowcodr.patch import Patch, PatchError
+from flowcodr.storage import HistoryEntry, Store
 
 
 def make_patch(repo, changes, name="p.patch"):
@@ -132,7 +132,7 @@ def test_failed_undo_puts_the_result_back(repo, engine, applied, monkeypatch):
             raise PermissionError("file is in use")
         return replace(source, target)
 
-    monkeypatch.setattr("patch2repo.engine.os.replace", failing)
+    monkeypatch.setattr("flowcodr.engine.os.replace", failing)
     with pytest.raises(UndoError, match="Undo failed, nothing changed"):
         engine.undo(applied[1])
     now = {p: p.read_bytes() for p in repo.rglob("*") if p.is_file() and ".git" not in p.parts}
@@ -240,7 +240,7 @@ def test_history_is_saved_updated_and_searched(tmp_path):
 
 
 def test_history_has_a_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr("patch2repo.storage.HISTORY_LIMIT", 3)
+    monkeypatch.setattr("flowcodr.storage.HISTORY_LIMIT", 3)
     store = Store(tmp_path)
     for i in range(6):
         store.add_history(HistoryEntry(i, f"{i}.patch", "/r"))

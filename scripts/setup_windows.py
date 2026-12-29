@@ -20,12 +20,12 @@ def local_folder() -> Path:
 
 
 def data_directory() -> Path:
-    return local_folder() / "Patch2Repo"
+    return local_folder() / "FlowCodr"
 
 
-def legacy_directory() -> Path:
-    """Where versions before 1.2 (named Patch to Repo) were installed."""
-    return local_folder() / "PatchToRepo"
+def legacy_directories() -> list[Path]:
+    """Where earlier versions, called Patch2Repo and Patch to Repo, were installed."""
+    return [local_folder() / name for name in ("Patch2Repo", "PatchToRepo")]
 
 
 def check_python() -> None:
@@ -78,39 +78,39 @@ def install() -> int:
     python = runtime / "Scripts/python.exe"
     if not runtime_works(python):
         if runtime.exists() and not remove_tree(runtime):
-            raise SystemExit("Close Patch2Repo, then run setup again.")
+            raise SystemExit("Close FlowCodr, then run setup again.")
         print("Creating a private Python environment...")
         venv.EnvBuilder(with_pip=True).create(runtime)
-    print("Installing Patch2Repo and its dependencies...")
+    print("Installing FlowCodr and its dependencies...")
     result = subprocess.run([str(python), "-m", "pip", "install", "--upgrade", str(ROOT)])
     if result.returncode:
         raise SystemExit(
-            "Installation failed. Close Patch2Repo if it is open, check the internet "
+            "Installation failed. Close FlowCodr if it is open, check the internet "
             "connection, and run setup again."
         )
-    subprocess.run([str(python), "-m", "patch2repo", "--install-menu"], check=True)
+    subprocess.run([str(python), "-m", "flowcodr", "--install-menu"], check=True)
     retire_legacy()
-    subprocess.Popen([str(runtime / "Scripts/pythonw.exe"), "-m", "patch2repo"])
+    subprocess.Popen([str(runtime / "Scripts/pythonw.exe"), "-m", "flowcodr"])
     print("Installed. Right-click a patch, a ZIP bundle or a folder and choose")
-    print("Open with Patch2Repo. On Windows 11 it is under Show more options.")
+    print("Open with FlowCodr. On Windows 11 it is under Show more options.")
     return 0
 
 
 def retire_legacy() -> None:
-    """Remove the program files of Patch to Repo 1.1 and older. Its settings and recovery
-    copies move into the new folder the first time Patch2Repo starts."""
-    legacy = legacy_directory()
-    left = [legacy / name for name in ("runtime", "applications") if not remove_tree(legacy / name)]
-    if left:
-        print(f"Old program files are still in use and stay in {legacy}.")
-        print("They are removed the next time you run setup or start Patch2Repo.")
+    """Remove the program files of earlier versions. Their settings and recovery copies
+    move into the new folder the first time FlowCodr starts."""
+    for legacy in legacy_directories():
+        parts = [legacy / name for name in ("runtime", "applications")]
+        if not all([remove_tree(part) for part in parts]):
+            print(f"{legacy.name} is still open, so its program files stay in {legacy}.")
+            print("Close it and run setup again to remove them.")
 
 
 def uninstall(purge: bool) -> int:
     sys.path.insert(0, str(ROOT / "src"))
-    from patch2repo.integration import uninstall_menu
+    from flowcodr.integration import uninstall_menu
 
-    folders = [data_directory(), legacy_directory()]
+    folders = [data_directory(), *legacy_directories()]
     staged = []
     for folder in folders:
         for name in ("runtime", "applications"):
@@ -124,9 +124,7 @@ def uninstall(purge: bool) -> int:
             except OSError as exc:
                 for original, moved in staged:
                     moved.rename(original)
-                raise SystemExit(
-                    "Patch2Repo is still running. Close it and run this again."
-                ) from exc
+                raise SystemExit("FlowCodr is still running. Close it and run this again.") from exc
             staged.append((source, target))
     uninstall_menu()
     for _original, moved in staged:

@@ -2,157 +2,64 @@
 
 ## Install or update
 
-1. Close Patch2Repo if it is open.
-2. Run `Setup-Windows.cmd` in the downloaded repository.
-
-Setup needs Python 3.11 to 3.13 (x64), Git and an internet connection. An update keeps your settings and saved repositories.
+Close FlowCodr and run `Setup-Windows.cmd`. It needs no administrator rights. Settings, repositories and history stay, also when you come from Patch2Repo.
 
 ## Set it up once
 
-### Add your repositories
+### Repositories
 
-Click **Add repository** on the start page and choose a folder. **Settings → Repositories** and the sidebar beside an open patch have the same button. Repeat this for each repository you get patches for. From then on, Patch2Repo picks the right one when you open a patch.
+Click **Add repository** and choose a folder. From then on, FlowCodr finds the right one when you open a patch.
 
-### Choose what one click does
+### What one click does
 
-Click the menu at the top left, then **Settings**, and go to **Commit**. Everything that changes your Git history is off at first. For the shortest route, turn on the first four switches and close the window.
+Open **Settings → Commit** and choose what follows an apply. Everything that writes to your Git history is off at first.
 
-![The Commit page in Settings with all switches on](images/settings.png)
+![The Commit page in the settings](images/settings.png)
 
-| Switch | What it does for you |
-| --- | --- |
-| Auto-confirm review | You don't have to confirm the review yourself |
-| Commit | Uses the message that came with the patch |
-| Push | Also turns on the switch above |
-| Close the tab | The window closes with the last tab |
+### Builds
 
-The main button now reads **Apply, commit and push**. The arrow next to it opens the same switches. A change there stays until you change it back.
+Press <kbd>Ctrl</kbd>+<kbd>B</kbd>. Every repository with a Visual Studio solution is listed with a configuration that fits. Click **Build**, or change it under **Setup** first.
 
-If the button says **Apply patch**, one click will not commit anything. Turn on **Commit** in **Settings → Commit**, or check that the **Commit** tab has a message.
+![The setup of a build](images/build-setup.png)
 
-A push needs a branch that is already on the server. Publish a new branch once from your Git client or with `git push -u origin <branch>`.
-
-If you would rather check the commit before it leaves your computer, leave the **Push** switch off. The main button then changes to **Push** after the commit.
-
-### Repositories you commit in Visual Studio
-
-If you commit and push some repositories in Visual Studio or another Git program, tell Patch2Repo once. Tick them in **Settings → Repositories**, or open the menu next to the main button and choose **Only apply, no commit and push** while a patch for that repository is open.
-
-- In these repositories the main button reads **Apply patch** and only changes the files. The commit message is copied, and **Copy** in the **Commit** tab copies it again.
-- For a small change you don't want to open Visual Studio for, click **Apply, commit, push** beside it or press <kbd>F4</kbd>. This patch then goes all the way with its commit message. The setting does not change.
-- All other repositories follow the switches above. One ZIP can contain both kinds, and **Apply all reviewed patches** in the menu treats each one correctly.
-- Leave the window open while you commit. Patch2Repo notices your commit and push, and with the **Close the tab** switch on, the tab closes by itself.
-
-![The bottom bar with Apply, commit, push and Apply patch](images/once.png)
-
-If you committed but did not push yet, you can also click **Push** in Patch2Repo, or **Push all** for several repositories.
-
-### Repositories other people push to
-
-Before it applies a patch, Patch2Repo asks the server whether your branch is missing commits. If nothing is missing, you don't notice the check. Otherwise you decide:
-
-![The question shows the missing commits and offers Apply only, Update and Cancel](images/update.png)
-
-- **Update and apply** gets the new commits first and then continues with everything you clicked. If the update changes a file of the patch, you review the patch once more.
-- **Apply only** changes your files and nothing else. Commit and push wait, because the server would refuse the push.
-- **Cancel** changes nothing.
-
-You can also update earlier with the **Update** button below the repository. This helps when a patch does not fit because it was made for a newer version. While the server is being asked, a circle turns at the bottom right.
-
-Is a repository only yours, or do you not want the question there? Switch it off in **Settings → Repositories**, in the menu next to the main button, or with the box in the question.
-
-### Get patches from an AI agent (optional)
-
-The [code-patcher](https://github.com/flowden-dev/skills/blob/main/docs/code-patcher.md) skill teaches Claude, Codex and other coding agents to deliver changes as a ZIP for Patch2Repo.
-
-1. [Install the skill](https://github.com/flowden-dev/skills#install) in your agent.
-2. Give the agent access to your repository and mention the skill in your request, for example: "Use code-patcher. Add a search field to the order list."
-3. Download the ZIP and open it as described below. You don't need to unpack it.
-
-The commit message is already filled in. With the switches above on, one click applies, commits and pushes the change.
+After the first build, patches for this repository are compiled before they are applied. Without a setup, the **Test build** button in a patch does the same once and keeps the proposal.
 
 ## Handle a patch
 
-Right-click the patch, ZIP or folder in Explorer and choose **Open with Patch2Repo**.
+![The three steps in the window](images/steps.png)
 
-![The three steps in the window: Next change, the review box and the main button](images/steps.png)
+1. Click **Next change** until every file has a green check.
+2. Tick **Changes reviewed**.
+3. Click the main button.
 
-1. Click **Next change** until every file in the list has a green check. The button tells you when it continues with the next file or the next patch.
-2. The review box ticks itself. If you left that switch off, tick it yourself.
-3. Click **Apply, commit and push**.
+FlowCodr asks the server for new commits, compiles the patch in a copy, saves the original files, and applies. With the switches from above it also commits and pushes. The bar at the bottom shows the step that is running.
 
-The bar at the bottom of the window shows what is running. While the circle at the right end turns, wait: a push can take a few seconds. It turns green when everything is done and red when something went wrong.
-
-![A push is running: the main button and the bar at the bottom show it](images/push.png)
-
-With the **Close the tab** switch on, the patch closes after the push and the next one that fits comes to the front. A green note at the bottom right names the patch that was pushed. The patch stays open if something went wrong or if its report has a required to-do, such as a database script to run. You can switch the second one off in **Settings → Code-Patcher**. The to-do list then opens by itself. Read it and click **Close**, which is now where the main button was, or press <kbd>Ctrl</kbd>+<kbd>Q</kbd>.
-
-![After the last step the to-do list is in front and the Close button is green](images/todo.png)
-
-A patch with a single change counts as reviewed as soon as it is shown, so the main button is ready right away.
-
-### Several patches in one ZIP
-
-Each patch gets a tab. **Next change** continues into the next tab, so you can review the whole ZIP without touching the tabs. Then click the main button in each tab, or choose **Apply all reviewed patches** in the menu.
-
-If you want to be quick and trust the ZIP, click the yellow **Patch all** at the top and press <kbd>Enter</kbd>. Every patch is applied, committed and pushed without a review, and the app closes when it is done.
-
-When you click through the tabs one by one, every patch gets its own commit and push. You don't have to wait in between, even if the patches are for the same repository: the next one starts when the one before is done.
-
-### Applied but not committed
-
-If you closed a patch before the commit, open the same patch or ZIP again. Patch2Repo sees that the changes are already in your files and offers **Commit** or **Commit and push**. For several patches, click **Commit all**.
-
-### Markdown files
-
-Markdown opens formatted, with the changes marked. Click the Markdown button above the comparison to see the plain file, and click it again to go back.
-
-![A README shown formatted, before and after the patch](images/markdown.png)
-
-### Understand the code
-
-Hover a name to see what it is, where it is declared and what its comment says. <kbd>Ctrl</kbd>+click opens the declaration in an inspector tab, and <kbd>Shift</kbd>+<kbd>F12</kbd> lists every place that uses the name. An amber ring means the patch does not change that place, which is how you spot a forgotten caller. <kbd>Esc</kbd> leads back to the comparison, and the tab stays for later.
-
-### Send comments back
-
-Click beside a line number, write what you think and press <kbd>Ctrl</kbd>+<kbd>Enter</kbd>. When you are through, click **Copy comments** and paste the message into your chat.
-
-### Change something first
-
-Click the pencil above the file, correct the result on screen and click **Save to patch**. Your version is written into the patch file. In a Markdown file, the formatted result appears next to the text while you type. Without automatic confirmation, tick the review box again before you apply.
+In a hurry, click the yellow **Patch all** and press <kbd>Enter</kbd>. Every open patch is tested, applied, committed and pushed without a review.
 
 ## When it does not continue
 
 | What you see | What to do |
 | --- | --- |
-| The main button is gray | Review the remaining files, or tick the review box |
-| No repository fits | Add the right one, or apply the earlier patch first if the parts build on each other |
-| The patch does not fit your code any more | Click **Copy for Claude** in the bar at the bottom and paste the message into your chat |
-| It does not build after the apply | Copy the build output, choose **Copy a problem for Claude** in the menu and click **Copy message** |
-| You want the files back | Click **Undo apply**. It works until you change, stage or commit one of them |
-| Several repositories fit | Pick one in the list or click its green square |
-| It says the repository has an update | Click **Update and apply**, or **Apply only** if you want to stay on your version |
-| It says the repository could not be checked | You are offline or the sign-in failed. Try again, or click **Apply anyway** |
-| The button says **Not in sync** | You and the server both have new commits. Pull in your Git program, then click **Check** |
-| It asks before committing | The patch touches files you had already changed. Your changes would be part of the commit |
-| The commit stops for a message | The patch came without one. Type it in the **Commit** tab |
-| The push fails | Your commit is safe on your computer. Publish the branch or pull first, then click **Push** |
+| Test build failed | Click **Copy for Claude** and paste the message into your chat. **Apply anyway** skips the test |
+| The patch does not fit | Click **Copy for Claude**, or **Update** if your branch is behind its server |
+| No repository fits | Add the right one, or apply an earlier part of the change first |
+| Several repositories fit | Pick one in the list |
+| The repository has an update | **Update and apply** gets it first. **Apply only** leaves the commit to you |
+| Not in sync | You and the server both have new commits. Pull in your Git program |
+| It asks before committing | The patch touches files you had changed before. Your changes would be in the commit |
+| The push fails | Your commit is safe. Publish the branch or pull, then click **Push** |
+| You want the files back | Click **Undo apply** |
 
-**Recovery folder** in **History** opens the folder with the original files from before each apply.
+## Hotkeys worth learning
 
-## Shortcuts worth learning
-
-Hover any button to see its shortcut, or press <kbd>Ctrl</kbd>+<kbd>F1</kbd> for the full list.
-
-| Shortcut | Same as |
+| Keys | Action |
 | --- | --- |
-| <kbd>F1</kbd> / <kbd>F2</kbd> | Previous and next patch |
-| <kbd>F3</kbd> | **Patch all**, later **Commit all** and **Push all** |
+| <kbd>F1</kbd> <kbd>F2</kbd> | Previous and next patch |
+| <kbd>F3</kbd> | Patch all |
 | <kbd>F4</kbd> | Apply, commit and push this patch |
-| <kbd>F5</kbd> / <kbd>F6</kbd> | Previous and next change in the file |
-| <kbd>F7</kbd> / <kbd>F8</kbd> | Previous and next file |
-| <kbd>Alt</kbd>+<kbd>R</kbd> | The review box |
+| <kbd>F5</kbd> <kbd>F6</kbd> | Previous and next change |
+| <kbd>F7</kbd> <kbd>F8</kbd> | Previous and next file |
+| <kbd>F9</kbd> | Test build, or build |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | The main button |
-| <kbd>Ctrl</kbd>+<kbd>Q</kbd> | **Close** |
 
-The [user guide](user-guide.md) describes everything else.
+<kbd>Ctrl</kbd>+<kbd>F1</kbd> shows all of them. The [user guide](user-guide.md) covers the rest.

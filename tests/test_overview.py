@@ -9,11 +9,11 @@ from PySide6.QtTest import QSignalSpy
 from PySide6.QtWidgets import QApplication
 from test_ui import make_window, ready
 
-from patch2repo.diff import Line, Rendered, render
-from patch2repo.engine import FileState
-from patch2repo.overview import ChangeBlock, Marker, OverviewData
-from patch2repo.theme import STYLE, C
-from patch2repo.widgets import DiffView
+from flowcodr.diff import Line, Rendered, render
+from flowcodr.engine import FileState
+from flowcodr.overview import ChangeBlock, Marker, OverviewData
+from flowcodr.theme import C, stylesheet
+from flowcodr.widgets import DiffView
 
 
 def long_comparison(changes=(0, 500, 999)):
@@ -264,7 +264,7 @@ def test_scrollbar_sync_still_emits_viewport_updates_with_overview(qtbot, view):
 @pytest.mark.parametrize("styled", [False, True])
 def test_integrated_thumb_drags_both_viewports_without_jumping(qtbot, view, side, styled):
     if styled:
-        view.setStyleSheet(STYLE)
+        view.setStyleSheet(stylesheet())
     qtbot.wait(20)
     source = getattr(view, side)
     target = view.right if source is view.left else view.left
@@ -292,7 +292,7 @@ def test_integrated_thumb_drags_both_viewports_without_jumping(qtbot, view, side
 
 @pytest.mark.parametrize("surface", ["viewport", "overview"])
 def test_wheel_over_text_and_scrollbar_scrolls_once_without_recursion(qtbot, view, surface):
-    view.setStyleSheet(STYLE)
+    view.setStyleSheet(stylesheet())
     view.left.verticalScrollBar().setValue(300)
     widget = view.left.viewport() if surface == "viewport" else view.left.overview
     point = widget.rect().center()
@@ -313,7 +313,7 @@ def test_wheel_over_text_and_scrollbar_scrolls_once_without_recursion(qtbot, vie
 
 
 def test_marker_remains_clickable_when_thumb_overlaps_it(qtbot, view):
-    view.setStyleSheet(STYLE)
+    view.setStyleSheet(stylesheet())
     view._jump(5)
     rail = view.left.overview
     point = rail.marker_rect(Marker(0, 1, "removed")).center()
@@ -357,7 +357,7 @@ def test_panes_remain_aligned_when_only_one_side_has_long_lines(qtbot, view):
 def test_compact_toolbar_counts_and_navigation_follow_review_state(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
-    window.setStyleSheet(STYLE)
+    window.setStyleSheet(stylesheet())
     window.resize(960, 620)
     qtbot.wait(30)
     assert tab.prev_change.isEnabled() and tab.next_change.isEnabled()
@@ -399,7 +399,7 @@ def test_both_marker_colors_render_and_disappear_when_cleared(qtbot, view):
 def test_binary_patch_summary_does_not_claim_zero_text_changes(qtbot, tmp_path, repo):
     from conftest import run
 
-    from patch2repo.patch import Patch
+    from flowcodr.patch import Patch
 
     binary = repo / "data.bin"
     binary.write_bytes(b"\0old")

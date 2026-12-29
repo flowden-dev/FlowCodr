@@ -2,7 +2,7 @@ import json
 
 from conftest import run
 
-from patch2repo.notes import REPORT_NAME, load, parse_email, parse_report
+from flowcodr.notes import REPORT_NAME, load, parse_email, parse_report
 
 REPORT = {
     "schema": 1,

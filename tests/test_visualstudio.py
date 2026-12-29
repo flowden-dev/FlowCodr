@@ -5,8 +5,8 @@ from pathlib import Path, PureWindowsPath
 
 import pytest
 
-from patch2repo import desktop, visualstudio
-from patch2repo.visualstudio import (
+from flowcodr import desktop, visualstudio
+from flowcodr.visualstudio import (
     BUSY,
     IDISPATCH,
     VT_BSTR,

@@ -11,11 +11,11 @@ from test_flow_after_push import bundle  # noqa: F401
 from test_tabs import new_repo, open_window
 from test_ui import make_window, ready
 
-from patch2repo import dialogs
-from patch2repo.desktop import Editor
-from patch2repo.dialogs import SettingsDialog
-from patch2repo.integration import KINDS
-from patch2repo.theme import code_family
+from flowcodr import dialogs
+from flowcodr.desktop import Editor
+from flowcodr.dialogs import SettingsDialog
+from flowcodr.integration import KINDS
+from flowcodr.theme import code_family
 
 
 @pytest.fixture

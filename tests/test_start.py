@@ -5,10 +5,10 @@ from types import SimpleNamespace
 from conftest import run
 from test_tabs import all_ready, endless_scan, open_window, two  # noqa: F401
 
-from patch2repo import schedule
-from patch2repo.dialogs import SettingsDialog
-from patch2repo.engine import Engine
-from patch2repo.patch import Patch
+from flowcodr import schedule
+from flowcodr.dialogs import SettingsDialog
+from flowcodr.engine import Engine
+from flowcodr.patch import Patch
 
 
 def tab(scope=None, waits=False):

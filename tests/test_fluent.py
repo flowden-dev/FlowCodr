@@ -13,14 +13,14 @@ from test_finish import remote  # noqa: F401
 from test_tabs import all_ready, open_window, two  # noqa: F401
 from test_ui import make_window, ready
 
-from patch2repo import cancel, helpers
-from patch2repo.app import SWITCH_SECONDS
-from patch2repo.comparison import Comparison, compared, pack, unpack
-from patch2repo.desktop import shorten_waits
-from patch2repo.engine import FileState, together
-from patch2repo.jobs import Writer
-from patch2repo.review import TAB_SOURCE
-from patch2repo.window import MainWindow
+from flowcodr import cancel, helpers
+from flowcodr.app import SWITCH_SECONDS
+from flowcodr.comparison import Comparison, compared, pack, unpack
+from flowcodr.desktop import shorten_waits
+from flowcodr.engine import FileState, together
+from flowcodr.jobs import Writer
+from flowcodr.review import TAB_SOURCE
+from flowcodr.window import MainWindow
 
 CODE = "".join(f"int value_{i} = {i}; // number {i}\n" for i in range(2500)).encode()
 MARKDOWN = b"# Title\n\nSome text with a ![picture](a.png).\n"
@@ -79,7 +79,7 @@ def test_a_helper_that_ends_is_replaced(pool):
 
 def test_without_helpers_the_thread_does_the_work(monkeypatch):
     broken = helpers.Helpers(1)
-    monkeypatch.setattr(helpers, "command", lambda: ["patch2repo-no-such-program"])
+    monkeypatch.setattr(helpers, "command", lambda: ["flowcodr-no-such-program"])
     broken.start()
     monkeypatch.setattr(helpers, "_shared", broken)
     assert not helpers.up()
@@ -271,7 +271,7 @@ def test_the_window_gets_a_turn_between_two_tabs(qtbot, two, monkeypatch):  # no
 
 
 def test_only_visible_lines_get_their_colors(qtbot):
-    from patch2repo.widgets import CompareEditor
+    from flowcodr.widgets import CompareEditor
 
     editor = CompareEditor()
     qtbot.addWidget(editor)
@@ -287,7 +287,7 @@ def test_only_visible_lines_get_their_colors(qtbot):
 
 
 def test_the_saved_font_is_used_from_the_start(qtbot, tmp_path, repo, patch):
-    from patch2repo.storage import Store
+    from flowcodr.storage import Store
 
     Store(tmp_path / "prefs").set("font_size", 15)
     window = make_window(qtbot, tmp_path, repo, patch)

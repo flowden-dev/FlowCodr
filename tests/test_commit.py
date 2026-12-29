@@ -5,8 +5,8 @@ import subprocess
 import pytest
 from conftest import run
 
-from patch2repo.engine import AlreadyApplied, CommitError, commit_message
-from patch2repo.patch import Patch
+from flowcodr.engine import AlreadyApplied, CommitError, commit_message
+from flowcodr.patch import Patch
 
 
 def applied(engine, repo, raw: bytes, name="change.patch"):

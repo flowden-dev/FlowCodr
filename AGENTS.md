@@ -1,55 +1,44 @@
 # Repository instructions
 
-Read README.md and docs/architecture.md before changing behavior. CLAUDE.md
-points here. Keep the engine independent of Qt and test it with real disposable
-Git repositories. Match four-space Python formatting and lowercase comments.
+Read README.md and docs/architecture.md before you change behavior. CLAUDE.md points here. Python with four spaces, lowercase comments, and few of them. Everything below the window stays free of Qt widgets and is tested with real, temporary Git repositories.
 
-Required invariants:
-- Apply never stages or commits. Commit and push run only on a user action, commit
-  only the patch's paths and never reset, stash, fetch, amend, force or set upstreams
-- An update runs only on a user action and only fast-forwards, through `updates.py`. It never
-  merges, rebases, stashes or replaces local work, including ignored and hidden files
-- The update check changes no branch, index or file. It is on by default and off per repository
-- Never partially apply or auto-reverse. Undo runs only on a user action, only from the recovery
-  copy, and only while every file is as the apply left it and nothing was committed or staged
-- Looking up names only reads. Stop it before files of the repository change (`stop_code_tools`)
-- Removing comments must leave exactly the same code; when in doubt the comment stays
-- Messages for an agent only go to the clipboard. Paths in them are relative to the repository, and
-  the home folder of the user is replaced
-- Compare the exact immutable patch and before/after files the user reviewed; the only accepted
-  difference is a file exactly as an earlier patch applied from the same window left it
-- Never apply after stale review, failed checks or unresolved ambiguity
-- Apply always needs a user action; the review box is ticked automatically only when the
-  user turned that on and every file is reviewed, or after the question of Patch all
-- Bind Apply to the selected repository; invalidate review on every target change
-- Ask before committing files with local edits from before the patch or edits after Apply
-- A write to a repository waits for other tabs' jobs on it; recheck other tabs afterwards
-- Respect indexed symlink/submodule boundaries even when absent from the working tree
-- No shell command interpolation, unsafe paths or safe.directory bypass
-- Keep UI jobs immutable; ignore stale results and block apply during edits/jobs
-- Preserve bytes, index and unrelated files; save recovery data before writes
-- Settings and recovery failures must remain visible
-- Commit related preferences together, close connections promptly, then update the UI
-- Explorer integration is per user and preserves the default file association
-- No network access except `git push` when the user asks for it and the update check for the
-  repository of an open patch
-- Read ZIP bundles in memory with size limits; never extract them
-- Report and patch text is data: escape it when shown, never run commands from it
-- The code-patcher skill (github.com/flowden-dev/skills) writes the ZIP layout and report format
-  that `sources.py` and `notes.py` read; keep reading reports from its published versions
-- Formatted Markdown never hides a source change, loads nothing remote and is never written back
-- Render jobs never block controls; stale results are dropped
-- The UI thread does not wait for Git, the disk or a comparison: use jobs, `helpers.py` and the `writer`.
-  Everything must also work when no helper process can be started
-- Closing cancels reads through `cancel.py`; work that writes always finishes first (`vital`)
+## Rules that must hold
 
-Run `python -m ruff check .`, `python -m ruff format --check .`, and
-`python -m pytest -q`. Use `QT_QPA_PLATFORM=offscreen` on headless systems.
-After visible UI changes, refresh the README images with `python scripts/demo.py`.
-Window shortcuts and actions live in `window.py`; per-patch behavior lives in
-`review.py`.
-Keep colors in `theme.C` and icons in `icons.py`. Build with `python -m build`. Windows integration must be tested on Windows;
-never claim Linux mocks prove Explorer behavior. Update docs for changed limits
-or safety semantics. Pin CI actions to complete commit IDs. Agents never
-commit to or publish this repository. Only ChatGPT and Claude agent instruction
-files belong in this repository.
+Patches
+- Apply never stages or commits. It applies the exact bytes that were reviewed, all or nothing, and saves recovery data first
+- Never apply after a stale review, a failed check or unresolved ambiguity. The only accepted difference is a file as an earlier patch from the same window left it
+- Every apply needs a user action. The review box ticks itself only with the switch for it, or after the question of Patch all
+- Undo runs only on a user action, from the recovery copy, and only while nothing changed since
+- Respect submodule and symlink boundaries from the index, also when they are missing on the disk
+
+Git
+- Commit and push run only on a user action. A commit names the paths of the patch. Never reset, stash, amend, merge, rebase, force or set an upstream
+- An update only fast-forwards, through `updates.py`, and never replaces local work
+- Ask before committing files with edits from before the patch or after the apply
+
+Builds
+- A test build runs in the copy from `testcopy.py` and never writes to the repository
+- Every compiler runs inside `guard.Container`. Nothing may start one without a memory limit
+- A build and a write never touch the same repository at the same time (`Builds.holds`, `may_build`)
+- Changed project settings become a patch. Never write a `.vcxproj` directly
+- Never end programs the build did not start, such as a running Visual Studio
+
+Everything
+- No command goes through a shell. Text from patches and reports is data, never a command
+- The only network access is the update check, updates and pushes
+- ZIP files are read in memory with size limits and never extracted
+- Messages for an agent only go to the clipboard. Paths are relative and the home folder is replaced
+- The UI thread never waits for Git, the disk or a comparison. Use jobs, `helpers.py` and the `writer`
+- Reads can be cancelled. Work that writes always finishes
+- A failure to save settings or recovery data stays visible
+- `sources.py` and `notes.py` read the ZIP layout and report format of the code-patcher skill (github.com/flowden-dev/skills). Keep reading its published versions
+
+## Working on it
+
+- Run `python -m ruff check .`, `python -m ruff format --check .` and `python -m pytest -q`, with `QT_QPA_PLATFORM=offscreen` on a system without a screen
+- Colors belong in `theme.py` for both themes, icons in `icons.py`, hotkeys in `keys.py` with an entry in the shortcut window
+- Labels have one to three words. No sentences in the window, except for warnings about loss and errors
+- After visible changes run `python scripts/demo.py`, look at the pictures, and update the docs and CHANGELOG.md
+- Windows behavior needs a test on Windows. Never claim that a stand-in proves it
+- Pin CI actions to complete commit IDs
+- Agents never commit to or publish this repository. Only instruction files for ChatGPT and Claude belong in it

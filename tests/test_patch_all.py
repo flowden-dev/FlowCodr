@@ -9,9 +9,9 @@ from test_reports import parts, switch  # noqa: F401
 from test_tabs import diff, open_window
 from test_update_flow import Team, diverged, settle, team, text  # noqa: F401
 
-from patch2repo.dialogs import PatchAllDialog
-from patch2repo.review import TAB_NOTES
-from patch2repo.storage import Store
+from flowcodr.dialogs import PatchAllDialog
+from flowcodr.review import TAB_NOTES
+from flowcodr.storage import Store
 
 
 @pytest.fixture

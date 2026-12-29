@@ -1,5 +1,5 @@
-from patch2repo.diff import decode, render, utf16_length
-from patch2repo.engine import FileState
+from flowcodr.diff import decode, render, utf16_length
+from flowcodr.engine import FileState
 
 
 def test_alignment_preserves_real_line_numbers_and_empty_placeholders():

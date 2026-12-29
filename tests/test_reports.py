@@ -9,10 +9,10 @@ from test_flow_after_push import with_server
 from test_settings import save_settings
 from test_tabs import diff, new_repo, open_window, report_html
 
-from patch2repo.dialogs import SettingsDialog
-from patch2repo.notes import REPORT_NAME
-from patch2repo.review import TAB_COMPARE, TAB_NOTES
-from patch2repo.storage import Store
+from flowcodr.dialogs import SettingsDialog
+from flowcodr.notes import REPORT_NAME
+from flowcodr.review import TAB_COMPARE, TAB_NOTES
+from flowcodr.storage import Store
 
 TODO = [{"level": "required", "text": "Run the database script."}]
 
@@ -67,7 +67,7 @@ def test_the_page(qtbot, parts):
     qtbot.addWidget(dialog)
     dialog.show()
     names = [dialog.categories.item(i).text() for i in range(dialog.pages.count())]
-    assert names == ["General", "Commit", "Code-Patcher", "Repositories", "System"]
+    assert names == ["General", "Commit", "Build", "Code-Patcher", "Repositories", "System"]
     assert dialog.categories.currentItem().text() == "Code-Patcher"
     use, stay = dialog.report_options["use_reports"], dialog.report_options["stay_for_notes"]
     assert use.isChecked() and stay.isChecked()
@@ -159,7 +159,7 @@ def test_the_message_of_a_mail_patch_needs_no_report(qtbot, tmp_path, monkeypatc
 
 
 def test_a_broken_report_is_no_topic_without_reports(tmp_path):
-    from patch2repo.sources import expand
+    from flowcodr.sources import expand
 
     archive = tmp_path / "broken.zip"
     patch = b"diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-1\n+2\n"

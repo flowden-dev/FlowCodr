@@ -1,8 +1,5 @@
-Describe the problem and resulting behavior.
+What changes, and why?
 
-Validation performed:
-
-- [ ] Relevant engine/UI tests
-- [ ] Ruff checks
-- [ ] Windows integration tested when changed, or explicitly marked unverified
-- [ ] User documentation updated when behavior changes
+- [ ] Tests and Ruff pass
+- [ ] Tested on Windows, or noted as not tested
+- [ ] Docs and changelog updated

@@ -10,9 +10,9 @@ from test_reports import parts  # noqa: F401
 from test_tabs import all_ready, open_window, two  # noqa: F401
 from test_ui import make_window, ready
 
-from patch2repo.keys import KEYS
-from patch2repo.patch import Patch
-from patch2repo.review import TAB_COMPARE, TAB_LOG
+from flowcodr.keys import KEYS
+from flowcodr.patch import Patch
+from flowcodr.review import TAB_COMPARE, TAB_LOG
 
 Key = Qt.Key
 CONTROL, ALT = Qt.KeyboardModifier.ControlModifier, Qt.KeyboardModifier.AltModifier

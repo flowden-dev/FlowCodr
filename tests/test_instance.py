@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from patch2repo.app import Instance
-from patch2repo.storage import Store
+from flowcodr.app import Instance
+from flowcodr.storage import Store
 
 
 def test_second_process_hands_patch_to_existing_window(qtbot, tmp_path):
@@ -44,8 +44,8 @@ def test_second_process_hands_patch_to_existing_window(qtbot, tmp_path):
 import sys
 from pathlib import Path
 from PySide6.QtWidgets import QApplication
-from patch2repo.app import Instance
-from patch2repo.storage import Store
+from flowcodr.app import Instance
+from flowcodr.storage import Store
 app = QApplication([])
 instance = Instance(Store(Path(sys.argv[1])))
 raise SystemExit(1 if instance.acquire(sys.argv[2]) else 0)
