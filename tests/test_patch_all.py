@@ -71,8 +71,13 @@ def test_notes_keep_the_window_open(qtbot, tmp_path, parts, answer):  # noqa: F8
     answer()
     qtbot.keyClick(window, Qt.Key.Key_F3)
     qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=30000)
-    assert window.isVisible()
-    assert window.current_tab().tabs.currentIndex() == TAB_NOTES
+    assert window.isVisible() and window.overview_in_front()
+    (tab,) = window.tabs()
+    (entry,) = [e for e in window.overview.entries if e.tab is tab]
+    assert entry.todo and window.overview.over and not window.overview.counting
+    entry.row.button.click()
+    assert window.current_tab() is tab
+    assert tab.tabs.currentIndex() == TAB_NOTES
     assert on_server(tmp_path / "alpha") and on_server(tmp_path / "beta")
 
 
@@ -101,7 +106,13 @@ def test_what_cannot_go_is_named_and_stays_open(qtbot, bundle, answer):  # noqa:
     assert "Left out, commit message missing" in seen[0]
     assert "Left out, does not match player" in seen[0]
     assert {tab.title() for tab in window.tabs()} == {"maps.patch", "player.patch"}
-    assert window.current_tab().status.result.text() == "editor pushed"
+    assert window.tabs()[0].status.result.text() == "editor pushed"
+    left = {e.title: e.note for e in window.overview.entries if e.state == "skipped"}
+    assert left == {
+        "maps.patch": "Left out, commit message missing",
+        "player.patch": "Left out, does not match player",
+    }
+    assert window.overview.over and window.isVisible()
     assert on_server(bundle.editor)
     assert run(bundle.maps, "status", "--porcelain") == b""
 
@@ -211,7 +222,11 @@ def test_a_failed_commit_does_not_stop_other_repositories(qtbot, tmp_path, parts
     window.patch_all()
     qtbot.waitUntil(lambda: window._batch is None and window.tab_count() == 1, timeout=30000)
     qtbot.waitUntil(window.idle, timeout=10000)
-    assert window.isVisible()
+    assert window.isVisible() and window.overview_in_front()
+    entry = window.overview.entries[0]
+    assert (entry.tab, entry.state) == (beta, "failed")
+    assert entry.steps["Apply"] == "done" and entry.steps["Commit"] == "failed"
+    entry.row.button.click()
     assert window.current_tab() is beta
     assert beta.stage == "applied"
     assert "Commit failed" in beta.status_label.text()
@@ -220,6 +235,8 @@ def test_a_failed_commit_does_not_stop_other_repositories(qtbot, tmp_path, parts
     window.next_batch_step() if window.tab_count() > 1 else beta.go_through()
     qtbot.waitUntil(lambda: beta.stage == "pushed" and window.idle(), timeout=30000)
     assert on_server(tmp_path / "beta")
+    # repaired by hand
+    assert entry.state == "done" and not window.overview.trouble
 
 
 def test_a_failure_stops_later_parts_for_the_same_repository(
@@ -237,7 +254,8 @@ def test_a_failure_stops_later_parts_for_the_same_repository(
     window.patch_all()
     qtbot.waitUntil(lambda: window._batch is None and window.idle(), timeout=30000)
     assert (first.stage, second.stage) == ("applied", "review")
-    assert window.current_tab() is first
+    assert [e.state for e in window.overview.entries] == ["failed", "skipped"]
+    assert window.overview.entries[1].note == f"Waits for {first.title()}"
 
 
 def test_repositories_run_side_by_side_and_parts_in_order(qtbot, tmp_path, answer):

@@ -44,6 +44,7 @@ def test_no_descriptions(qtbot, window):
         "Commit",
         "Push",
         "Close the tab",
+        "Close after Patch all",
         "Copy the commit message to clipboard",
     ]
     assert {

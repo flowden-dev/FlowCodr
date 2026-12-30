@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons, schedule
+from .batchview import BatchView
 from .buildmodel import Report
 from .buildpage import BuildView, state_words
 from .builds import Builds, Ticket
@@ -51,6 +52,7 @@ from .keys import KEYS, PAGE_KEY, PATCH_KEY, key_name, shortcut_columns
 from .notes import Notes
 from .patch import Patch, PatchError
 from .review import (
+    TAB_BUILD,
     TAB_COMMIT,
     TAB_COMPARE,
     TAB_LOG,
@@ -93,7 +95,7 @@ OPTIONS = (
     ("close_after_apply", "Close the tab when done", False),
 )
 # milliseconds for the mouse, the keyboard and the first patch between two new tabs
-OPEN_PAUSE = 25
+OPEN_PAUSE = 10
 # patches of Patch all that run at the same time
 BATCH_LANES = 8
 RAIL_WIDTH = 48
@@ -101,6 +103,7 @@ RAIL_WIDTH = 48
 MORE_OPTIONS = (
     ("use_reports", True),
     ("stay_for_notes", True),
+    ("close_after_all", True),
     ("use_changed_files", True),
     ("check_secrets", True),
 )
@@ -117,6 +120,15 @@ class HistoryNote:
 def short_name(name: str) -> str:
     stem = Path(name).stem
     return stem if stem and is_patch_name(name) else name
+
+
+class PatchTabs(QTabBar):
+    """The open patches. The name of the overview is never cut."""
+
+    def minimumTabSizeHint(self, index: int):
+        if isinstance(self.tabData(index), BatchView):
+            return self.tabSizeHint(index)
+        return super().minimumTabSizeHint(index)
 
 
 class MainWindow(QMainWindow):
@@ -137,6 +149,10 @@ class MainWindow(QMainWindow):
         self._loader: Job | None = None
         self._loads: deque[str] = deque()
         self._batch: dict | None = None
+        # the page of Patch all, in a tab of its own
+        self.overview: BatchView | None = None
+        # another program was in front, so files may have changed
+        self._was_away = True
         self.raw_markdown = False
         self._closing_done = False
         self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
@@ -174,6 +190,7 @@ class MainWindow(QMainWindow):
         self._watch.setInterval(WATCH_INTERVAL)
         self._watch.timeout.connect(self._look_outside)
         self._watch.start()
+        QApplication.instance().applicationStateChanged.connect(self._application_state)
         QTimer.singleShot(0, lambda: self._initialize(initial))
 
     # construction
@@ -259,7 +276,7 @@ class MainWindow(QMainWindow):
         row = QHBoxLayout(header)
         row.setContentsMargins(0, 0, 8, 0)
         row.setSpacing(8)
-        self.tab_bar = QTabBar()
+        self.tab_bar = PatchTabs()
         self.tab_bar.setObjectName("patches")
         self.tab_bar.setTabsClosable(True)
         self.tab_bar.setMovable(True)
@@ -271,7 +288,7 @@ class MainWindow(QMainWindow):
         self.tab_bar.setDrawBase(False)
         self.tab_bar.currentChanged.connect(self._current_changed)
         self.tab_bar.tabBarClicked.connect(self._tab_clicked)
-        self.tab_bar.tabCloseRequested.connect(lambda index: self.close_tab(self._tab_at(index)))
+        self.tab_bar.tabCloseRequested.connect(self._close_requested)
         row.addWidget(self.tab_bar, 1, Qt.AlignmentFlag.AlignBottom)
         self.patch_all_button = QPushButton(icons.icon("bolt", "ink", None), " Patch all")
         self.patch_all_button.setObjectName("patchAll")
@@ -504,14 +521,16 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def tabs(self) -> list[ReviewTab]:
-        found = (self.tab_bar.tabData(i) for i in range(self.tab_bar.count()))
-        return [tab for tab in found if tab is not None]
+        """The open patches. The overview has a tab too, but it is no patch."""
+        found = map(self.tab_bar.tabData, range(self.tab_bar.count()))
+        return [tab for tab in found if isinstance(tab, ReviewTab)]
 
     def tab_count(self) -> int:
-        return self.tab_bar.count()
+        return len(self.tabs())
 
     def _tab_at(self, index: int) -> ReviewTab | None:
-        return self.tab_bar.tabData(index) if 0 <= index < self.tab_bar.count() else None
+        found = self.tab_bar.tabData(index) if 0 <= index < self.tab_bar.count() else None
+        return found if isinstance(found, ReviewTab) else None
 
     def _index_of(self, tab) -> int:
         return next((i for i in range(self.tab_bar.count()) if self.tab_bar.tabData(i) is tab), -1)
@@ -544,9 +563,9 @@ class MainWindow(QMainWindow):
             self.notice.say("First patch" if direction > 0 else "Last patch", "wrap")
 
     def show_patch(self, index: int):
-        if index < self.tab_bar.count():
-            self.leave_builds()
-            self.tab_bar.setCurrentIndex(index)
+        tabs = self.tabs()
+        if index < len(tabs):
+            self.select_tab(tabs[index])
 
     def show_page(self, index: int):
         front = self.build_view if self.shows_builds() else self.current_tab()
@@ -585,9 +604,12 @@ class MainWindow(QMainWindow):
         self._show_front(self._tab_at(index))
 
     def _show_front(self, tab: ReviewTab | None):
-        self.stack.setCurrentWidget(tab if tab is not None else self.empty)
+        behind = self.overview if self.overview_in_front() else self.empty
+        self.stack.setCurrentWidget(tab if tab is not None else behind)
         self.rail_tools.setCurrentWidget(tab.palette_bar if tab else self.rail_tools.widget(0))
         self.panels.show(tab)
+        if tab is not None:
+            tab.came_to_front()
         self._update_chrome()
         self._resume_waiting()
 
@@ -612,15 +634,18 @@ class MainWindow(QMainWindow):
         index = self._index_of(tab)
         if index < 0:
             return
-        name, tone, words = tab.state()
-        self.tab_bar.setTabIcon(index, icons.icon(name, tone, None))
-        self.tab_bar.setTabText(index, short_name(tab.title()))
-        target = tab.target()
-        self.tab_bar.setTabToolTip(
-            index,
-            f"{tab.source.name}\n{words[:1].upper()}{words[1:]}\n{tab.source.location}"
-            + (f"\nRepository: {target}" if target else ""),
-        )
+        state, title, target = tab.state(), short_name(tab.title()), tab.target()
+        if tab.shown_on_tab != (state, title, target):
+            # the bar works out its layout again with every text and icon
+            tab.shown_on_tab = state, title, target
+            name, tone, words = state
+            self.tab_bar.setTabIcon(index, icons.icon(name, tone, None))
+            self.tab_bar.setTabText(index, title)
+            self.tab_bar.setTabToolTip(
+                index,
+                f"{tab.source.name}\n{words[:1].upper()}{words[1:]}\n{tab.source.location}"
+                + (f"\nRepository: {target}" if target else ""),
+            )
         for other in self.tabs():
             if other is not tab:
                 other.refresh_waiting()
@@ -631,10 +656,15 @@ class MainWindow(QMainWindow):
             current = self.current_tab()
             if current is not None:
                 current.update_next_label()
+        if self.overview is not None and self.overview.over:
+            # a failed patch may be repaired by hand
+            self.overview.refresh()
 
     def _update_chrome(self):
         tab = self.current_tab()
         title = "Builds" if self.shows_builds() else tab.title() if tab else ""
+        if not title and self.overview_in_front():
+            title = "Patch all"
         self.setWindowTitle(f"{title} - {APP_NAME}" if title else APP_NAME)
         has_tabs = self.tab_bar.count() > 0
         self.tab_bar.setVisible(has_tabs)
@@ -691,6 +721,8 @@ class MainWindow(QMainWindow):
         page = tab.tools.inspectors.current() if tab is not None else None
         if page is not None:
             tab.tools.inspectors.close(page)
+        elif self.overview_in_front():
+            self.close_overview()
         else:
             self.close_current()
 
@@ -716,7 +748,10 @@ class MainWindow(QMainWindow):
         index = self._index_of(tab)
         if index >= 0:
             if tab is self.current_tab() and tab._applied and self._batch is None:
-                self._continue_after(index)
+                if self.overview is not None and done:
+                    self.tab_bar.setCurrentIndex(self._index_of(self.overview))
+                else:
+                    self._continue_after(index)
             self.tab_bar.removeTab(index)
         self.stack.removeWidget(tab)
         self.rail_tools.removeWidget(tab.palette_bar)
@@ -726,8 +761,11 @@ class MainWindow(QMainWindow):
         for other in self.tabs():
             other.refresh_waiting()
         self.job_finished()
-        if done and not self.tab_bar.count() and not self._loads and self._loader is None:
-            if self.builds.active():
+        if done and self.nothing_open():
+            if self.overview is not None:
+                # it shows the end and counts down
+                self.overview.settle()
+            elif self.builds.active():
                 # it closes after a build without errors, and shows the errors of another one
                 self._close_when_built = True
                 self.show_builds()
@@ -752,6 +790,9 @@ class MainWindow(QMainWindow):
     def finish(self, tab=None):
         """The Close button: done with this patch, and with the window if it was the last one."""
         tab = tab or self.current_tab()
+        if tab is None and self.overview_in_front():
+            self._overview_closed()
+            return
         if tab is None:
             self.close()
             return
@@ -1165,7 +1206,7 @@ class MainWindow(QMainWindow):
         visible = bool(visible)
         for tab in self.tabs():
             tab.show_whitespace(visible)
-        self.save(lambda: self.store.set("show_whitespace", visible))
+        self.save_later(lambda: self.store.set("show_whitespace", visible))
 
     def saved_repos(self) -> list[str]:
         try:
@@ -1228,6 +1269,8 @@ class MainWindow(QMainWindow):
         tab = self.current_tab()
         if tab is not None:
             tab._status(text, tone)
+        elif self.overview_in_front():
+            self.overview.status.set(text, tone)
         else:
             self.empty.show_status(text, tone)
 
@@ -1240,7 +1283,7 @@ class MainWindow(QMainWindow):
             and not self._update_jobs
             and not self.writer.busy
             and not self.builds.active()
-            and not self.builds.looking
+            and self.builds.settled
             and all(tab.idle() for tab in self.tabs())
         )
 
@@ -1250,6 +1293,10 @@ class MainWindow(QMainWindow):
         if self._job is not None:
             return False
         if files and self.builds.holds(root):
+            return False
+        # a tab takes six times as long to build while others are compared
+        opening = self._loader is not None or bool(self._loads)
+        if opening and kind != "write":
             return False
         if kind == "scan" and self._batch is None:
             if not schedule.has_check_lane(tab, self.tabs(), self.current_tab()):
@@ -1519,6 +1566,8 @@ class MainWindow(QMainWindow):
                 )
             elif not failed:
                 self.show_result(f"{name}: {report.summary}")
+        if self.overview is not None:
+            self.overview.build_finished(ticket, report)
         if self._close_when_built and not self.tab_count():
             if failed or report.stopped:
                 self._close_when_built = False
@@ -1669,8 +1718,13 @@ class MainWindow(QMainWindow):
         finally:
             self.asking = False
         dialog.deleteLater()
-        if accepted:
-            self._check_batch("patch", [tab for tab in tabs if tab in self.tabs()])
+        tabs = [tab for tab in tabs if tab in self.tabs()]
+        if not accepted or not tabs:
+            return
+        if not single:
+            others = [t for t in self.tabs() if t not in tabs and not t.nothing_left()]
+            self._open_overview(tabs, [(tab, tab.patch_all_problem()) for tab in others])
+        self._check_batch("patch", tabs)
 
     def apply_all(self):
         self._check_batch("apply", [t for t in self.tabs() if t.ready_to_apply()])
@@ -1779,7 +1833,15 @@ class MainWindow(QMainWindow):
             "failed": [],
             "total": len(tabs),
             "tries": {},
+            # why a patch did not get through, for the overview
+            "reasons": {},
         }
+        view = self.overview
+        if kind == "patch" and view is not None and view.batch is None and not view.over:
+            view.batch = self._batch
+            if view.stopped:
+                self.stop_batch()
+                return
         self._update_batch_buttons()
         self._batch_next()
 
@@ -1823,6 +1885,9 @@ class MainWindow(QMainWindow):
             else:
                 taken.discard(lane)
         self._update_chrome()
+        view = self._overview_of(batch)
+        if view is not None:
+            view.refresh()
         if not batch["queue"] and not batch["active"]:
             self._finish_batch()
 
@@ -1836,8 +1901,9 @@ class MainWindow(QMainWindow):
                 return False
             if self._prepare_patch(batch, tab):
                 return True
-            if not self._can_be_pushed(tab) or tab.patch_all_problem():
-                batch["skipped"].append(tab.title())
+            problem = "" if self._can_be_pushed(tab) else tab.status.label.text()
+            if problem := problem or tab.patch_all_problem():
+                self._skip(batch, tab, problem)
                 return False
         elif not fits[kind]():
             # a push of the same branch from another tab already took its commit along
@@ -1851,8 +1917,13 @@ class MainWindow(QMainWindow):
         if step() or tab not in batch["active"]:
             return True
         batch["active"].remove(tab)
-        batch["skipped"].append(tab.title())
+        self._skip(batch, tab, tab.status.label.text())
         return False
+
+    @staticmethod
+    def _skip(batch: dict, tab, reason: str):
+        batch["skipped"].append(tab.title())
+        batch["reasons"][tab] = "skipped", reason[:1].upper() + reason[1:]
 
     def _try_again(self, batch: dict, tab) -> bool:
         """Put a patch back in front, for example after an update changed its files."""
@@ -1922,11 +1993,18 @@ class MainWindow(QMainWindow):
             if left:
                 message += f", {left} not started"
             tone = "warn"
+        elif batch["left"]:
+            message = f"{verb} {done} of {batch['total']}, {batch['left']} not started"
+            tone = "warn"
         if batch["skipped"]:
             message += ", skipped: " + ", ".join(batch["skipped"][:5])
             tone = "warn"
+        view = self._overview_of(batch)
         tab = stopped or self.current_tab()
-        if tab is not None and tab in self.tabs():
+        if view is not None:
+            of = f" of {batch['total']}" if done < batch["total"] else ""
+            view.finished(f"{verb} {done}{of} {'patch' if batch['total'] == 1 else 'patches'}")
+        elif tab is not None and tab in self.tabs():
             self.select_tab(tab)
             if stopped is None and not (everything and batch["skipped"]):
                 tab._status(tab._with_todo(message), tone)
@@ -1940,6 +2018,105 @@ class MainWindow(QMainWindow):
         if stopped is None and not batch["skipped"]:
             self._show_left_to_do(batch["done"])
 
+    # the overview of Patch all
+
+    def overview_in_front(self) -> bool:
+        """Its tab is the current one. The builds can still cover it."""
+        index = self.tab_bar.currentIndex()
+        return self.overview is not None and self.tab_bar.tabData(index) is self.overview
+
+    def nothing_open(self) -> bool:
+        return not self.tabs() and not self._loads and self._loader is None
+
+    def _overview_of(self, batch: dict) -> BatchView | None:
+        view = self.overview
+        return view if view is not None and view.batch is batch else None
+
+    def _open_overview(self, tabs: list, left_out: list):
+        if self.overview is None:
+            view = BatchView(self)
+            view.changed.connect(self._overview_changed)
+            view.stop_wanted.connect(self.stop_batch)
+            view.close_wanted.connect(self._overview_closed)
+            view.patch_wanted.connect(self._show_result_of)
+            view.build_wanted.connect(self.show_builds)
+            view.expired.connect(self._time_is_up)
+            self.overview = view
+            self.stack.addWidget(view)
+            with QSignalBlocker(self.tab_bar):
+                index = self.tab_bar.insertTab(0, "Patch all")
+                self.tab_bar.setTabData(index, view)
+        self.overview.begin(tabs, left_out)
+        self.leave_builds()
+        self.tab_bar.setCurrentIndex(self._index_of(self.overview))
+        self._show_front(None)
+
+    def _overview_changed(self):
+        index = self._index_of(self.overview)
+        name, tone = self.overview.state()
+        if index >= 0 and self.tab_bar.property("overview") != (name, tone):
+            self.tab_bar.setProperty("overview", (name, tone))
+            self.tab_bar.setTabIcon(index, icons.icon(name, tone, None))
+
+    def _show_result_of(self, tab):
+        """The patch, with the page that says what went wrong."""
+        if tab not in self.tabs():
+            return
+        self.select_tab(tab)
+        if tab._failed in ("test", "build"):
+            tab.tabs.setCurrentIndex(TAB_BUILD)
+
+    def stop_batch(self):
+        """What is started runs to its end, and nothing else begins."""
+        batch = self._batch
+        if batch is None:
+            for ticket in [*self.builds.waiting, self.builds.running]:
+                self.builds.cancel(ticket)
+            self.builds.due.clear()
+            return
+        for tab in batch["queue"]:
+            batch["reasons"][tab] = "skipped", "Not started"
+        batch["left"] += len(batch["queue"])
+        batch["queue"] = []
+        QTimer.singleShot(0, self._batch_next)
+
+    def close_overview(self) -> bool:
+        view = self.overview
+        if view is None:
+            return True
+        if not view.over:
+            view.status.note(STILL_WORKING, "warn")
+            return False
+        index = self._index_of(view)
+        self.overview = None
+        self.tab_bar.setProperty("overview", None)
+        self.tab_bar.removeTab(index)
+        self.stack.removeWidget(view)
+        view.deleteLater()
+        self._current_changed(self.tab_bar.currentIndex())
+        return True
+
+    def _overview_closed(self):
+        """Its Close button: done with the overview, and with the window if nothing is left."""
+        last = self.nothing_open()
+        if self.close_overview() and last:
+            self.close()
+
+    def _time_is_up(self):
+        self._closing_done = True
+        if not self.close():
+            # unsaved project settings came first, so the next time asks again
+            self._closing_done = False
+            if self.overview is not None:
+                self.overview.keep_open()
+
+    def _close_requested(self, index: int):
+        tab = self._tab_at(index)
+        if tab is not None:
+            self.close_tab(tab)
+        elif self.overview is not None:
+            self.close_overview()
+
     def _close_everything(self, batch: dict):
         """Another patch may be scanned once more after the last write, so wait for it."""
         if self._batch is not None or self._closing_done:
@@ -1951,6 +2128,9 @@ class MainWindow(QMainWindow):
         self._close_finished([*settled, *batch["done"]], always=True)
         if not batch["skipped"] and not batch["stopped"]:
             self._show_left_to_do(batch["done"])
+        view = self._overview_of(batch)
+        if view is not None:
+            view.settle()
 
     def _chain_finished(self, tab, success: bool):
         self._close_warned = False
@@ -1963,10 +2143,12 @@ class MainWindow(QMainWindow):
             elif batch["kind"] == "patch" and tab.needs_new_review and self._try_again(batch, tab):
                 QTimer.singleShot(0, self._batch_next)
             elif batch["kind"] in ("apply", "patch") and tab.needs_new_review:
-                batch["skipped"].append(tab.title())
+                self._skip(batch, tab, tab.status.label.text())
                 QTimer.singleShot(0, self._batch_next)
             else:
-                batch["stopped"].append((tab, tab.status.label.text().split("\n")[0]))
+                reason = tab.status.label.text().split("\n")[0]
+                batch["stopped"].append((tab, reason))
+                batch["reasons"][tab] = "failed", reason
                 self._leave_out_after(batch, tab)
                 QTimer.singleShot(0, self._batch_next)
             return
@@ -1979,6 +2161,9 @@ class MainWindow(QMainWindow):
         lane = self._lane(failed)
         keep = [t for t in batch["queue"] if batch["kind"] == "patch" and self._lane(t) != lane]
         batch["left"] += len(batch["queue"]) - len(keep)
+        for tab in batch["queue"]:
+            if tab not in keep:
+                batch["reasons"][tab] = "skipped", f"Waits for {failed.title()}"
         batch["queue"] = keep
 
     def progress_seen(self, tab):
@@ -2025,7 +2210,9 @@ class MainWindow(QMainWindow):
                 continue
             related = [t for t in self.tabs() if t.notes and t.notes.todo == tab.notes.todo]
             if all(through(t) for t in related):
-                self.select_tab(tab)
+                # the overview has a button for it
+                if not self.overview_in_front() or not self.overview.remind(tab):
+                    self.select_tab(tab)
                 tab.show_left_to_do()
                 return
 
@@ -2152,6 +2339,8 @@ class MainWindow(QMainWindow):
     def open_path(self, path):
         if not path:
             return
+        if self.overview is not None:
+            self.overview.keep_open()
         self._loads.append(str(path))
         self._load_next()
 
@@ -2185,6 +2374,7 @@ class MainWindow(QMainWindow):
         self._loader = None
         job.deleteLater()
         self._load_next()
+        self._resume_waiting()
 
     def _open_each(self, job: Job, steps):
         """Building a tab takes a moment, so the window gets a turn between two of them."""
@@ -2445,11 +2635,19 @@ class MainWindow(QMainWindow):
 
     def changeEvent(self, event):
         super().changeEvent(event)
-        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+        if event.type() != QEvent.Type.ActivationChange or not self.isActiveWindow():
+            return
+        # coming back from the side panel or a dialog changes nothing
+        if self._was_away:
+            self._was_away = False
             for tab in self.tabs():
                 tab.tools.forget()
             self._look_outside(force=True)
             self._recheck_updates()
+
+    def _application_state(self, state):
+        if state != Qt.ApplicationState.ApplicationActive:
+            self._was_away = True
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -2484,7 +2682,8 @@ class MainWindow(QMainWindow):
             if busy is not None and not writing and self.current_tab() is not busy:
                 self.select_tab(busy)
             if self.current_tab() is None:
-                self.empty.status.note(STILL_WORKING, "warn")
+                front = self.overview if self.overview_in_front() else self.empty
+                front.status.note(STILL_WORKING, "warn")
             else:
                 self._status(STILL_WORKING, "warn")
             event.ignore()
@@ -2499,9 +2698,10 @@ class MainWindow(QMainWindow):
             return
         if self.builds.active() and not self._close_warned:
             self._close_warned = True
-            if self.current_tab() is None:
+            front = self.overview if self.overview_in_front() else self.current_tab()
+            if front is None:
                 self.show_builds()
-            where = self.build_view if self.shows_builds() else self.current_tab()
+            where = self.build_view if self.shows_builds() else front
             where.status.note("Build running, close again to stop it", "warn")
             event.ignore()
             return

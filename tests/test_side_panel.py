@@ -5,8 +5,10 @@ from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, Qt
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QApplication, QMenu
 from test_review_workflow import two_file_patch, wait_idle
+from test_tabs import all_ready, open_window, two  # noqa: F401
 from test_ui import make_window, ready
 
+from flowcodr.components import Pace
 from flowcodr.review import TAB_COMPARE, TAB_LOG
 from flowcodr.sidepanel import WIDTH, Layout
 
@@ -36,6 +38,7 @@ def drag(tab, to: QPoint, drop=True):
     send(header, QEvent.Type.MouseButtonPress, start)
     send(header, QEvent.Type.MouseMove, start + QPoint(30, 30), Qt.MouseButton.NoButton)
     send(header, QEvent.Type.MouseMove, to, Qt.MouseButton.NoButton)
+    header._pace.end()
     if drop:
         send(header, QEvent.Type.MouseButtonRelease, to)
 
@@ -215,3 +218,48 @@ def test_pictures_follow_the_setting(qtbot, shown):
     window.store.set("picture_view", "slider")
     window.apply_view_settings(tab)
     assert tab.diff.picture.prefers_slider
+
+
+def test_a_fast_mouse_moves_the_panel_once_per_picture(qtbot):
+    """The first step counts at once and the last one always."""
+    seen = []
+    pace = Pace(20, seen.append, None)
+    for step in range(200):
+        pace.step(step)
+    assert seen == [0]
+    qtbot.waitUntil(lambda: seen == [0, 199], timeout=1000)
+    pace.step(200)
+    pace.step(201)
+    pace.end()
+    assert seen[-1] == 201
+    pace.step(202)
+    pace.drop()
+    qtbot.wait(50)
+    assert seen[-1] == 201
+
+
+def test_only_the_tab_in_front_is_laid_out(qtbot, two):  # noqa: F811
+    window = open_window(qtbot, two.store, two.archive)
+    first, second = all_ready(qtbot, window, 2)
+    window.panels.dock("right")
+    assert first.splitter.indexOf(first.sidebar) == 1
+    assert second.splitter.indexOf(second.sidebar) == 0
+    window.select_tab(second)
+    assert second.splitter.indexOf(second.sidebar) == 1
+    assert not window.panels._late
+
+
+def test_the_side_panel_does_not_count_as_another_program(qtbot, shown, monkeypatch):
+    window, _ = shown
+    looks = []
+    monkeypatch.setattr(window, "_look_outside", lambda force=False: looks.append(force))
+    monkeypatch.setattr(window, "isActiveWindow", lambda: True)
+    window._was_away = True
+    event = QEvent(QEvent.Type.ActivationChange)
+    window.changeEvent(event)
+    window.changeEvent(event)
+    assert looks == [True]
+    window._application_state(Qt.ApplicationState.ApplicationInactive)
+    window._application_state(Qt.ApplicationState.ApplicationActive)
+    window.changeEvent(event)
+    assert looks == [True, True]

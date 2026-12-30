@@ -18,6 +18,7 @@ from PySide6.QtWidgets import (
 )
 
 from .diff import Rendered
+from .lines import ADDED, KINDS, REMOVED, Lines
 from .theme import C
 
 OVERVIEW_WIDTH = 22
@@ -55,16 +56,11 @@ class OverviewData:
     def from_render(cls, rendered: Rendered) -> OverviewData:
         if rendered.limited:
             return cls()
-        markers = []
-        for lines, kind in ((rendered.left, "removed"), (rendered.right, "added")):
-            start = None
-            for i in range(len(lines) + 1):
-                changed = i < len(lines) and lines[i].kind == kind
-                if changed and start is None:
-                    start = i
-                elif not changed and start is not None:
-                    markers.append(Marker(start, i, kind))
-                    start = None
+        markers = [
+            Marker(start, end, KINDS[kind])
+            for lines, kind in ((rendered.left, REMOVED), (rendered.right, ADDED))
+            for start, end in Lines.of(lines).runs(kind)
+        ]
         # merge overlapping/touching lane runs into clickable change blocks
         blocks = []
         for marker in sorted(markers, key=lambda m: (m.start, m.end)):
@@ -149,15 +145,19 @@ class ChangeOverview(QScrollBar):
         return self._marker_rect(marker, self.track_rect())
 
     def _marker_rect(self, marker: Marker, track: QRect) -> QRect:
-        if not self.data.rows or track.height() <= 0:
-            return QRect()
-        top = track.top() + marker.start * track.height() // self.data.rows
-        bottom = track.top() + ceil(marker.end * track.height() / self.data.rows)
-        height = min(track.height(), max(3, bottom - top))
-        top = min(top, track.bottom() - height + 1)
-        lane = 0 if marker.kind == "removed" else 1
-        width = max(1, (track.width() - 11) // 2)
-        return QRect(track.left() + 7 + lane * (width + 2), top, width, height)
+        place = self._place(marker, *track.getRect())
+        return QRect(*place) if place is not None else QRect()
+
+    def _place(self, marker: Marker, left: int, above: int, wide: int, high: int):
+        """Position and size of a marker on a track. Whole numbers, a file can have thousands."""
+        rows = self.data.rows
+        if not rows or high <= 0:
+            return None
+        top = above + marker.start * high // rows
+        height = min(high, max(3, above + ceil(marker.end * high / rows) - top))
+        width = max(1, (wide - 11) // 2)
+        lane = 0 if marker.kind == "removed" else width + 2
+        return left + 7 + lane, min(top, above + high - height), width, height
 
     def block_at(self, y: float) -> ChangeBlock | None:
         track = self.track_rect()
@@ -195,9 +195,9 @@ class ChangeOverview(QScrollBar):
         painter = QPainter(strip)
         # runs below one pixel fall together
         marks = {
-            (r.x(), r.y(), r.width(), r.height(), marker.kind)
+            (*place, marker.kind)
             for marker in self.data.markers
-            if not (r := self._marker_rect(marker, track)).isEmpty()
+            if (place := self._place(marker, *track.getRect())) is not None
         }
         colors = {"removed": QColor(C.REMOVED), "added": QColor(C.ADDED)}
         for x, y, width, height, kind in sorted(marks):
@@ -306,13 +306,7 @@ class ChangeCountDelegate(QStyledItemDelegate):
         if counts is not None:
             opt = QStyleOptionViewItem(option)
             self.initStyleOption(opt, index)
-            removed, added = counts
-            width = (
-                sum(
-                    opt.fontMetrics.horizontalAdvance(text)
-                    for text in (f"−{removed:,}", f"+{added:,}")
-                )
-                + 28
-            )
+            measure = opt.fontMetrics.horizontalAdvance
+            width = measure(f"−{counts[0]:,}") + measure(f"+{counts[1]:,}") + 28
             size = QSize(max(size.width(), width), size.height())
         return size

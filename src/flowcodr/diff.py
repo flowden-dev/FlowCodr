@@ -5,7 +5,8 @@ from __future__ import annotations
 import difflib
 import re
 import unicodedata
-from dataclasses import dataclass, replace
+from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import PurePosixPath
 
@@ -14,6 +15,7 @@ from pygments.lexers import TextLexer, get_lexer_by_name, get_lexer_for_filename
 from pygments.util import ClassNotFound
 
 from .engine import FileState
+from .lines import ADDED, EQUAL, LOOK_NUMBERS, REMOVED, Colors, Line, Lines, Rows, Span
 from .pictures import Pictures
 from .theme import SyntaxStyle
 
@@ -23,23 +25,11 @@ MAX_LINE_LENGTH = 10000
 MAX_SYNTAX_BYTES = 512 * 1024
 _UNUSUAL = re.compile(r"[^\n\t\x20-\x7e]")
 
-# (start, length, color, bold, italic) for some characters of a line
-Span = tuple[int, int, str, bool, bool]
-
-
-@dataclass(frozen=True)
-class Line:
-    text: str
-    number: int | None
-    kind: str = "equal"
-    syntax: tuple[Span, ...] = ()
-    emphasis: tuple[tuple[int, int], ...] = ()
-
 
 @dataclass(frozen=True)
 class Rendered:
-    left: tuple[Line, ...]
-    right: tuple[Line, ...]
+    left: Sequence[Line]
+    right: Sequence[Line]
     changes: tuple[int, ...]
     note: str
     limited: bool = False
@@ -63,9 +53,9 @@ class Part:
     new: bytes
 
 
-def line_changes(before: str, after: str) -> list[tuple[int, int, int, int]]:
-    """Changed line ranges as (old start, old end, new start, new end), counted from 0."""
-    old, new = before.split("\n"), after.split("\n")
+def _opcodes(old, new) -> list[tuple[str, int, int, int, int]]:
+    """Like the ones of difflib. The equal beginning and end are found first, which is most of a
+    file and what Git does too."""
     shared = min(len(old), len(new))
     start = 0
     while start < shared and old[start] == new[start]:
@@ -73,15 +63,28 @@ def line_changes(before: str, after: str) -> list[tuple[int, int, int, int]]:
     end = 0
     while end < shared - start and old[-1 - end] == new[-1 - end]:
         end += 1
-    old, new = old[start : len(old) - end], new[start : len(new) - end]
-    if not old and not new:
-        return []
-    if not old or not new:
-        return [(start, start + len(old), start, start + len(new))]
-    matcher = difflib.SequenceMatcher(None, old, new, autojunk=True)
+    a, b = len(old) - end, len(new) - end
+    found = [("equal", 0, start, 0, start)] if start else []
+    if start < a and start < b:
+        matcher = difflib.SequenceMatcher(None, old[start:a], new[start:b], autojunk=True)
+        found += [
+            (tag, start + i, start + j, start + k, start + n)
+            for tag, i, j, k, n in matcher.get_opcodes()
+        ]
+    elif start < a:
+        found.append(("delete", start, a, start, b))
+    elif start < b:
+        found.append(("insert", start, a, start, b))
+    if end:
+        found.append(("equal", a, len(old), b, len(new)))
+    return found
+
+
+def line_changes(before: str, after: str) -> list[tuple[int, int, int, int]]:
+    """Changed line ranges as (old start, old end, new start, new end), counted from 0."""
     return [
-        (start + i, start + j, start + k, start + n)
-        for tag, i, j, k, n in matcher.get_opcodes()
+        (i, j, k, n)
+        for tag, i, j, k, n in _opcodes(before.split("\n"), after.split("\n"))
         if tag != "equal"
     ]
 
@@ -150,20 +153,21 @@ _KINDS = {
 }
 
 
-def _syntax(text: str, filename: str) -> list[tuple[Span, ...]]:
+def colors_of(text: str, filename: str) -> Colors:
+    """The colors of a file."""
     kind = _KINDS.get(PurePosixPath(filename).suffix.casefold())
     if kind:
-        return spans_for_language(text, kind)
+        return _colors(text, get_lexer_by_name(kind, stripnl=False, ensurenl=False))
     try:
         lexer = get_lexer_for_filename(filename, stripnl=False, ensurenl=False)
     except ClassNotFound:
         lexer = TextLexer(stripnl=False, ensurenl=False)
-    return _spans(text, lexer)
+    return _colors(text, lexer)
 
 
 def highlighted(text: str, filename: str) -> list[tuple[Span, ...]]:
     """Syntax spans for each line of a piece of code."""
-    return _syntax(text, filename)
+    return colors_of(text, filename).rows()
 
 
 def spans_for_language(text: str, language: str) -> list[tuple[Span, ...]]:
@@ -171,35 +175,50 @@ def spans_for_language(text: str, language: str) -> list[tuple[Span, ...]]:
         lexer = get_lexer_by_name(language or "text", stripnl=False, ensurenl=False)
     except ClassNotFound:
         lexer = TextLexer(stripnl=False, ensurenl=False)
-    return _spans(text, lexer)
+    return _colors(text, lexer).rows()
 
 
-def _spans(text: str, lexer) -> list[tuple[Span, ...]]:
-    rows: list[list[Span]] = [[] for _ in text.split("\n")]
+def _colors(text: str, lexer) -> Colors:
+    count = text.count("\n") + 1
+    none = Colors([], [0] * count)
     if len(text) > MAX_SYNTAX_BYTES:
-        return [() for _ in rows]
-    row, column = 0, 0
+        return none
+    flat: list[int] = []
+    ends: list[int] = []
+    column = 0
+    measure = len if text.isascii() else utf16_length
+    numbers: dict = {}
     try:
-        tokens = list(lex(text, lexer))
+        for token, value in lex(text, lexer):
+            try:
+                number = numbers[token]
+            except KeyError:
+                number = numbers[token] = _look_number(token)
+            if "\n" in value:
+                *parts, value = value.split("\n")
+                for part in parts:
+                    if part and number is not None:
+                        flat += (column, measure(part), number)
+                    ends.append(len(flat))
+                    column = 0
+            if value:
+                length = measure(value)
+                if number is not None:
+                    flat += (column, length, number)
+                column += length
     except Exception:
-        return [() for _ in rows]
-    for token, value in tokens:
-        look = _look(token)
-        if "\n" not in value:
-            length = utf16_length(value)
-            if look and length and row < len(rows):
-                rows[row].append((column, length, *look))
-            column += length
-            continue
-        for i, part in enumerate(value.split("\n")):
-            if i:
-                row += 1
-                column = 0
-            length = utf16_length(part)
-            if look and length and row < len(rows):
-                rows[row].append((column, length, *look))
-            column += length
-    return [tuple(row) for row in rows]
+        return none
+    # a lexer can add a line at the end
+    ends.append(len(flat))
+    del ends[count:]
+    ends += [len(flat)] * (count - len(ends))
+    del flat[ends[-1] :]
+    return Colors(flat, ends)
+
+
+def _look_number(token) -> int | None:
+    look = _look(token)
+    return LOOK_NUMBERS[look] if look else None
 
 
 @lru_cache(maxsize=1024)
@@ -239,8 +258,8 @@ def render(before: FileState, after: FileState, filename: str, encoding: str = "
         a = f"{file_description(before, 'raw bytes')}\nSHA-256: {before.digest or 'absent'}"
         b = f"{file_description(after, 'raw bytes')}\nSHA-256: {after.digest or 'absent'}"
         return Rendered(
-            tuple(Line(s, None) for s in a.splitlines()),
-            tuple(Line(s, None) for s in b.splitlines()),
+            Lines.of(Line(s, None) for s in a.splitlines()),
+            Lines.of(Line(s, None) for s in b.splitlines()),
             (),
             reason,
             True,
@@ -266,43 +285,35 @@ def render(before: FileState, after: FileState, filename: str, encoding: str = "
         or any(len(s) > MAX_LINE_LENGTH for s in left + right)
     ):
         return Rendered(
-            (Line("Code preview exceeds the line/length limit.", None),),
-            (Line("Use Patch source and file metadata to inspect this change.", None),),
+            Lines.of([Line("Code preview exceeds the line/length limit.", None)]),
+            Lines.of([Line("Use Patch source and file metadata to inspect this change.", None)]),
             (),
             " · ".join([note, *remarks]),
             True,
             facts=facts,
             remark=" · ".join(remarks),
         )
-    syntax_a, syntax_b = _syntax(a, filename), _syntax(b, filename)
-    out_a: list[Line] = []
-    out_b: list[Line] = []
+    colors_a, colors_b = colors_of(a, filename), colors_of(b, filename)
+    rows_a, rows_b = Rows(colors_a), Rows(colors_b)
     starts = []
-    for tag, i, j, k, n in difflib.SequenceMatcher(None, left, right, autojunk=True).get_opcodes():
-        if tag != "equal":
-            starts.append(len(out_a))
-        for offset in range(max(j - i, n - k)):
-            ai, bi = i + offset, k + offset
-            x, y = left[ai] if ai < j else "", right[bi] if bi < n else ""
-            ex, ey = _characters(x, y) if tag == "replace" else ((), ())
-            out_a.append(
-                Line(
-                    x,
-                    ai + 1 if ai < j else None,
-                    "equal" if tag == "equal" else "removed" if ai < j else "gap",
-                    syntax_a[ai] if ai < j else (),
-                    ex,
-                )
-            )
-            out_b.append(
-                Line(
-                    y,
-                    bi + 1 if bi < n else None,
-                    "equal" if tag == "equal" else "added" if bi < n else "gap",
-                    syntax_b[bi] if bi < n else (),
-                    ey,
-                )
-            )
+    for tag, i, j, k, n in _opcodes(left, right):
+        if tag == "equal":
+            rows_a.take(left, colors_a.ends, i, j, EQUAL)
+            rows_b.take(right, colors_b.ends, k, n, EQUAL)
+            continue
+        first = len(rows_a.texts)
+        starts.append(first)
+        # the first lines of both sides belong together, the longer side goes on alone
+        for offset in range(min(j - i, n - k)):
+            x, y = _characters(left[i + offset], right[k + offset])
+            if x:
+                rows_a.emphasis[first + offset] = x
+            if y:
+                rows_b.emphasis[first + offset] = y
+        rows_a.take(left, colors_a.ends, i, j, REMOVED)
+        rows_b.take(right, colors_b.ends, k, n, ADDED)
+        rows_a.fill(max(0, (n - k) - (j - i)))
+        rows_b.fill(max(0, (j - i) - (n - k)))
     if old != new and not starts:
         remarks.append("Byte-level or line-ending change; see Patch source")
     if before.mode != after.mode:
@@ -310,8 +321,8 @@ def render(before: FileState, after: FileState, filename: str, encoding: str = "
     if len(a) > MAX_SYNTAX_BYTES or len(b) > MAX_SYNTAX_BYTES:
         remarks.append("Syntax coloring limited above 512 KiB")
     return Rendered(
-        tuple(out_a),
-        tuple(out_b),
+        rows_a.lines(),
+        rows_b.lines(),
         tuple(starts),
         " · ".join([note, *remarks]),
         facts=facts,
@@ -322,7 +333,7 @@ def render(before: FileState, after: FileState, filename: str, encoding: str = "
 def render_parts(parts: tuple[Part, ...], filename: str, encoding: str = "Auto") -> Rendered:
     """The changed pieces of a file below each other, with the line numbers of the file."""
     if not parts:
-        line = (Line("Content not in the patch", None),)
+        line = Lines.of([Line("Content not in the patch", None)])
         return Rendered(line, line, (), "", True)
     if encoding == "Auto":
         # every piece alone could look like another encoding
@@ -348,10 +359,10 @@ def render_parts(parts: tuple[Part, ...], filename: str, encoding: str = "Auto")
             (right, shown.right, part.new_start),
         ):
             rows += [
-                replace(line, number=line.number + first - 1) if line.number else line
+                line._replace(number=line.number + first - 1) if line.number else line
                 for line in lines
             ]
         if shown.remark and shown.remark not in remarks:
             remarks.append(shown.remark)
     remark = " · ".join(remarks)
-    return Rendered(tuple(left), tuple(right), tuple(starts), remark, remark=remark)
+    return Rendered(Lines.of(left), Lines.of(right), tuple(starts), remark, remark=remark)

@@ -27,6 +27,7 @@ from .diff import (
     utf16_length,
 )
 from .engine import MAX_PREVIEW_IMAGE, FileState
+from .lines import EQUAL
 from .theme import C
 
 SUFFIXES = (".md", ".markdown", ".mdown", ".mkd")
@@ -561,10 +562,11 @@ def _changes(rows: list[Row]) -> tuple[tuple[int, int], ...]:
 
 
 def _only_blank(raw: Rendered, start: int) -> bool:
-    for old, new in zip(raw.left[start:], raw.right[start:], strict=False):
-        if old.kind == "equal":
+    old, new = raw.left, raw.right
+    for row in range(start, min(len(old), len(new))):
+        if old.kinds[row] == EQUAL:
             return True
-        if old.text.strip() or new.text.strip():
+        if old.text_of(row).strip() or new.text_of(row).strip():
             return False
     return True
 

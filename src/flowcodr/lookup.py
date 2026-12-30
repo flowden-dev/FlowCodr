@@ -21,7 +21,9 @@ MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_FILES = 400
 MAX_REFERENCES = 500
 TIME_LIMIT = 6.0
-CACHED_FILES = 160
+# characters of source code that stay in the memory. Fewer than the files a search reads would
+# be worse than none, because each search then starts from the beginning
+CACHED_CHARACTERS = 24 * 1024 * 1024
 # a name in more files than this is not counted while the mouse rests on it
 COUNTED_FILES = 40
 _NATIVE = (".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".tpp")
@@ -107,6 +109,7 @@ class Workspace:
         self.root: Path | None = view.root
         self._sides: tuple[dict, dict] | None = None
         self._cache: OrderedDict[tuple[str, bool], CodeFile | None] = OrderedDict()
+        self._cached = 0
         self._added: dict[tuple[str, bool], frozenset[int]] = {}
         self._mentions: dict[str, list[str]] = {}
         self._lock = threading.Lock()
@@ -151,8 +154,10 @@ class Workspace:
         text = source_text(self.content(path, after))
         found = CodeFile(path, text) if text is not None else None
         self._cache[key] = found
-        while len(self._cache) > CACHED_FILES:
-            self._cache.popitem(last=False)
+        self._cached += len(text or "")
+        while self._cached > CACHED_CHARACTERS and len(self._cache) > 1:
+            _, dropped = self._cache.popitem(last=False)
+            self._cached -= len(dropped.text) if dropped is not None else 0
         return found
 
     def added(self, path: str) -> frozenset[int]:

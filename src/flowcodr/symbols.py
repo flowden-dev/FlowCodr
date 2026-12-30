@@ -183,6 +183,33 @@ def family(path: str) -> str:
     return _NAMED.get(name) or FAMILIES.get(PurePosixPath(name).suffix, "")
 
 
+_NEEDS_BLANK = ("[[", "__declspec", "__attribute__", "lignas")
+_TEMPLATE = re.compile(r"\s*template\s*<")
+_TEMPLATE_END = re.compile(r"(?<=[\w\s])<[^<>;{}]*>")
+_MACRO = re.compile(r"\s*[A-Za-z_]\w*\s*\(")
+_AFTER_MACRO = re.compile(r"[ \t]*\n\s*([A-Za-z_]\w*)")
+_EXTERN = re.compile(r"\s*(?:export\s+)?extern\s*\"\s*\"\s*")
+_REAL_HEADER = re.compile(r"\s*([A-Za-z_][\w:]*)[\s*&]+[\w:~]+\s*\(")
+_LAST_WORD = re.compile(r"(\w+)\s*$")
+_SINGLE_COLON = re.compile(r"(?<!:):(?!:)")
+_FUNCTION_NAME = re.compile(r"((?:~?\w+\s*::\s*)*)(~?\w+)\s*$")
+_ASSIGNED = re.compile(r"(?<![=!<>])=(?!=)")
+_INITIALIZERS = re.compile(r"[^{]*?(?<!:):(?!:)")
+_ARROW = re.compile(r"\s*->")
+_EQUALS = re.compile(r"\s*=")
+_SPACES = re.compile(r"\s+")
+_HASH = re.compile(r"[ \t]*#")
+_NAMED_DIRECTIVE = re.compile(r"[ \t]*#[ \t]*(\w+)")
+_REST_OF_DIRECTIVE = re.compile(r"(?:[^\\\n]|\\(?:\n|.))*")
+_GAP = re.compile(r"\s*")
+_TYPEDEF = re.compile(r"\s*typedef\b")
+_POINTER = re.compile(r"\([\w:<>\s]*[*&^]\s*(?:const\s+)?$")
+_USING = re.compile(r"\busing\s+$")
+_BRACKETS = {pair: re.compile(f"[{re.escape(pair)}]") for pair in ("()", "[]", "{}", "<>")}
+_OPEN_SPACE = re.compile(r"\(\s+")
+_LIST_SPACE = re.compile(r",?\s+([,);])|,(?=\))")
+
+
 def _blank(text: str) -> str:
     if "\n" not in text:
         return " " * len(text)
@@ -192,7 +219,7 @@ def _blank(text: str) -> str:
 def _closing(text: str, start: int, pair: str = "()") -> int:
     """The index of the bracket that closes the one at start, or -1."""
     depth = 0
-    for match in re.compile(f"[{re.escape(pair)}]").finditer(text, start):
+    for match in _BRACKETS[pair].finditer(text, start):
         depth += 1 if match[0] == pair[0] else -1
         if not depth:
             return match.start()
@@ -201,7 +228,7 @@ def _closing(text: str, start: int, pair: str = "()") -> int:
 
 def _collapse(text: str) -> str:
     text = " ".join(text.split())
-    return re.sub(r"\(\s+", "(", re.sub(r",?\s+([,);])|,(?=\))", r"\1", text))
+    return _OPEN_SPACE.sub("(", _LIST_SPACE.sub(r"\1", text))
 
 
 class CodeFile:
@@ -247,7 +274,7 @@ class CodeFile:
             masked.append(before)
             token = match[0]
             if match["comment"] is not None:
-                blank = _blank(token)
+                blank = _blank(token) if "\n" in token else " " * len(token)
                 code.append(blank)
                 masked.append(blank)
             else:
@@ -288,11 +315,13 @@ class CodeFile:
                 "asm": self._asm_scopes,
             }.get(self.family)
             # code that ends in the middle of a header still needs a valid range
-            found = [replace(s, end=max(s.end, s.body)) for s in (reader() if reader else [])]
-            self._scopes = tuple(
-                replace(s, line=self.line_of(s.start), last=self.line_of(max(s.start, s.end - 1)))
-                for s in sorted(found, key=lambda s: (s.start, -s.end))
-            )
+            found = []
+            for s in reader() if reader else ():
+                end, line = max(s.end, s.body), self.line_of(s.start)
+                last = self.line_of(max(s.start, end - 1))
+                found.append(Scope(s.kind, s.name, s.label, s.at, s.start, s.body, end, line, last))
+            found.sort(key=lambda s: (s.start, -s.end))
+            self._scopes = tuple(found)
         return self._scopes
 
     def around(self, offset: int, header: bool = True) -> list[Scope]:
@@ -304,6 +333,7 @@ class CodeFile:
     def _c_scopes(self) -> list[Scope]:
         text = self.masked
         scopes: list[Scope] = []
+        ends: list[int] = []
         # frame: container kind, scope index, boundary and parenthesis depth to go back to
         stack: list[tuple[str, int, int, int]] = []
         branches: list[tuple[list, int]] = []
@@ -311,8 +341,8 @@ class CodeFile:
 
         def close(frames, position):
             for frame in frames:
-                if frame[1] >= 0 and scopes[frame[1]].end < 0:
-                    scopes[frame[1]] = replace(scopes[frame[1]], end=position)
+                if frame[1] >= 0 and ends[frame[1]] < 0:
+                    ends[frame[1]] = position
 
         for match in _EVENT.finditer(text):
             position = match.start()
@@ -347,6 +377,7 @@ class CodeFile:
                 if scope is not None:
                     index = len(scopes)
                     scopes.append(scope)
+                    ends.append(scope.end)
                 if kind == "init" and depth:
                     # a lambda or an initializer inside parentheses
                     kind = "expression"
@@ -356,32 +387,38 @@ class CodeFile:
                 kind, index, saved, depth = stack.pop()
                 boundary = saved if kind in ("init", "expression") else match.end()
                 if index >= 0:
-                    scopes[index] = replace(scopes[index], end=match.end())
+                    ends[index] = match.end()
         close(stack, len(text))
-        return scopes
+        return [
+            Scope(s.kind, s.name, s.label, s.at, s.start, s.body, end)
+            for s, end in zip(scopes, ends, strict=True)
+        ]
 
     def _c_header(self, begin: int, brace: int, parent: str) -> tuple[str, Scope | None]:
         """What the block at brace belongs to: its kind and its scope if it has a name."""
         if brace - begin > MAX_HEADER:
             # a long table of macros in front of the real header
             begin = self.masked.find("\n", brace - MAX_HEADER, brace) + 1 or brace - MAX_HEADER
-        head = _DIRECTIVE.sub(lambda m: _blank(m[0]), self.masked[begin:brace])
+        head = self.masked[begin:brace]
+        if "#" in head:
+            head = _DIRECTIVE.sub(lambda m: _blank(m[0]), head)
         access = [m.end() for m in _ACCESS.finditer(head)] if parent == "class" else []
         if access:
             begin += access[-1]
             head = head[access[-1] :]
-        head = _ATTRIBUTES.sub(lambda m: _blank(m[0]), head)
+        if any(word in head for word in _NEEDS_BLANK):
+            head = _ATTRIBUTES.sub(lambda m: _blank(m[0]), head)
         if self.suffix in (".cs", ".rs"):
             head = re.sub(r"^(?:\s*#?\[[^\]]*\])+", lambda m: _blank(m[0]), head)
-        while found := re.match(r"\s*template\s*<", head):
+        while found := _TEMPLATE.match(head):
             end = self._angle_end(head, found.end() - 1)
             if end < 0:
                 break
             head = " " * end + head[end:]
-        while macro := re.match(r"\s*[A-Za-z_]\w*\s*\(", head):
+        while macro := _MACRO.match(head):
             # a macro on its own line, such as IMPLEMENT_DYNAMIC(Hub, Base), without a semicolon
             end = _closing(head, macro.end() - 1) + 1
-            rest = re.match(r"[ \t]*\n\s*([A-Za-z_]\w*)", head[end:]) if end else None
+            rest = _AFTER_MACRO.match(head, end) if end else None
             if not rest or rest[1] in _AFTER_PARAMETERS or rest[1] in _CONTROL:
                 break
             head = _blank(head[:end]) + head[end:]
@@ -390,7 +427,7 @@ class CodeFile:
             return "block", None
         inside = parent in ("function", "block", "expression")
         nests = self.suffix in _NESTING
-        if re.fullmatch(r"\s*(?:export\s+)?extern\s*\"\s*\"\s*", head):
+        if _EXTERN.fullmatch(head):
             return ("block" if inside else "namespace"), None
         paren = self._first_paren(head)
         kind = self._c_type(head, paren)
@@ -422,7 +459,7 @@ class CodeFile:
                     )
                     return "function", scope
             last = head.rstrip()[-1:]
-            word = re.search(r"(\w+)\s*$", head)
+            word = _LAST_WORD.search(head)
             if inside or (word and word[1] in _CONTROL):
                 return ("init" if last in "=," or (last.isalnum() and not word) else "block"), None
             return "init", None
@@ -453,11 +490,12 @@ class CodeFile:
 
     @staticmethod
     def _without_templates(text: str) -> str:
+        if "<" not in text:
+            return text
         operator = _OPERATOR.search(text)
         guard = operator.span() if operator else (0, 0)
         for _ in range(6):
-            shorter = re.sub(
-                r"(?<=[\w\s])<[^<>;{}]*>",
+            shorter = _TEMPLATE_END.sub(
                 lambda m: m[0] if guard[0] <= m.start() < guard[1] else _blank(m[0]),
                 text,
             )
@@ -478,7 +516,7 @@ class CodeFile:
             if end < 0:
                 return start
             # a macro such as DECLARE(x) before the real header
-            rest = re.match(r"\s*([A-Za-z_][\w:]*)[\s*&]+[\w:~]+\s*\(", plain[end + 1 :])
+            rest = _REAL_HEADER.match(plain, end + 1)
             if not rest or rest[1] in _AFTER_PARAMETERS:
                 return start
             start = plain.find("(", end + 1)
@@ -488,7 +526,7 @@ class CodeFile:
         found = _TYPE.match(head)
         if not found:
             return None
-        colon = re.search(r"(?<!:):(?!:)", head)
+        colon = _SINGLE_COLON.search(head)
         if 0 <= paren and not (colon and found.start("word") < colon.start() < paren):
             if found["word"] != "record":
                 return None
@@ -526,7 +564,7 @@ class CodeFile:
         plain = self._without_templates(head)
         before = plain[:paren]
         operator = _OPERATOR.search(plain)
-        named = re.search(r"((?:~?\w+\s*::\s*)*)(~?\w+)\s*$", before)
+        named = _FUNCTION_NAME.search(before)
         if operator:
             name = _collapse(operator[0])
             owner = re.search(r"((?:\w+\s*::\s*)+)$", plain[: operator.start()])
@@ -536,9 +574,9 @@ class CodeFile:
             name = named[2]
             if name in _CONTROL or name in _NOT_TYPES:
                 return None
-            if re.search(r"(?<![=!<>])=(?!=)", before[: named.start()]):
+            if _ASSIGNED.search(before[: named.start()]):
                 return None
-            text = re.sub(r"\s+", "", named[1]) + name
+            text = _SPACES.sub("", named[1]) + name
             at = named.start(2)
         else:
             return None
@@ -546,11 +584,11 @@ class CodeFile:
         if end < 0:
             return None
         rest = "" if self.suffix in _NESTING else plain[end + 1 :]
-        if re.match(r"[^{]*?(?<!:):(?!:)", rest) and not re.match(r"\s*->", rest):
+        if _INITIALIZERS.match(rest) and not _ARROW.match(rest):
             # inside a constructor's initializer list a brace after a name belongs to that member
             if re.search(r"\w\s*$", rest):
                 return "", 0, ""
-        elif re.match(r"\s*=", rest):
+        elif _EQUALS.match(rest):
             return "", 0, ""
         parameters = _collapse(head[paren : end + 1])
         return text, at, f"{text}{parameters}"
@@ -741,13 +779,13 @@ class CodeFile:
         text = self.masked
         end = at + len(name)
         line_start = self._line_start(at)
-        directive = re.match(r"[ \t]*#[ \t]*(\w+)", text[line_start:at])
+        directive = _NAMED_DIRECTIVE.match(text[line_start:at])
         if directive:
             if directive[1] != "define" or not re.fullmatch(
                 r"[ \t]*#[ \t]*define[ \t]+", text[line_start:at]
             ):
                 return None
-            stop = re.compile(r"(?:[^\\\n]|\\(?:\n|.))*").match(text, at).end()
+            stop = _REST_OF_DIRECTIVE.match(text, at).end()
             return self._make(name, "macro", at, line_start, stop, definition=True)
         scopes = self.around(at)
         scope = scopes[-1] if scopes else None
@@ -756,7 +794,7 @@ class CodeFile:
         inside = next((s for s in functions if at >= s.body), None)
         header = next((s for s in functions if at < s.body), None)
         container = scope.short if scope else ""
-        after = re.compile(r"\s*").match(text, end).end()
+        after = _GAP.match(text, end).end()
         following, two = text[after : after + 1], text[after : after + 2]
         before = at - 1
         while before >= 0 and text[before].isspace():
@@ -774,7 +812,7 @@ class CodeFile:
         if previous == ":" and text[before - 1 : before + 1] == "::":
             begin = self.qualifier_start(before - 1)
         statement = self._statement_start(at)
-        typedef = re.match(r"\s*typedef\b", text[statement:at])
+        typedef = _TYPEDEF.match(text, statement, at)
         if previous in "},*&" and previous and following in (";", ","):
             brace = text.rfind("}", max(0, at - 200), at)
             tail = re.fullmatch(r"\}[\s\w,*&]*", text[brace:at]) if brace >= 0 else None
@@ -789,16 +827,14 @@ class CodeFile:
                 found = self._make(name, kind, at, block.start, block.body, container, local)
                 signature = f"{found.signature} {{ … }} {name}"
                 return replace(found, signature=signature)
-        pointer = re.search(
-            r"\([\w:<>\s]*[*&^]\s*(?:const\s+)?$", text[max(statement, at - 120) : at]
-        )
+        pointer = _POINTER.search(text[max(statement, at - 120) : at])
         if pointer and re.match(r"\s*(?:\[[^\]]*\]\s*)?\)\s*\(", text[end : end + 80]):
             stop = text.find(";", end)
             stop = stop if stop >= 0 else end
             kind = "alias" if typedef else "field" if types and scope is types[-1] else "variable"
             local = (inside.start, inside.end) if inside else None
             return self._make(name, kind, at, statement, stop, container, local)
-        if re.search(r"\busing\s+$", text[statement:at]) and following == "=":
+        if following == "=" and _USING.search(text[statement:at]):
             stop = text.find(";", end)
             return self._make(name, "alias", at, statement, stop if stop >= 0 else end, container)
         found = self._type_before(begin)
@@ -971,8 +1007,8 @@ class CodeFile:
                 depth -= 1
             elif char in ";{}" and depth <= 0:
                 return i + 1
-            elif char == "\n" and re.match(r"[ \t]*#", text[i + 1 : i + 40]):
-                stop = re.compile(r"(?:[^\\\n]|\\(?:\n|.))*").match(text, i + 1).end()
+            elif char == "\n" and _HASH.match(text, i + 1, i + 40):
+                stop = _REST_OF_DIRECTIVE.match(text, i + 1).end()
                 return min(stop, at)
         return max(0, at - 4000)
 

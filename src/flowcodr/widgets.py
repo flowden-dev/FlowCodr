@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+import threading
 from bisect import bisect_left, bisect_right
 from functools import lru_cache, partial
 
@@ -23,7 +24,6 @@ from PySide6.QtWidgets import (
     QLabel,
     QPlainTextEdit,
     QSizePolicy,
-    QSplitter,
     QStackedWidget,
     QTextEdit,
     QVBoxLayout,
@@ -31,14 +31,17 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
-from .components import IconLabel
-from .diff import Line, Rendered, character_index, utf16_length
+from .components import IconLabel, Splitter
+from .diff import Rendered, character_index, colors_of, utf16_length
 from .formatted import FormattedView
+from .lines import ADDED, EQUAL, GAP, REMOVED, Colors, Lines
 from .overview import OVERVIEW_WIDTH, ChangeOverview, OverviewData
 from .pictureview import PictureView
 from .symbols import Scope, chain
 from .theme import MONO_FAMILY, C, shown, theme
 
+# characters that can be colored without anybody noticing
+LONG_TEXT = 24 * 1024
 _WORD = re.compile(r"\$?\w+")
 SCOPE_ICONS = {
     "namespace": "braces",
@@ -46,6 +49,9 @@ SCOPE_ICONS = {
     "enum": "enum",
     "function": "function",
 }
+
+
+NOTHING = Lines.of(())
 
 
 @lru_cache(maxsize=512)
@@ -85,7 +91,7 @@ class CodeEditor(QPlainTextEdit):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.lines: tuple[Line, ...] = ()
+        self.lines = NOTHING
         self.active = (-1, -1)
         self._words: list[QTextEdit.ExtraSelection] = []
         # one flag per line: its text has its colors
@@ -111,9 +117,9 @@ class CodeEditor(QPlainTextEdit):
     def _mix_fills(self):
         self._theme = theme()
         self._fills = {
-            "added": (QBrush(QColor(C.ADDED_SOFT)), QBrush(QColor(C.ADDED_STRONG))),
-            "removed": (QBrush(QColor(C.REMOVED_SOFT)), QBrush(QColor(C.REMOVED_STRONG))),
-            "gap": (QBrush(QColor(C.GAP), Qt.BrushStyle.BDiagPattern), None),
+            ADDED: (QBrush(QColor(C.ADDED_SOFT)), QBrush(QColor(C.ADDED_STRONG))),
+            REMOVED: (QBrush(QColor(C.REMOVED_SOFT)), QBrush(QColor(C.REMOVED_STRONG))),
+            GAP: (QBrush(QColor(C.GAP), Qt.BrushStyle.BDiagPattern), None),
         }
 
     def changeEvent(self, event):
@@ -174,20 +180,27 @@ class CodeEditor(QPlainTextEdit):
         width, shift = self.viewport().width(), self.contentOffset()
         block = self.firstVisibleBlock()
         top = self.blockBoundingGeometry(block).translated(shift).top()
-        while block.isValid() and top <= area.bottom():
-            row = block.blockNumber()
-            if row >= len(self.lines):
+        lines, fills, colored, above, bottom = (
+            self.lines,
+            self._fills,
+            self._colored,
+            area.top(),
+            area.bottom(),
+        )
+        # blocks follow each other, so their numbers do too
+        for row in range(block.blockNumber(), len(lines)):
+            if top > bottom or not block.isValid():
                 break
-            if not self._colored[row]:
+            if not colored[row]:
                 self._color(block, row)
             height = self.blockBoundingRect(block).height()
-            line = self.lines[row]
-            fill = self._fills.get(line.kind)
-            if fill is not None and top + height >= area.top():
+            fill = fills.get(lines.kinds[row])
+            if fill is not None and top + height >= above:
                 painter.fillRect(QRectF(0, top, width, height), fill[0])
-                if line.emphasis:
+                emphasis = lines.emphasis.get(row)
+                if emphasis:
                     drawn = block.layout().lineAt(0)
-                    for start, length in line.emphasis:
+                    for start, length in emphasis:
                         left = drawn.cursorToX(start)[0]
                         right = drawn.cursorToX(start + length)[0]
                         painter.fillRect(
@@ -201,7 +214,7 @@ class CodeEditor(QPlainTextEdit):
     def _color(self, block, row: int):
         self._colored[row] = 1
         ranges = []
-        for start, length, color, *look in self.lines[row].syntax:
+        for start, length, color, *look in self.lines.spans(row):
             part = QTextLayout.FormatRange()
             part.start, part.length = start, length
             part.format = _look(shown(color), *look)
@@ -215,26 +228,35 @@ class CodeEditor(QPlainTextEdit):
         painter = QPainter(self.gutter)
         painter.fillRect(event.rect(), QColor(C.GUTTER))
         width = self.gutter.width()
-        painter.fillRect(width - 1, event.rect().top(), 1, event.rect().height(), QColor(C.LINE))
+        above, bottom = event.rect().top(), event.rect().bottom()
+        painter.fillRect(width - 1, above, 1, event.rect().height(), QColor(C.LINE))
         block = self.firstVisibleBlock()
         top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         start, end = self.active
-        while block.isValid() and top <= event.rect().bottom():
+        lines = self.lines
+        marks = {ADDED: QColor(C.ADDED), REMOVED: QColor(C.REMOVED)}
+        faint, bright, soft = QColor(C.FAINT), QColor(C.SIGNAL), QColor(C.SIGNAL_SOFT)
+        painter.setPen(faint)
+        for row in range(block.blockNumber(), len(lines)):
+            if top > bottom or not block.isValid():
+                break
             height = round(self.blockBoundingRect(block).height())
-            row = block.blockNumber()
-            if block.isVisible() and top + height >= event.rect().top() and row < len(self.lines):
-                line = self.lines[row]
+            if top + height >= above:
                 active = start <= row < end
                 if active:
-                    painter.fillRect(0, top, width - 1, height, QColor(C.SIGNAL_SOFT))
-                if line.kind in ("added", "removed"):
-                    color = C.ADDED if line.kind == "added" else C.REMOVED
-                    painter.fillRect(0, top, 3, height, QColor(color))
-                if line.number is not None:
-                    painter.setPen(QColor(C.SIGNAL if active else C.FAINT))
+                    painter.fillRect(0, top, width - 1, height, soft)
+                mark = marks.get(lines.kinds[row])
+                if mark is not None:
+                    painter.fillRect(0, top, 3, height, mark)
+                number = lines.numbers[row]
+                if number:
+                    if active:
+                        painter.setPen(bright)
                     painter.drawText(
-                        0, top, width - 10, height, Qt.AlignmentFlag.AlignRight, str(line.number)
+                        0, top, width - 10, height, Qt.AlignmentFlag.AlignRight, str(number)
                     )
+                    if active:
+                        painter.setPen(faint)
                 self.paint_mark(painter, row, top, height)
             top += height
             block = block.next()
@@ -274,7 +296,8 @@ class CodeEditor(QPlainTextEdit):
             self.active = (start, end)
             self.gutter.update()
 
-    def set_lines(self, lines: tuple[Line, ...]):
+    def set_lines(self, lines):
+        lines = Lines.of(lines)
         self.setUpdatesEnabled(False)
         self._loading = True
         try:
@@ -284,7 +307,7 @@ class CodeEditor(QPlainTextEdit):
             if self._words:
                 self._words = []
                 self.setExtraSelections([])
-            self.setPlainText("\n".join(line.text for line in lines))
+            self.setPlainText(lines.text)
             self._measure()
         finally:
             self._loading = False
@@ -294,12 +317,8 @@ class CodeEditor(QPlainTextEdit):
 
     def _measure(self):
         """Lay out the longest line, so the horizontal scroll bar knows its range."""
-        if self.lines:
-            longest = max(
-                range(len(self.lines)),
-                key=lambda i: len(self.lines[i].text) + 3 * self.lines[i].text.count("\t"),
-            )
-            self.blockBoundingRect(self.document().findBlockByNumber(longest))
+        if self.lines.longest >= 0:
+            self.blockBoundingRect(self.document().findBlockByNumber(self.lines.longest))
 
     def overview_row(self) -> int:
         return self.textCursor().blockNumber()
@@ -329,10 +348,16 @@ class CodeEditor(QPlainTextEdit):
     def current_line_number(self) -> int | None:
         """Nearest real line number at the cursor, skipping alignment gaps."""
         row = self.textCursor().blockNumber()
-        for index in (*range(row, len(self.lines)), *range(row - 1, -1, -1)):
-            if 0 <= index < len(self.lines) and self.lines[index].number is not None:
-                return self.lines[index].number
-        return None
+        return nearest_number(self.lines, row)
+
+
+def nearest_number(lines: Lines, row: int) -> int | None:
+    """The line of the file at a row, or the closest one below or above a gap."""
+    numbers, row = lines.numbers, max(0, row)
+    for number in numbers[row:]:
+        if number:
+            return number
+    return next(filter(None, reversed(numbers[:row])), None)
 
 
 class CompareEditor(CodeEditor):
@@ -496,7 +521,7 @@ class CompareEditor(CodeEditor):
         area = self.blockBoundingGeometry(block).translated(self.contentOffset())
         if not area.top() <= point.y() <= area.bottom():
             return -1
-        return row if row < len(self.lines) and self.lines[row].number is not None else -1
+        return row if row < len(self.lines) and self.lines.numbers[row] else -1
 
     def gutter_moved(self, point):
         row = self._gutter_line(point)
@@ -663,7 +688,7 @@ class DiffView(QWidget):
             summary_layout.addWidget(label)
         layout.addWidget(self.summary)
         self.panes = QStackedWidget(self)
-        splitter = QSplitter(Qt.Orientation.Horizontal, self.panes)
+        splitter = Splitter(Qt.Orientation.Horizontal, self.panes)
         splitter.setHandleWidth(1)
         self.left, self.right = CompareEditor(), CompareEditor()
         self.scope_bars = (ScopeBar(), ScopeBar())
@@ -828,8 +853,8 @@ class DiffView(QWidget):
         for start, end in self.blocks:
             found.append(
                 tuple(
-                    {line.number for line in lines[start:end] if line.number is not None}
-                    for lines in (self.rendered.left, self.rendered.right)
+                    set(lines.numbers[start:end]) - {0}
+                    for lines in (self.left.lines, self.right.lines)
                 )
             )
         return found
@@ -899,7 +924,7 @@ class DiffView(QWidget):
 
     @property
     def rendered_after(self) -> bool:
-        return any(line.number is not None for line in self.rendered.right)
+        return any(Lines.of(self.rendered.right).numbers)
 
     def _formatted_jump(self, index: int):
         self.change_index = index
@@ -921,10 +946,7 @@ class DiffView(QWidget):
     def number_near(self, row: int, after: bool) -> int:
         """The line number at a row, or the closest one below or above a gap."""
         lines = (self.right if after else self.left).lines
-        for index in (*range(row, len(lines)), *range(min(row, len(lines)) - 1, -1, -1)):
-            if lines[index].number is not None:
-                return lines[index].number
-        return 1
+        return nearest_number(lines, row) or 1
 
     def focus_row(self) -> int:
         """The row of the cursor while it is on screen, otherwise a row near the top."""
@@ -938,27 +960,27 @@ class DiffView(QWidget):
         if self.rendered.limited:
             return None
         lines = (self.right if after else self.left).lines
-        if not 0 <= row < len(lines) or lines[row].number is None:
+        if not 0 <= row < len(lines) or not lines.numbers[row]:
             return None
-        if not after and lines[row].kind == "equal" and row < len(self.right.lines):
+        if not after and lines.kinds[row] == EQUAL and row < len(self.right.lines):
             after, lines = True, self.right.lines
-            if lines[row].number is None:
+            if not lines.numbers[row]:
                 return None
-        return after, lines[row].number, character_index(lines[row].text, max(0, column))
+        return after, lines.numbers[row], character_index(lines.text_of(row), max(0, column))
 
     def show_line(
         self, line: int, after: bool = True, column: int = -1, length: int = 0, mark=True
     ):
         """Go to a source line, and point out some characters in it."""
         editor = self.right if after else self.left
-        row = next((i for i, item in enumerate(editor.lines) if item.number == line), None)
+        row = editor.lines.row_of(line)
         if row is None:
             return False
         self._overview_jump(editor, row)
         for side in self.editors():
             side.show_words([])
         if mark and column >= 0 and length:
-            text = editor.lines[row].text
+            text = editor.lines.text_of(row)
             begin = utf16_length(text[:column])
             size = utf16_length(text[column : column + length])
             editor.show_words([editor.word_mark(row, begin, size, C.SIGNAL_LINE)])
@@ -982,8 +1004,8 @@ class DiffView(QWidget):
             start, end = editor.active
             row = start if first <= start < last else first + (last - first) // 4
             # a removed or added block has no line on the other side
-            numbers = [item.number for item in editor.lines[row : max(end, row + 1)] if item.number]
-            line = numbers[0] if numbers else self.number_near(row, editor is self.right)
+            numbers = editor.lines.numbers[row : max(end, row + 1)]
+            line = next(filter(None, numbers), 0) or self.number_near(row, editor is self.right)
             bar.set_scopes(chain(scopes, line))
 
     def editors(self):
@@ -1127,8 +1149,8 @@ class DiffView(QWidget):
     def _overview_jump(self, editor, row: int):
         self._search_editor = editor
         inside_change = any(
-            lines[row].kind in ("added", "removed")
-            for lines in (self.rendered.left, self.rendered.right)
+            lines.kinds[row] in (ADDED, REMOVED)
+            for lines in (self.left.lines, self.right.lines)
             if 0 <= row < len(lines)
         )
         # free seeking must not mark the preceding change as already selected
@@ -1163,6 +1185,18 @@ class DiffView(QWidget):
         return self._search_editor
 
 
+class Coloring(threading.Thread):
+    """Colors a long text away from the window. It knows no widget, so it may outlive one."""
+
+    def __init__(self, text: str, filename: str, revision: int):
+        super().__init__(name="coloring", daemon=True)
+        self.text, self.filename, self.revision = text, filename, revision
+        self.colors = Colors([], [0] * (text.count("\n") + 1))
+
+    def run(self):
+        self.colors = colors_of(self.text, self.filename)
+
+
 class SourceEditor(CodeEditor):
     """An editable code view with live line numbers and syntax colors."""
 
@@ -1176,20 +1210,22 @@ class SourceEditor(CodeEditor):
         self._timer.setInterval(250)
         self._timer.timeout.connect(self._recolor)
         self.textChanged.connect(self._changed)
+        self._coloring: Coloring | None = None
+        self._pick_up = QTimer(self)
+        self._pick_up.setInterval(20)
+        self._pick_up.timeout.connect(self._take_colors)
 
     def load(self, text: str, filename: str):
-        from .diff import _syntax
-
         self.filename = filename
-        syntax = _syntax(text, filename)
         self.blockSignals(True)
-        self.set_lines(
-            tuple(
-                Line(line, i + 1, syntax=spans)
-                for i, (line, spans) in enumerate(zip(text.split("\n"), syntax, strict=False))
-            )
-        )
+        rows = text.split("\n")
+        long = len(text) > LONG_TEXT
+        colors = Colors([], [0] * len(rows)) if long else colors_of(text, filename)
+        self.set_lines(Lines.colored(rows, colors))
         self.blockSignals(False)
+        self._coloring = None
+        if long:
+            self._recolor()
         self.document().clearUndoRedoStacks()
         self.document().setModified(False)
 
@@ -1197,19 +1233,36 @@ class SourceEditor(CodeEditor):
         count = self.blockCount()
         if count != len(self.lines):
             # every line keeps the colors it has until the timer looks at the text again
-            self.lines = tuple(Line("", i + 1) for i in range(count))
+            self.lines = Lines.colored([""] * count, Colors([], [0] * count))
             self._colored = bytearray(b"\1" * count)
             self.update_gutter_width()
             self.gutter.update()
         self._timer.start()
 
     def _recolor(self):
-        from .diff import _syntax
-
+        if self._coloring is not None and self._coloring.is_alive():
+            # one at a time, the newer text comes after it
+            self._timer.start()
+            return
         text = self.toPlainText()
-        self.lines = tuple(
-            Line("", i + 1, syntax=spans) for i, spans in enumerate(_syntax(text, self.filename))
-        )
+        if len(text) <= LONG_TEXT:
+            self._show_colors(colors_of(text, self.filename))
+            return
+        self._coloring = Coloring(text, self.filename, self.document().revision())
+        self._coloring.start()
+        self._pick_up.start()
+
+    def _take_colors(self):
+        done = self._coloring
+        if done is not None and done.is_alive():
+            return
+        self._pick_up.stop()
+        self._coloring = None
+        if done is not None and done.revision == self.document().revision():
+            self._show_colors(done.colors)
+
+    def _show_colors(self, colors: Colors):
+        self.lines = Lines.colored([""] * len(colors.ends), colors)
         self._colored = bytearray(len(self.lines))
         self.viewport().update()
         self.gutter.update()

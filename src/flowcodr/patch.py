@@ -5,12 +5,16 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 
 from . import cancel
 
 MAX_PATCH_BYTES = 32 * 1024 * 1024
 MAX_FILES = 2000
+# lines per side that are looked for before Git is asked
+FOOTING = 48
+FOOTING_BYTES = 128 * 1024
 _INDEX = re.compile(rb"(?m)^index ([0-9a-f]{7,64})\.\.([0-9a-f]{7,64})")
 
 
@@ -129,11 +133,32 @@ class FileChange:
     def path(self) -> str:
         return self.new or self.old or ""
 
-    @property
+    @cached_property
     def paths(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(p for p in (self.old, self.new) if p))
 
-    @property
+    @cached_property
+    def footing(self) -> tuple[tuple[bytes, ...], tuple[bytes, ...]]:
+        """Some lines a file must have before the patch, and some it must have after it. Only
+        plain ones that no encoding, line ending or keyword setting of Git rewrites."""
+        sides: tuple[dict, dict] = {}, {}
+        inside = False
+        # the last line of the piece can be cut
+        for line in self.raw[:FOOTING_BYTES].split(b"\n")[:-1]:
+            if line.startswith(b"@@"):
+                inside = True
+                continue
+            mark, text = line[:1], line[1:].rstrip(b"\r")
+            if not inside or len(text) < 4 or not text.isascii() or b"$" in text:
+                continue
+            for lines, marks in zip(sides, (b" -", b" +"), strict=True):
+                if mark and mark in marks and len(lines) < FOOTING:
+                    lines[text] = None
+            if min(map(len, sides)) >= FOOTING:
+                break
+        return tuple(sides[0]), tuple(sides[1])
+
+    @cached_property
     def object_ids(self) -> tuple[str, ...]:
         """Git's names for the content before and after, or nothing when the patch lacks them."""
         match = _INDEX.search(self.raw.split(b"\n@@", 1)[0])
@@ -147,11 +172,11 @@ class Patch:
     files: tuple[FileChange, ...]
     strip: int = 1
 
-    @property
+    @cached_property
     def digest(self) -> str:
         return hashlib.sha256(self.data).hexdigest()
 
-    @property
+    @cached_property
     def paths(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(p for f in self.files for p in f.paths))
 

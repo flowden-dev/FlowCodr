@@ -22,7 +22,7 @@ os.environ.setdefault("QT_SCALE_FACTOR", "2")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from cpp_project import install_studio, project_text, solution_text
+from cpp_project import fill, install_studio, project_text, solution_text
 from picture_samples import badge, saved
 from PySide6.QtCore import QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
@@ -33,7 +33,7 @@ from flowcodr.app import configure
 from flowcodr.buildmodel import Setup
 from flowcodr.buildpage import PAGE_OUTPUT, PAGE_PROJECT, PAGE_SETUP
 from flowcodr.components import ROLE_LABEL, mono
-from flowcodr.dialogs import LeakDialog, SettingsDialog
+from flowcodr.dialogs import LeakDialog, PatchAllDialog, SettingsDialog
 from flowcodr.history import HistoryDialog
 from flowcodr.storage import HistoryEntry, Store
 from flowcodr.theme import C
@@ -837,6 +837,85 @@ class Stage:
         self.window.close()
 
 
+class BatchStage(Stage):
+    """Patch all at work, with patches for several repositories."""
+
+    # repository, file, seconds that its push takes
+    PARTS = (
+        ("game-client", "app/server/Session.cpp", 0),
+        ("map-editor", "app/server/Session.cpp", 0),
+        ("audio-mixer", "app/server/Session.cpp", 0),
+        ("launcher", "launcher.py", 0),
+        ("net-proxy", "proxy.py", 5),
+        ("stats-service", "service.py", 0),
+        ("shader-cache", "cache.py", 5),
+        ("asset-server", "server.py", 0),
+    )
+
+    def __init__(self, app, output: Path, folder: Path):
+        self.app, self.output, self.folder = app, output, folder
+        self.shots: list[Path] = []
+        self.store = Store(folder / "settings")
+        self.store.set("copy_commit_on_apply", False)
+        bundle = folder / "release.zip"
+        release, repos = ("Release|x64",), []
+        with zipfile.ZipFile(bundle, "w") as archive:
+            for number, (name, path, seconds) in enumerate(self.PARTS, 1):
+                repo = self._repository(name, path, seconds)
+                repos.append(repo)
+                body = (repo / path).read_text().replace("4", "5")
+                if name == "audio-mixer":
+                    body += "#error Voice is not declared\n"
+                archive.writestr(f"{number:02}-{name}.patch", changed_patch(repo, {path: body}))
+        self.window = MainWindow(self.store, [])
+        self.window.resize(1440, 860)
+        self.window.show()
+        for tab in self.open(bundle, len(self.PARTS)):
+            tab.commit_panel.set_message(f"Update {tab.title()}")
+        for repo in repos[:3]:
+            setup = Setup("app.sln", release, test="off", later_modes=release)
+            self.window.builds.save_setup(repo, setup)
+
+    def _repository(self, name: str, path: str, seconds: int) -> Path:
+        dev = self.folder / "dev"
+        repo = make_repo(dev, name, {"README.md": f"# {name}\n"})
+        if path.endswith(".cpp"):
+            fill(repo)
+            source = repo / path
+            source.write_text(f"// {name}\n{source.read_text()}// TAKE_TIME(2.5)\n")
+        else:
+            (repo / path).write_text(f"# {name}\nLIMIT = 4\n")
+        hooks = self.folder / f"{name}-hooks"
+        hooks.mkdir()
+        if seconds:
+            (hooks / "pre-push").write_text(f"#!/bin/sh\nsleep {seconds}\n")
+        if name == "asset-server":
+            (hooks / "pre-commit").write_text("#!/bin/sh\necho 'Tests failed' >&2\nexit 1\n")
+        for hook in hooks.iterdir():
+            hook.chmod(0o755)
+        git(repo, "config", "core.hooksPath", str(hooks))
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "sample", "--no-verify")
+        origin = self.folder / f"{name}.git"
+        git(repo, "clone", "-q", "--bare", str(repo), str(origin))
+        git(repo, "remote", "add", "origin", str(origin))
+        git(repo, "fetch", "-q")
+        git(repo, "branch", "-q", "--set-upstream-to=origin/main")
+        self.store.remember(repo)
+        return repo
+
+    def run(self):
+        window = self.window
+        Patcher.setattr(PatchAllDialog, "exec", lambda dialog: 1)
+        window.patch_all()
+        view = window.overview
+        self.wait(lambda: any(e.state == "active" for e in view.builds.values()))
+        self.wait(lambda: sum(e.state == "done" for e in view.entries) >= 3)
+        self.wait(lambda: view.ring._shown > view.ring.value - 0.01)
+        self.save("patch-all.png")
+        self.wait(lambda: view.over)
+
+
 def main() -> int:
     output = Path(sys.argv[1] if len(sys.argv) > 1 else "docs/images").resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -856,7 +935,10 @@ def main() -> int:
         stage.dialogs()
         stage.light()
         stage.close()
-    for shot in stage.shots:
+        batch = BatchStage(app, output, folder / "batch")
+        batch.run()
+        batch.close()
+    for shot in (*stage.shots, *batch.shots):
         print(f"Saved {shot}")
     return 0
 

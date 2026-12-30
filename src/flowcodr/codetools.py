@@ -11,11 +11,12 @@ from PySide6.QtCore import QObject, QPoint, QRect, Signal
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
 from . import icons
-from .diff import MAX_LINES, MAX_SYNTAX_BYTES, Line, display_text, highlighted
+from .diff import MAX_LINES, colors_of, display_text
 from .feedback import Remark, dump_remarks, load_remarks, moved, remarks_message
 from .hover import Hover
 from .inspector import Inspectors, add_lookups
 from .jobs import Job
+from .lines import Lines
 from .lookup import Found, Place, Workspace, source_text
 from .popups import RemarkPopup, RemarksPopup
 from .symbols import chain, family
@@ -32,7 +33,7 @@ class CodeTools(QObject):
         self.remarks: list[Remark] = []
         self._workspace: Workspace | None = None
         self._source = None
-        self._texts: dict[tuple[str, bool], tuple[Line, ...] | None] = {}
+        self._texts: dict[tuple[str, bool], Lines | None] = {}
         self._jobs: dict[str, Job] = {}
         self._replaced: set[Job] = set()
         # counts up when the patch or its files are different from before
@@ -243,11 +244,7 @@ class CodeTools(QObject):
                 text = display_text(text)
             added = workspace.added(path) if after else frozenset()
             rows = text.removesuffix("\n").split("\n")
-            colors = highlighted(text, path) if len(text) <= MAX_SYNTAX_BYTES else [()] * len(rows)
-            return tuple(
-                Line(row[:2000], i, "added" if i in added else "equal", spans)
-                for i, (row, spans) in enumerate(zip(rows, colors, strict=False), 1)
-            )
+            return Lines.colored(rows, colors_of(text, path), added, cut=2000)
 
         def loaded(lines):
             self._texts[key] = lines
@@ -302,7 +299,7 @@ class CodeTools(QObject):
             "in last inspector" if last is not None else "",
         )
         menu.addSeparator()
-        real = 0 <= row < len(editor.lines) and editor.lines[row].number is not None
+        real = 0 <= row < len(editor.lines) and bool(editor.lines.numbers[row])
         exists = row in editor.remarks
         action = menu.addAction(
             icons.icon("comment" if exists else "comment-plus", "amber" if exists else "signal"),
@@ -342,7 +339,7 @@ class CodeTools(QObject):
         editor = self.view.focused_editor()
         after = editor is self.view.right
         row = self.view.focus_row()
-        if not (0 <= row < len(editor.lines) and editor.lines[row].number is not None):
+        if not (0 <= row < len(editor.lines) and editor.lines.numbers[row]):
             # a gap on this side has its line on the other one
             after = not after
         self.write_remark(after, row)
@@ -350,11 +347,11 @@ class CodeTools(QObject):
     def write_remark(self, after: bool, row: int):
         self.hover.hide()
         editor = self.view.right if after else self.view.left
-        if not (0 <= row < len(editor.lines)) or editor.lines[row].number is None:
+        if not (0 <= row < len(editor.lines) and editor.lines.numbers[row]):
             return
         if not editor.takes_remarks or not self.source():
             return
-        path, line = self._path(after), editor.lines[row].number
+        path, line = self._path(after), editor.lines.numbers[row]
         index = self.remark_at(path, after, line)
         if index >= 0:
             remark = self.remarks[index]
@@ -427,8 +424,8 @@ class CodeTools(QObject):
             marks = {}
             for remark in self.remarks:
                 if remark.path == path and remark.after == after:
-                    for row, line in enumerate(editor.lines):
-                        if line.number is not None and remark.line <= line.number <= remark.last:
+                    for row, number in enumerate(editor.lines.numbers):
+                        if number and remark.line <= number <= remark.last:
                             marks[row] = remark.text
             editor.set_remarks(marks)
 

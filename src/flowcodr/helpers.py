@@ -65,9 +65,9 @@ def _write(stream, data: bytes):
 
 
 def _tasks() -> dict:
-    from .comparison import packed_comparison, pictures_of
+    from .comparison import compared, pictures_of
 
-    return {"compare": packed_comparison, "pictures": pictures_of}
+    return {"compare": compared, "pictures": pictures_of}
 
 
 def serve():
@@ -317,17 +317,14 @@ def pictures(work, turn: Turn | None = None):
 
 def compare(work, turn: Turn | None = None):
     """The comparison of one file, from a helper if there is one."""
-    from .comparison import compared, unpack
+    from .comparison import compared
 
     shared = _shared
     if shared is not None:
         try:
-            packed = shared.run("compare", work, turn=turn)
+            return shared.run("compare", work, turn=turn)
         except HelperGone as exc:
             log.info("Comparing %s here: %s", work.path, exc)
             cancel.check()
             work = _careful(work, exc)
-        else:
-            cancel.check()
-            return unpack(packed)
     return compared(work)

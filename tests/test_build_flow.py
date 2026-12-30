@@ -331,6 +331,11 @@ def test_patch_all_tests_every_patch_and_builds_once(qtbot, place, answer):  # n
     assert builds.count(("beta", True, False)) == 1 and len(builds) == 4
     assert [tab.title() for tab in window.tabs()] == ["beta.patch"]
     assert window.isVisible() and "return 4" in content(bad)
+    view = window.overview
+    assert view.names[0] == "Test"
+    assert [e.state for e in view.entries] == ["done", "done", "failed"]
+    assert [(e.title, e.state) for e in view.builds.values()] == [("alpha", "done")]
+    view.entries[2].row.button.click()
     assert window.current_tab().tabs.currentIndex() == TAB_BUILD
 
 
@@ -345,12 +350,20 @@ def test_the_window_stays_open_until_the_build_is_over(qtbot, place, answer, wor
     answer()
     window.patch_all()
     qtbot.waitUntil(lambda: window.tab_count() == 0, timeout=WAIT)
-    assert window.isVisible() and window.shows_builds()
+    view = window.overview
+    assert window.isVisible() and window.overview_in_front() and not view.over
     qtbot.waitUntil(lambda: not window.builds.active(), timeout=WAIT)
     if works:
         qtbot.waitUntil(lambda: not window.isVisible(), timeout=WAIT)
         return
     qtbot.wait(200)
+    assert window.isVisible() and view.over and not view.counting
+    (entry,) = view.builds.values()
+    assert not entry.row.visibleRegion().isEmpty()
+    assert entry.state == "failed" and "1 error" in entry.row.line.text()
+    entry.row.button.click()
+    assert window.shows_builds()
+    qtbot.wait(100)
     assert window.isVisible() and window.build_view.pages.currentIndex() == PAGE_PROBLEMS
     assert window.build_view.agent_button.isVisible()
 

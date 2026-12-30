@@ -102,9 +102,19 @@ The main button does what you chose in **Settings → Commit**. The arrow beside
 
 **Only apply, no commit and push** in the menu beside the main button is for repositories you commit in Visual Studio. <kbd>F4</kbd> still takes a single patch all the way.
 
-**Patch all** (<kbd>F3</kbd>) handles every open patch, up to eight repositories at a time. A problem stops the later patches for the same repository only. Afterwards each repository is built once and the window closes, unless something failed or a report has a required to-do.
+## Patch all
 
-When a patch does not fit, **Copy for Claude** copies the error, the part that fails and your current code. For any other problem, copy the output and press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>. Your user name and folders are left out of these messages.
+**Patch all** (<kbd>F3</kbd>) handles every open patch, up to eight repositories at a time. A problem stops the later patches for the same repository only. Afterwards each repository is built once.
+
+![Patch all at work, with a failed commit and three builds](images/patch-all.png)
+
+The tab in front shows every patch with its steps, and below them the builds. A click on a line opens the patch or the build behind it, and **Show** beside a problem goes to the errors. **Stop** finishes what is started and leaves the rest.
+
+When everything worked, FlowCodr closes after five seconds. **Keep open** or <kbd>Esc</kbd> stops that. It stays open anyway if something failed, was left out, or a report has a required to-do. **Settings**, **Commit**, **Close after Patch all** switches the closing off.
+
+## When a patch does not fit
+
+**Copy for Claude** copies the error, the part that fails and your current code. For any other problem, copy the output and press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>. Your user name and folders are left out of these messages.
 
 ## Secret check
 

@@ -28,11 +28,12 @@ flowchart LR
 | `pythonproject` | The steps of Python projects and how each one is called |
 | `feedback` | Messages for the author of a patch |
 | `storage`, `integration`, `desktop`, `visualstudio` | Settings and history, Explorer menu, editors, a running Visual Studio |
-| `diff`, `comparison`, `markdown`, `helpers` | Aligned lines, colors, formatted Markdown, helper processes |
+| `diff`, `lines`, `comparison`, `markdown`, `helpers` | Aligned lines, their compact form, colors, formatted Markdown, helper processes |
 | `cancel`, `schedule`, `keys`, `util` | Cancelling, which jobs may run together, hotkeys |
 | `theme`, `appearance`, `icons` | Colors of both themes, the choice of the system, SVG icons |
 | `widgets`, `overview`, `formatted`, `pictureview`, `hover`, `inspector`, `popups`, `components` | Parts of the window |
 | `review`, `codetools`, `sidepanel` | One patch tab, the place of its side panel |
+| `batchview` | The tab of Patch all |
 | `builds`, `buildpage`, `buildview`, `buildsetup`, `projectpage` | Build queue, build view and its pages |
 | `window`, `dialogs`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
 
@@ -49,6 +50,14 @@ The first twelve rows and `cancel`, `schedule`, `keys` and `util` import no Qt w
 ## Side panel
 
 Each `ReviewTab` has its own `sidebar`, and `SidePanels` puts all of them in the same place: in the splitter of the tab, or in the stack of the one `FloatingPanel`. A drag never moves a docked panel to another window before the drop, because a widget loses the mouse then. `DragGhost` is a picture of it in the meantime. The setting `side_panel` keeps the `Layout`.
+
+Only the tab in front is laid out. `SidePanels` keeps the others in `_late` until they are shown. `DockGuides` stands on a picture of the area, so the editors below are not painted again with every step. `components.Pace` hands on one step per picture on the screen, because a mouse reports up to a thousand a second. The splitters use it too.
+
+## Patch all
+
+`MainWindow._batch` is the run: queue, running patches and results. `BatchView` only reads it. An `Entry` per patch and per build outlives the tab of the patch, so the overview is complete after the finished tabs close. Its tab is in the same `tab_bar`, but `tabs()`, `tab_count()` and `current_tab()` only know patches.
+
+`_close_everything` closes the finished tabs and calls `settle`. When no build is left either, the overview is `over`. It counts down only if everything worked, nothing is open and somebody can see it.
 
 ## Jobs
 
@@ -99,6 +108,10 @@ A Python project is a `Solution` whose modes are its steps. `PythonBuilder` repl
 
 ## A window that never waits
 
+- `lines.Lines` holds a side of a comparison as one text and a few arrays. With an object per line, Python's garbage collector stopped the window for a quarter of a second.
+- `Store` keeps settings and repositories in the memory and looks at the file again after a few seconds.
+- Tabs are built before their patches are checked. The other way round, both take several times as long.
+- `_missing_file` and `_foreign_file` rule out a repository without starting Git. They may only say no when Git would.
 - Comparisons run in helper processes, because a busy Python thread makes the window stutter. If they end, the same function runs in a thread.
 - Pictures are read in the helper processes too. If one ends over a broken file, the window does not open that file again.
 - Editors color only the lines on screen.

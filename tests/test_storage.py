@@ -117,3 +117,33 @@ def test_data_override_skips_migration(tmp_path, monkeypatch):
     assert store.folder == tmp_path / "isolated"
     assert store.get("git") is None
     assert store.migrated is None
+
+
+def test_settings_are_read_once_and_follow_other_programs(tmp_path, monkeypatch):
+    store, other = Store(tmp_path), Store(tmp_path)
+    store.set("theme", "dark")
+    store.remember(tmp_path / "one")
+    assert store.get("theme") == "dark" and len(store.repos()) == 1
+    opened = []
+    connect = Store.connect
+    monkeypatch.setattr(Store, "connect", lambda self: opened.append(self) or connect(self))
+    for _ in range(50):
+        assert store.get("theme") == "dark" and store.get("nothing", 5) == 5
+        assert len(store.repos()) == 1
+    assert opened == []
+    # own changes count at once, those of another process after a moment
+    store.set("theme", "light")
+    store.forget(tmp_path / "one")
+    assert store.get("theme") == "light" and store.repos() == []
+    other.set("theme", "system")
+    other.remember(tmp_path / "two")
+    monkeypatch.setattr("flowcodr.storage.LOOK_AGAIN", 0)
+    assert store.get("theme") == "system" and len(store.repos()) == 1
+
+
+def test_a_changed_list_from_the_store_is_a_copy(tmp_path):
+    store = Store(tmp_path)
+    store.set("places", ["a"])
+    store.get("places").append("b")
+    store.repos().append("c")
+    assert store.get("places") == ["a"] and store.repos() == []

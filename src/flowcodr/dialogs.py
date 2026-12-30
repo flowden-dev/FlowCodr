@@ -70,12 +70,13 @@ OPTION_GROUPS = (
             ("commit_after_apply", "Commit"),
             ("push_after_commit", "Push"),
             ("close_after_apply", "Close the tab"),
+            ("close_after_all", "Close after Patch all"),
             ("copy_commit_on_apply", "Copy the commit message to clipboard"),
         ),
     ),
 )
 PICTURE_VIEWS = (("beside", "Side by side"), ("slider", "Slider"))
-ON_BY_DEFAULT = ("copy_commit_on_apply", "check_secrets")
+ON_BY_DEFAULT = ("copy_commit_on_apply", "check_secrets", "close_after_all")
 REPORT_SWITCHES = (
     ("use_reports", "Use reports", "Notes, commit messages and patch order from __README.html"),
     (

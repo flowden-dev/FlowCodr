@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QLabel,
     QPushButton,
-    QSplitter,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -25,7 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import cancel, icons
-from .components import FileList, FileRow, SearchField, mono
+from .components import FileList, FileRow, SearchField, Splitter, mono
 from .desktop import reveal
 from .engine import read_recovery
 from .jobs import Job
@@ -122,7 +121,7 @@ class HistoryDialog(QDialog):
         self.count.setObjectName("count")
         head.addWidget(self.count)
         layout.addLayout(head)
-        self.parts = QSplitter(Qt.Orientation.Vertical)
+        self.parts = Splitter(Qt.Orientation.Vertical)
         self.parts.setChildrenCollapsible(False)
         self.parts.setHandleWidth(9)
         self.parts.setObjectName("gap")

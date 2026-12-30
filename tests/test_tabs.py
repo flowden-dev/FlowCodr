@@ -335,7 +335,9 @@ def endless_scan(monkeypatch):
 
 def test_tab_and_window_close_during_a_scan(qtbot, two, endless_scan):
     window = open_window(qtbot, two.store, two.archive)
-    qtbot.waitUntil(lambda: window.tab_count() == 2 and window.tabs()[1].busy(), timeout=10000)
+    qtbot.waitUntil(
+        lambda: window.tab_count() == 2 and window.tabs()[0]._job is not None, timeout=10000
+    )
     first, second = window.tabs()
     # the patch in front goes first
     assert first._job is not None and second._job is None

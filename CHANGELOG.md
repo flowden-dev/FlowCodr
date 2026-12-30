@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.2.2 (2026-12-30)
+
+### Added
+
+- **Patch all** opens a tab of its own. It shows the progress of every patch and every build, says what failed, and **Show** goes to the patch or to the errors of the build. **Stop** finishes what is started and leaves the rest
+- When everything worked, the tab counts down five seconds before FlowCodr closes. **Keep open** or <kbd>Esc</kbd> stops that. **Settings**, **Commit**, **Close after Patch all** switches the closing off
+
+### Changed
+
+- After **Patch all** the overview stays in front, also when a patch or a build failed. Before, FlowCodr changed to the failed patch or to the builds
+- Opening many patches is about twice as fast and starts far fewer Git processes
+- FlowCodr needs less than half of the memory with many large files open
+- Looking up names and searching for new comments is faster
+
+### Fixed
+
+- Dragging the side panel and the lines between areas was slow, most of all with many open patches
+- The window stood still for up to half a second again and again while several patches were opened. The pauses are fewer and shorter now
+- A click into the floating side panel made FlowCodr check all repositories again
+- The colors of a large file were worked out in the window after every pause while typing
+
 ## 2.2.1 (2026-12-30)
 
 ### Added

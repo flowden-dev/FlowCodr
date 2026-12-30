@@ -13,13 +13,14 @@ from test_finish import remote  # noqa: F401
 from test_tabs import all_ready, open_window, two  # noqa: F401
 from test_ui import make_window, ready
 
-from flowcodr import cancel, helpers
+from flowcodr import cancel, helpers, widgets
 from flowcodr.app import SWITCH_SECONDS
-from flowcodr.comparison import Comparison, compared, pack, unpack
+from flowcodr.comparison import Comparison, compared
 from flowcodr.desktop import shorten_waits
 from flowcodr.engine import FileState, together
 from flowcodr.jobs import Writer
 from flowcodr.review import TAB_SOURCE
+from flowcodr.widgets import SourceEditor
 from flowcodr.window import MainWindow
 
 CODE = "".join(f"int value_{i} = {i}; // number {i}\n" for i in range(2500)).encode()
@@ -61,7 +62,7 @@ def works():
 
 def test_a_helper_gives_the_same_comparison(pool):
     for work in works():
-        assert unpack(pool.run("compare", work)) == compared(work) == unpack(pack(compared(work)))
+        assert pool.run("compare", work) == compared(work)
 
 
 def test_a_helper_that_ends_is_replaced(pool):
@@ -74,7 +75,7 @@ def test_a_helper_that_ends_is_replaced(pool):
     deadline = time.monotonic() + 30
     while pool.ready < 2 and time.monotonic() < deadline:
         time.sleep(0.01)
-    assert unpack(pool.run("compare", works()[1])).right
+    assert pool.run("compare", works()[1]).right
 
 
 def test_without_helpers_the_thread_does_the_work(monkeypatch):
@@ -298,3 +299,29 @@ def test_the_saved_font_is_used_from_the_start(qtbot, tmp_path, repo, patch):
     tab.tools.look_up("declaration", True, 0, 5)
     qtbot.waitUntil(lambda: not tab.tools._jobs, timeout=10000)
     assert tab.tools.inspectors.current().code.font().pointSizeF() == 15
+
+
+def test_a_long_text_gets_its_colors_in_the_background(qtbot, monkeypatch):
+    editor = SourceEditor()
+    qtbot.addWidget(editor)
+    text = "\n".join(f"int value{i} = {i};  // number" for i in range(2000))
+    gate = threading.Event()
+    color = widgets.colors_of
+    monkeypatch.setattr(widgets, "colors_of", lambda *args: gate.wait(10) and color(*args))
+    editor.load(text, "numbers.cpp")
+    # it can be read and changed before the colors are there
+    assert editor.toPlainText() == text and not editor.lines.spans(5)
+    first = editor._coloring
+    editor.insertPlainText("int first;\n")
+    gate.set()
+    qtbot.waitUntil(lambda: bool(editor.lines.spans(5)), timeout=10000)
+    assert first.revision != editor.document().revision()
+    assert len(editor.lines) == editor.blockCount() == 2001
+    assert len(editor.lines.spans(0)) < len(editor.lines.spans(1))
+
+
+def test_a_short_text_has_its_colors_at_once(qtbot):
+    editor = SourceEditor()
+    qtbot.addWidget(editor)
+    editor.load("int one = 1;\n", "one.cpp")
+    assert editor.lines.spans(0) and editor._coloring is None

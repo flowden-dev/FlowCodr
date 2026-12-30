@@ -474,6 +474,18 @@ QFrame#rule {{ background: {C.LINE}; max-height: 1px; min-height: 1px; border: 0
 QLabel#cardTitle {{ font-size: 9pt; color: {C.DIM}; }}
 QLabel#bigTitle {{ font-size: 13pt; font-weight: 600; }}
 QLabel#pageTitle {{ font-size: 13pt; font-weight: 600; }}
+QWidget#batchPage, QWidget#batchBody {{ background: {C.CODE}; }}
+QLabel#batchTitle {{ font-size: 15pt; font-weight: 600; }}
+QLabel#batchCount, QLabel#batchTime {{ font-size: 9pt; color: {C.DIM}; }}
+QWidget#batchRow {{ border-bottom: 1px solid {C.LINE}; }}
+QWidget#batchRow[reachable="true"]:hover {{ background: {C.ROW}; }}
+QLabel#batchLine {{ font-size: 9pt; color: {C.DIM}; }}
+QLabel#batchLine[state="failed"] {{ color: {C.REMOVED}; }}
+QLabel#batchLine[state="skipped"], QLabel#batchLine[state="todo"] {{ color: {C.AMBER}; }}
+QPushButton#batchShow {{ color: {C.SIGNAL}; background: {C.SIGNAL_SOFT}; font-weight: 600; padding: 3px 12px; }}
+QPushButton#batchShow:hover {{ background: {C.SIGNAL_SOFT_OVER}; }}
+QPushButton#batchShow[state="failed"] {{ color: {C.REMOVED}; background: {C.REMOVED_SOFT}; }}
+QPushButton#batchShow[state="failed"]:hover {{ background: {C.REMOVED_STRONG}; color: {C.TEXT}; }}
 QLabel#keycap {{ font-family: {m}; font-size: 9pt; color: {C.DIM}; }}
 QLabel#link {{ color: {C.SIGNAL}; }}
 QDialogButtonBox QPushButton {{ min-width: 72px; }}

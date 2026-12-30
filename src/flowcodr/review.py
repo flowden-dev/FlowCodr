@@ -29,7 +29,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QSplitter,
     QStackedWidget,
     QTabWidget,
     QToolButton,
@@ -61,6 +60,7 @@ from .components import (
     ReviewMeter,
     ScanStrip,
     SearchField,
+    Splitter,
     StatusBanner,
     ToolPalette,
     file_tag,
@@ -252,6 +252,8 @@ class ReviewTab(QWidget):
         self._failed = ""
         self._switching = False
         self._through = False
+        # what the tab bar shows of this patch
+        self.shown_on_tab: tuple | None = None
         self._unmatched = self._unmatched_shown = ""
         self._misfit = ""
         self._history_id = 0
@@ -562,7 +564,7 @@ class ReviewTab(QWidget):
         self.tabs.setCornerWidget(bar, Qt.Corner.TopRightCorner)
 
     def _build_workspace(self):
-        self.splitter = QSplitter(Qt.Orientation.Horizontal, self)
+        self.splitter = Splitter(Qt.Orientation.Horizontal, self)
         self.splitter.setHandleWidth(1)
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
@@ -691,7 +693,7 @@ class ReviewTab(QWidget):
         row.addWidget(self.save_edit_button)
         row.addWidget(self.cancel_edit_button)
         layout.addWidget(bar)
-        self.edit_splitter = QSplitter(Qt.Orientation.Horizontal, page)
+        self.edit_splitter = Splitter(Qt.Orientation.Horizontal, page)
         self.result_editor = SourceEditor(self.edit_splitter)
         self.result_editor.setObjectName("resultEditor")
         self.edit_preview = FormattedView(self.edit_splitter)
@@ -2747,10 +2749,18 @@ class ReviewTab(QWidget):
         """Have the next file ready before somebody asks for it."""
         if not self.view or not self.patch or self._rendering:
             return
+        if self.host.current_tab() is not self:
+            # it happens once the tab is shown
+            return
         following = next((i for i in self._visible_rows() if i > index), None)
         key = (following, self.encoding.currentText())
         if following is not None and key not in self._render_cache:
             self._render(key)
+
+    def came_to_front(self):
+        """What a tab behind the others leaves undone."""
+        if self._current >= 0 and not self._render_jobs:
+            self._prefetch(self._current)
 
     def _select_file(self, index: int, start: str = "first"):
         item = self.files.topLevelItem(index)

@@ -5,11 +5,13 @@ from __future__ import annotations
 import html
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import PurePosixPath
 
 from PySide6.QtCore import (
     QElapsedTimer,
     QEvent,
+    QObject,
     QPoint,
     QPropertyAnimation,
     QRect,
@@ -45,6 +47,8 @@ from PySide6.QtWidgets import (
     QScrollArea,
     QSizePolicy,
     QSpinBox,
+    QSplitter,
+    QSplitterHandle,
     QStyle,
     QStyledItemDelegate,
     QStyleOptionComboBox,
@@ -123,6 +127,10 @@ KIND_ICONS = {
 }
 
 
+# milliseconds between two steps of a drag
+DRAG_PACE = 8
+
+
 def linked_options(key: str, value: bool, options) -> dict[str, bool]:
     """Pushing needs a commit, so the two switches never contradict each other."""
     if key == "push_after_commit" and value and not options.get("commit_after_apply"):
@@ -155,6 +163,12 @@ def file_tag(path: str, binary: bool = False) -> tuple[str, str]:
 
 
 def mono(size: float, bold: bool = False) -> QFont:
+    # a copy knows where its characters are, a new font has to look for them
+    return QFont(_mono(size, bold))
+
+
+@lru_cache(maxsize=64)
+def _mono(size: float, bold: bool) -> QFont:
     font = QFont(MONO_FAMILY)
     font.setStyleHint(QFont.StyleHint.Monospace)
     font.setPointSizeF(size)
@@ -233,6 +247,78 @@ class SearchField(QLineEdit):
         painter = QPainter(self)
         size = 14
         self._icon.paint(painter, QRect(10, (self.height() - size) // 2, size, size))
+
+
+class Pace(QObject):
+    """Hands on the first step of a drag at once, and then one step per picture on the screen.
+    A mouse reports up to a thousand steps a second, and each would lay out the window again."""
+
+    def __init__(self, interval: int, work, parent):
+        super().__init__(parent)
+        self._work = work
+        self._next = None
+        self._timer = QTimer(self)
+        self._timer.setSingleShot(True)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._timer.setInterval(interval)
+        self._timer.timeout.connect(self._go_on)
+
+    def step(self, value):
+        if self._timer.isActive():
+            self._next = value
+        else:
+            self._timer.start()
+            self._work(value)
+
+    def _go_on(self):
+        value, self._next = self._next, None
+        if value is not None:
+            self.step(value)
+
+    def end(self):
+        """The last step counts, however fast it came."""
+        self._timer.stop()
+        self._go_on()
+
+    def drop(self):
+        self._timer.stop()
+        self._next = None
+
+
+class SplitterHandle(QSplitterHandle):
+    def __init__(self, orientation, splitter):
+        super().__init__(orientation, splitter)
+        self._grip = 0
+        self._pace = Pace(DRAG_PACE, self._move, self)
+
+    def _along(self, point) -> int:
+        across = self.orientation() == Qt.Orientation.Horizontal
+        return point.x() if across else point.y()
+
+    def mousePressEvent(self, event):
+        super().mousePressEvent(event)
+        self._grip = self._along(event.position().toPoint())
+
+    def mouseMoveEvent(self, event):
+        if not event.buttons() & Qt.MouseButton.LeftButton:
+            super().mouseMoveEvent(event)
+            return
+        place = self.splitter().mapFromGlobal(event.globalPosition().toPoint())
+        self._pace.step(self._along(place) - self._grip)
+
+    def mouseReleaseEvent(self, event):
+        self._pace.end()
+        super().mouseReleaseEvent(event)
+
+    def _move(self, wanted: int):
+        self.moveSplitter(self.closestLegalPosition(wanted))
+
+
+class Splitter(QSplitter):
+    """The splitter for all windows."""
+
+    def createHandle(self):
+        return SplitterHandle(self.orientation(), self)
 
 
 class StepTrack(QWidget):

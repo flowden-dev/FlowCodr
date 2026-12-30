@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 
 from . import cancel
@@ -57,7 +58,7 @@ class FileState:
     content: bytes | None
     mode: int = 0
 
-    @property
+    @cached_property
     def digest(self) -> str | None:
         return hashlib.sha256(self.content).hexdigest() if self.content is not None else None
 
@@ -308,32 +309,51 @@ def is_link(info: os.stat_result) -> bool:
     return not tag or bool(tag & NAME_SURROGATE)
 
 
-def _safe_target(root: Path, relative: str) -> Path:
+def _safe_target(root: Path, relative: str, known: dict[str, Path] | None = None) -> Path:
+    """The path of a file, if it cannot lead anywhere else. `known` keeps the folders that one
+    pass over many files has checked already."""
+    known = {} if known is None else known
+    folder, _, name = relative.rpartition("/")
+    place = known.get(folder)
+    if place is None:
+        place = _safe_folder(root, folder, relative)
+        if place is not None:
+            known[folder] = place
     target = root.joinpath(*relative.split("/"))
-    current = root
-    parts = relative.split("/")
-    for i, part in enumerate(parts):
+    try:
+        st = target.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        if is_link(st):
+            raise PatchError(f"Symlink or junction in affected path: {relative}")
+        if not stat.S_ISREG(st.st_mode):
+            raise PatchError(f"Affected path is not a regular file: {relative}")
+        if st.st_nlink > 1:
+            raise PatchError(f"Hard-linked files require manual handling: {relative}")
+    # the file itself is no link, so it is where its folder is
+    if not (place / name if place is not None else target.resolve()).is_relative_to(root):
+        raise PatchError(f"Path escapes the repository: {relative}")
+    return target
+
+
+def _safe_folder(root: Path, folder: str, relative: str) -> Path | None:
+    """Where a folder really is, or None when it does not exist yet."""
+    current, complete = root, True
+    for part in folder.split("/") if folder else ():
         current = current / part
         try:
             st = current.lstat()
         except FileNotFoundError:
+            complete = False
             continue
         if is_link(st):
             raise PatchError(f"Symlink or junction in affected path: {relative}")
-        last = i == len(parts) - 1
-        if last:
-            if not stat.S_ISREG(st.st_mode):
-                raise PatchError(f"Affected path is not a regular file: {relative}")
-            if st.st_nlink > 1:
-                raise PatchError(f"Hard-linked files require manual handling: {relative}")
-        else:
-            if not stat.S_ISDIR(st.st_mode):
-                raise PatchError(f"Parent is not a directory: {relative}")
-            if (current / ".git").exists():
-                raise PatchError(f"Patch crosses a nested repository: {relative}")
-    if not target.resolve().is_relative_to(root):
-        raise PatchError(f"Path escapes the repository: {relative}")
-    return target
+        if not stat.S_ISDIR(st.st_mode):
+            raise PatchError(f"Parent is not a directory: {relative}")
+        if (current / ".git").exists():
+            raise PatchError(f"Patch crosses a nested repository: {relative}")
+    return current.resolve() if complete else None
 
 
 def _wait_for_lock(lock: Path) -> bool:
@@ -366,6 +386,41 @@ def _missing_file(root: Path, patch: Patch) -> str:
     return ""
 
 
+def _foreign_file(root: Path, patch: Patch) -> str:
+    """A file without lines the patch needs, neither before nor after the change. Then the patch
+    does not fit and is not applied either, and Git does not have to be started to find out."""
+    if not (root / ".git").exists():
+        return ""
+    fits, applied, looked = True, True, 0
+    for change in patch.files:
+        if not change.old or not change.new or change.binary:
+            continue
+        before, after = change.footing
+        fits = fits and _holds(root, change.old, before)
+        applied = applied and _holds(root, change.new, after)
+        if not fits and not applied:
+            return change.path
+        looked += 1
+        if looked == FOREIGN_FILES:
+            break
+    return ""
+
+
+def _holds(root: Path, relative: str, lines: tuple[bytes, ...]) -> bool:
+    """Whether the lines can be in a file. In doubt they can."""
+    try:
+        target = root / relative
+        info = target.stat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE_BYTES:
+            return True
+        content = target.read_bytes()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return b"\0" in content or all(line in content for line in lines)
+
+
 def history_mark(git_dir: Path, branch: str, upstream: str) -> tuple:
     """Changes when someone commits, pushes, fetches or switches branches. Starts no Git."""
     common = git_dir
@@ -393,6 +448,8 @@ def history_mark(git_dir: Path, branch: str, upstream: str) -> tuple:
 
 # how long a scan trusts what an earlier one learned about a repository, in seconds
 SCAN_MEMORY = 30
+# files of a patch that are looked into before Git is asked
+FOREIGN_FILES = 8
 MAX_PREVIEW_IMAGE = 8 * 1024 * 1024
 
 
@@ -422,9 +479,12 @@ def _read_signature(info: os.stat_result) -> tuple[int, ...]:
 def snapshot(root: Path, paths: tuple[str, ...]) -> tuple[FileState, ...]:
     result = []
     total = 0
+    # before and after a file is read, each with its own look at the folders
+    first: dict[str, Path] = {}
+    second: dict[str, Path] = {}
     for relative in paths:
         cancel.check()
-        target = _safe_target(root, relative)
+        target = _safe_target(root, relative, first)
         try:
             before = target.stat()
         except FileNotFoundError:
@@ -439,7 +499,7 @@ def snapshot(root: Path, paths: tuple[str, ...]) -> tuple[FileState, ...]:
             # Windows path stat and descriptor fstat can report different ctime values
             # compare each API with itself, and also verify the pathname still exists safely
             try:
-                current = _safe_target(root, relative).stat()
+                current = _safe_target(root, relative, second).stat()
             except FileNotFoundError as error:
                 raise PatchError(
                     f"File disappeared while being read: {relative}. Run Check again."
@@ -519,6 +579,8 @@ class Engine:
         self.git = git
         self.data_dir = data_dir
         self._scanned: dict[str, tuple[float, tuple, RepoState]] = {}
+        # patches that Git and the parser read the same way
+        self._validated: set[str] = set()
 
     def _scan_state(self, folder: Path) -> RepoState:
         """Like repo_state, but the patches of a bundle share the answers. Only good enough to
@@ -666,6 +728,10 @@ class Engine:
         return hashlib.sha256(b"\0".join(part for row in rows for part in row)).hexdigest()
 
     def validate_inventory(self, patch: Patch, root: Path) -> None:
+        """Git and the parser have to read the same out of the patch. That does not depend on
+        the repository, so once is enough."""
+        if patch.digest in self._validated:
+            return
         result = self.git.apply(root, patch.data, "--numstat", "-z").require()
         entries = [r for r in result.stdout.split(b"\0") if r]
         if len(entries) != len(patch.files):
@@ -685,6 +751,7 @@ class Engine:
                 raise PatchError(
                     "Git and the review parser disagree about the changes. Export a single cumulative Git diff."
                 )
+        self._validated.add(patch.digest)
 
     def checks(self, root: Path, patch: Patch, filters: tuple[str, ...] = ()) -> tuple[str, str]:
         forward, reverse = together(
@@ -720,12 +787,14 @@ class Engine:
             if missing:
                 score = sum((folder / p).exists() for p in patch.paths)
                 return Candidate(folder, "conflict", f"{missing} does not exist here.", score)
+            foreign = _foreign_file(folder, patch)
+            if foreign:
+                score = sum((folder / p).exists() for p in patch.paths)
+                return Candidate(folder, "conflict", f"{foreign} is different here.", score)
             repo = self._scan_state(folder)
             validate_boundaries(repo, patch.paths)
-            score = 0
-            for p in patch.paths:
-                if _safe_target(repo.root, p).exists():
-                    score += 1
+            known: dict[str, Path] = {}
+            score = sum(_safe_target(repo.root, p, known).exists() for p in patch.paths)
             _, status, reason = self._verdict(repo, patch)
             return Candidate(repo.root, status, reason, score, repo.branch_label)
         except (PatchError, OSError, UnicodeError) as exc:

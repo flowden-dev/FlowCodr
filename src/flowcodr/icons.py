@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from functools import lru_cache
 
-from PySide6.QtCore import QByteArray, QPoint, QRect, QRectF, QSize, Qt
+from PySide6.QtCore import QByteArray, QRectF, QSize, Qt
 from PySide6.QtGui import QColor, QIcon, QIconEngine, QPainter, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 
@@ -288,6 +288,19 @@ def _renderer(name: str, color: str) -> QSvgRenderer:
     return QSvgRenderer(QByteArray(svg(name, color)))
 
 
+@lru_cache(maxsize=1024)
+def _drawn(name: str, color: str, width: int, height: int, scale: float) -> QPixmap:
+    """Lists and buttons ask for the same few icons with every repaint."""
+    pixmap = QPixmap(width, height)
+    pixmap.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    _renderer(name, color).render(painter, QRectF(0, 0, width, height))
+    painter.end()
+    pixmap.setDevicePixelRatio(scale)
+    return pixmap
+
+
 class _Engine(QIconEngine):
     """Keeps tones instead of colors, so an icon follows the theme without a new one."""
 
@@ -303,20 +316,19 @@ class _Engine(QIconEngine):
         return tone_color(self.tone)
 
     def paint(self, painter, rect, mode, state):
+        ratio = painter.device().devicePixelRatioF()
+        if ratio == int(ratio) and painter.worldTransform().isIdentity():
+            # drawn once and kept, like the icons of buttons. With 125 percent it would not fit the grid
+            painter.drawPixmap(rect.topLeft(), self.scaledPixmap(rect.size(), mode, state, ratio))
+            return
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         _renderer(self.name, self._color(mode, state)).render(painter, QRectF(rect))
         painter.restore()
 
     def scaledPixmap(self, size, mode, state, scale):
-        device = QSize(max(1, round(size.width() * scale)), max(1, round(size.height() * scale)))
-        pixmap = QPixmap(device)
-        pixmap.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pixmap)
-        self.paint(painter, QRect(QPoint(), device), mode, state)
-        painter.end()
-        pixmap.setDevicePixelRatio(scale)
-        return pixmap
+        width, height = round(size.width() * scale), round(size.height() * scale)
+        return _drawn(self.name, self._color(mode, state), max(1, width), max(1, height), scale)
 
     def pixmap(self, size, mode, state):
         return self.scaledPixmap(size, mode, state, 1.0)

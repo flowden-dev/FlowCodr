@@ -8,6 +8,8 @@ import logging
 import os
 import shutil
 import sqlite3
+import threading
+import time
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,6 +25,8 @@ from .patch import PatchError
 HISTORY_LIMIT = 5000
 REPOSITORY_LIMIT = 50
 HISTORY_FILES = 400
+# seconds until the settings file is looked at again
+LOOK_AGAIN = 3.0
 DATA_VARIABLES = ("FLOWCODR_DATA", "PATCH2REPO_DATA")
 # folders of moved versions that hold something the user wants to keep
 KEPT_FOLDERS = ("backups", "patch-edits")
@@ -125,6 +129,13 @@ class Store:
         self.recovered: Path | None = None
         self.migrated: Path | None = None
         self.migration_error = ""
+        # settings and repositories are asked for all the time, so they stay in the memory
+        self._settings: dict[str, str] | None = None
+        self._repos: list[str] | None = None
+        self._known = threading.Lock()
+        self._writing = threading.Lock()
+        self._stamp: tuple[int, int] = (0, 0)
+        self._looked = 0.0
         if folder is None and data_override() is None:
             for legacy in legacy_directories():
                 self._migrate(legacy)
@@ -134,7 +145,6 @@ class Store:
             if isinstance(exc, sqlite3.OperationalError):
                 raise
             # a damaged file is set aside, never deleted, so it can still be inspected
-            import time
 
             self.recovered = self.database.with_name(
                 f"preferences.damaged-{time.strftime('%Y%m%d-%H%M%S')}.sqlite3"
@@ -212,28 +222,55 @@ class Store:
         finally:
             db.close()
 
+    def _changed_elsewhere(self) -> bool:
+        """Another process, such as the setup, wrote the file. Looks every few seconds only."""
+        now = time.monotonic()
+        if now - self._looked < LOOK_AGAIN:
+            return False
+        self._looked = now
+        found = self.database.stat()
+        stamp, self._stamp = self._stamp, (found.st_mtime_ns, found.st_size)
+        return stamp != self._stamp
+
+    def _load(self):
+        """Fill the memory if it is empty or old. Needs the lock."""
+        if self._changed_elsewhere() or self._settings is None or self._repos is None:
+            with self.connect() as db:
+                self._settings = dict(db.execute("SELECT key, value FROM settings"))
+                self._repos = [
+                    row[0]
+                    for row in db.execute("SELECT path FROM repositories ORDER BY used DESC, path")
+                ]
+
     def get(self, key: str, default: Any = None) -> Any:
-        with self.connect() as db:
-            row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
-        return json.loads(row[0]) if row else default
+        with self._known:
+            self._load()
+            value = self._settings.get(key)
+        return json.loads(value) if value is not None else default
 
     def set(self, key: str, value: Any) -> None:
         self.set_many({key: value})
 
     def set_many(self, values: dict[str, Any]) -> None:
         rows = [(key, json.dumps(value)) for key, value in values.items()]
-        with self.connect() as db:
-            db.executemany("INSERT OR REPLACE INTO settings VALUES (?, ?)", rows)
+        # a reader never waits for the disk of a writer
+        with self._writing:
+            with self.connect() as db:
+                db.executemany("INSERT OR REPLACE INTO settings VALUES (?, ?)", rows)
+            with self._known:
+                if self._settings is not None:
+                    self._settings.update(rows)
 
     def repos(self) -> list[str]:
-        with self.connect() as db:
-            return [
-                r[0] for r in db.execute("SELECT path FROM repositories ORDER BY used DESC, path")
-            ]
+        with self._known:
+            self._load()
+            return list(self._repos)
+
+    def _forget_repos(self):
+        with self._known:
+            self._repos = None
 
     def remember(self, path: Path | str) -> None:
-        import time
-
         resolved = Path(path).resolve()
         with self.connect() as db:
             db.execute(
@@ -245,10 +282,12 @@ class Store:
                 "(SELECT path_key FROM repositories ORDER BY used DESC LIMIT ?)",
                 (REPOSITORY_LIMIT,),
             )
+        self._forget_repos()
 
     def forget(self, path: Path | str) -> None:
         with self.connect() as db:
             db.execute("DELETE FROM repositories WHERE path_key=?", (path_key(path),))
+        self._forget_repos()
 
     # applied patches
 
@@ -334,8 +373,6 @@ class Store:
             return []
 
     def save_remarks(self, digest: str, rows: list) -> None:
-        import time
-
         with self.connect() as db:
             if not rows:
                 db.execute("DELETE FROM remarks WHERE digest=?", (digest,))

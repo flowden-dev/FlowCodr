@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMenu,
-    QSplitter,
     QStackedWidget,
     QStyle,
     QStyledItemDelegate,
@@ -30,9 +29,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
-from .components import file_tag, fit_chip, mono, paint_tag
-from .diff import Line, Rendered, character_index, utf16_length
+from .components import Splitter, file_tag, fit_chip, mono, paint_tag
+from .diff import Rendered, character_index, utf16_length
 from .hover import kind_icon, place_html
+from .lines import Lines
 from .lookup import Found, Place, Reference
 from .overview import OverviewData
 from .popups import tool_button
@@ -264,7 +264,7 @@ class Inspector(QWidget):
         self.pages.setMinimumWidth(240)
         self.pages.addWidget(self.code)
         self.pages.addWidget(self.message)
-        self.body = QSplitter(Qt.Orientation.Horizontal)
+        self.body = Splitter(Qt.Orientation.Horizontal)
         self.body.setHandleWidth(1)
         self.body.setChildrenCollapsible(False)
         self.body.addWidget(self.list)
@@ -616,7 +616,7 @@ class Inspector(QWidget):
             return
         self.tools.load(self, entry.path, after, partial(self._loaded, entry, after))
 
-    def _loaded(self, entry, after: bool, lines: tuple[Line, ...] | None):
+    def _loaded(self, entry, after: bool, lines: Lines | None):
         if self.current() is not entry:
             return
         if not lines:
@@ -630,8 +630,8 @@ class Inspector(QWidget):
         self._point(entry)
 
     def _point(self, entry):
-        row = next((i for i, line in enumerate(self.code.lines) if line.number == entry.line), 0)
-        text = self.code.lines[row].text if self.code.lines else ""
+        row = self.code.lines.row_of(entry.line) or 0
+        text = self.code.lines.text_of(row) if self.code.lines else ""
         name = self.found.name
         at = entry.column if isinstance(entry, Reference) else text.find(name)
         self.code.goto(row)

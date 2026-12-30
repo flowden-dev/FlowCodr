@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QMenu,
     QPlainTextEdit,
     QSizePolicy,
-    QSplitter,
     QStackedWidget,
     QStyle,
     QStyledItemDelegate,
@@ -36,9 +35,10 @@ from PySide6.QtWidgets import (
 from . import buildlog, icons
 from .buildlog import Problem
 from .buildmodel import Report
-from .components import ROLE_INFO, ElidedLabel, IconLabel, mono
-from .diff import MAX_LINES, MAX_SYNTAX_BYTES, Line, display_text, highlighted, utf16_length
+from .components import ROLE_INFO, ElidedLabel, IconLabel, Splitter, mono
+from .diff import MAX_LINES, colors_of, display_text, utf16_length
 from .jobs import Job
+from .lines import Lines
 from .lookup import MAX_SOURCE_BYTES, source_text
 from .theme import C
 from .widgets import CodeEditor
@@ -162,7 +162,7 @@ class ProblemsView(QWidget):
         self.rest = QWidget()
         self.rest.setObjectName("content")
         right.addWidget(self.rest, 1)
-        self.body = QSplitter(Qt.Orientation.Horizontal)
+        self.body = Splitter(Qt.Orientation.Horizontal)
         self.body.setHandleWidth(1)
         self.body.setChildrenCollapsible(False)
         self.body.addWidget(self.list)
@@ -175,7 +175,7 @@ class ProblemsView(QWidget):
         # where the text of a file comes from. A test looks at the patched files
         self.loader: Callable[[str], bytes | None] = from_disk
         self._job: Job | None = None
-        self._texts: dict[str, tuple[Line, ...] | None] = {}
+        self._texts: dict[str, Lines | None] = {}
         self.say("No build yet")
 
     def say(self, text: str, icon: str = "hammer", tone: str = "faint"):
@@ -279,11 +279,7 @@ class ProblemsView(QWidget):
                 return None
             text = display_text(text)
             rows = text.removesuffix("\n").split("\n")
-            colors = highlighted(text, path) if len(text) <= MAX_SYNTAX_BYTES else [()] * len(rows)
-            return tuple(
-                Line(row[:2000], i, "equal", spans)
-                for i, (row, spans) in enumerate(zip(rows, colors, strict=False), 1)
-            )
+            return Lines.colored(rows, colors_of(text, path), cut=2000)
 
         job = Job(work, self)
         self._job = job
@@ -300,7 +296,7 @@ class ProblemsView(QWidget):
         job.finished.connect(finished)
         job.start()
 
-    def _show_code(self, problem: Problem, lines: tuple[Line, ...] | None):
+    def _show_code(self, problem: Problem, lines: Lines | None):
         found = bool(lines) and problem.line <= len(lines)
         self.code.setVisible(found)
         self.rest.setVisible(not found)

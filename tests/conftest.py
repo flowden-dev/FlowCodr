@@ -11,6 +11,12 @@ from flowcodr.theme import load_fonts
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
+@pytest.fixture(autouse=True)
+def no_countdown(monkeypatch):
+    """Closing after Patch all counts down, and no test has to sit through that."""
+    monkeypatch.setattr("flowcodr.batchview.CLOSE_SECONDS", 0)
+
+
 @pytest.fixture(scope="session")
 def qapp(qapp):
     """The bundled fonts, so sizes are the same on every system."""

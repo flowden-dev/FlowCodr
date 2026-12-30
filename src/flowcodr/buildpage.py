@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QSizePolicy,
-    QSplitter,
     QStackedWidget,
     QStyle,
     QStyledItemDelegate,
@@ -35,7 +34,7 @@ from .buildmodel import Report, Setup, State
 from .builds import Ticket
 from .buildsetup import Facts, SetupPage, look_at, small_button
 from .buildview import OutputView, ProblemsView
-from .components import ROLE_INFO, IconLabel, SearchField, StatusBanner, mono
+from .components import ROLE_INFO, IconLabel, SearchField, Splitter, StatusBanner, mono
 from .history import when_text
 from .jobs import Job
 from .keys import PAGE_KEY
@@ -213,7 +212,7 @@ class BuildView(QWidget):
         layout.setSpacing(0)
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
+        self.splitter = Splitter(Qt.Orientation.Horizontal)
         self.splitter.setHandleWidth(1)
         self.splitter.setChildrenCollapsible(False)
         self.stack.addWidget(self.splitter)

@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import logging
-import marshal
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
-from .diff import MAX_SYNTAX_BYTES, Line, Part, Rendered, render, render_parts
+from .diff import MAX_SYNTAX_BYTES, Part, Rendered, render, render_parts
 from .engine import FileState, repository_image
+from .lines import Lines
 from .markdown import compare, is_markdown
 from .pictures import Pictures, is_picture, load_pair
 from .symbols import family, outline
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".svg", ".webp", ".ico")
-PACKED_LINES = 1000
 
 
 @dataclass(frozen=True)
@@ -104,38 +103,8 @@ def outlines(rendered: Rendered, before: str, after: str) -> tuple[tuple, tuple]
         return (), ()
 
 
-def _outline(lines: tuple[Line, ...], path: str) -> tuple:
-    text = "\n".join(line.text for line in lines if line.number is not None)
+def _outline(lines: Lines, path: str) -> tuple:
+    text = lines.code()
     if not family(path) or len(text) > 4 * MAX_SYNTAX_BYTES:
         return ()
     return outline(text, path)
-
-
-def pack(rendered: Rendered) -> tuple:
-    """Lines as small blocks of plain data. Reading one block is short, so the window can
-    take its turn in between."""
-    sides = tuple(
-        [
-            marshal.dumps(
-                [
-                    (line.text, line.number, line.kind, line.syntax, line.emphasis)
-                    for line in lines[start : start + PACKED_LINES]
-                ]
-            )
-            for start in range(0, len(lines), PACKED_LINES)
-        ]
-        for lines in (rendered.left, rendered.right)
-    )
-    return sides, replace(rendered, left=(), right=())
-
-
-def unpack(packed: tuple) -> Rendered:
-    sides, rest = packed
-    left, right = (
-        tuple(Line(*row) for block in blocks for row in marshal.loads(block)) for blocks in sides
-    )
-    return replace(rest, left=left, right=right)
-
-
-def packed_comparison(work: Comparison) -> tuple:
-    return pack(compared(work))

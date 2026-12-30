@@ -88,6 +88,10 @@ class Builds(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(PACE)
         self._timer.timeout.connect(self._flush)
+        self._told = QTimer(self)
+        self._told.setSingleShot(True)
+        self._told.setInterval(120)
+        self._told.timeout.connect(self.looked)
         self._load()
 
     @staticmethod
@@ -161,6 +165,11 @@ class Builds(QObject):
     def looking(self) -> bool:
         return self._search is not None
 
+    @property
+    def settled(self) -> bool:
+        """Everybody knows what the search found."""
+        return self._search is None and not self._told.isActive()
+
     def look(self, roots, again: bool = False):
         """Look for solutions in the background. `again` repeats it where none was found."""
         for root in roots:
@@ -210,7 +219,9 @@ class Builds(QObject):
             self._able, found = job.value or (self._able, dict.fromkeys(roots, Setup()))
             self._proposals.update(found)
             self._look_next()
-            self.looked.emit()
+            if not self._told.isActive():
+                # every open patch looks at its buttons then, so not after each repository
+                self._told.start()
             self._answer()
 
         job.finished.connect(finished)
@@ -450,6 +461,7 @@ class Builds(QObject):
         self._wanted.clear()
         self._asked.clear()
         self._timer.stop()
+        self._told.stop()
         search, self._search = self._search, None
         if search is not None:
             search.token.cancel()

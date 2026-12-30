@@ -9,6 +9,7 @@ import ast
 import difflib
 import re
 from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import PurePosixPath
 
 from pygments import lex
@@ -42,6 +43,8 @@ _SQL_HINT = re.compile(r"/\*[!+]|--\+")
 _WORDS_ONLY = (".md", ".markdown", ".rst", ".txt", ".adoc", ".json", ".patch", ".diff")
 _XML = (".vcxproj", ".filters", ".props", ".targets", ".csproj", ".resx", ".xaml", ".natvis")
 _SAME = 0.6
+# here a comment begins with // or /* and nothing else
+_SLASHES = tuple(".c .cc .cpp .cxx .h .hh .hpp .hxx .inl .ipp .tpp .tcc .cs .java".split())
 
 
 @dataclass(frozen=True)
@@ -78,8 +81,10 @@ def _lexer(path: str):
         return None
 
 
-def comment_spans(path: str, text: str) -> list[tuple[int, int]] | None:
-    """Where the comments of a file are, or None when the file type is not known."""
+@lru_cache(maxsize=8)
+def comment_spans(path: str, text: str) -> tuple[tuple[int, int], ...] | None:
+    """Where the comments of a file are, or None when the file type is not known. Searching,
+    removing and checking ask for the same text, and coloring a whole file takes a while."""
     lexer = _lexer(path)
     if lexer is None:
         return None
@@ -115,7 +120,17 @@ def comment_spans(path: str, text: str) -> list[tuple[int, int]] | None:
         end -= len(value) - len(value.rstrip())
         if begin < end and (reader is None or not reader.code[begin:end].strip()):
             spans.append((begin, end))
-    return spans
+    return tuple(spans)
+
+
+def _may_hold_comments(path: str, text: str, lines) -> bool:
+    """Whether a comment can begin in one of these lines. In doubt it can."""
+    suffix = PurePosixPath(path).suffix.casefold()
+    if suffix in _SLASHES and "/\\" not in text:
+        return any("//" in line or "/*" in line for line in lines)
+    if suffix in (".py", ".pyw"):
+        return any("#" in line for line in lines)
+    return True
 
 
 def _key(text: str) -> str:
@@ -130,14 +145,16 @@ def new_comments(path: str, before: str, after: str) -> tuple[NewComment, ...]:
     """Comments that only the new text has. Moved and reworded comments are old ones."""
     if max(len(before), len(after)) > MAX_SYNTAX_BYTES:
         return ()
+    changes = line_changes(before, after)
+    lines = after.split("\n")
+    if not _may_hold_comments(path, after, (n for _, _, i, j in changes for n in lines[i:j])):
+        return ()
     spans = comment_spans(path, after)
     if not spans:
         return ()
-    changes = line_changes(before, after)
     block_of = {
         line: i for i, (_, _, begin, end) in enumerate(changes) for line in range(begin, end)
     }
-    lines = after.split("\n")
     added = []
     for begin, end in spans:
         first, last = _line(after, begin), _line(after, end - 1)
@@ -146,7 +163,9 @@ def new_comments(path: str, before: str, after: str) -> tuple[NewComment, ...]:
                 added.append((begin, end, first, last, block_of[first]))
     # comments that disappeared from the old text
     gone: list[list] = []
-    if before:
+    old = before.split("\n")
+    taken = (n for i, j, _, _ in changes for n in old[i:j])
+    if before and added and _may_hold_comments(path, before, taken):
         removed = {
             line: i for i, (begin, end, _, _) in enumerate(changes) for line in range(begin, end)
         }

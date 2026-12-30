@@ -19,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
+from .components import DRAG_PACE, Pace
 from .keys import KEYS
 from .popups import tool_button
 from .theme import C
@@ -89,6 +90,7 @@ class PanelHeader(QWidget):
         row.addWidget(self.menu_button)
         self._pressed: QPoint | None = None
         self._dragging = False
+        self._pace = Pace(DRAG_PACE, panels.drag_to, self)
 
     def paintEvent(self, event):
         painter = QPainter(self)
@@ -120,9 +122,10 @@ class PanelHeader(QWidget):
                 return
             self._dragging = True
             self.panels.begin_drag(self.tab, self._pressed)
-        self.panels.drag_to(point)
+        self._pace.step(point)
 
     def mouseReleaseEvent(self, event):
+        self._pace.drop()
         dragging, self._dragging, self._pressed = self._dragging, False, None
         if dragging:
             self.panels.drop(event.globalPosition().toPoint())
@@ -134,6 +137,7 @@ class PanelHeader(QWidget):
 
     def keyPressEvent(self, event):
         if event.key() == Qt.Key.Key_Escape and self._dragging:
+            self._pace.drop()
             self._dragging, self._pressed = False, None
             self.panels.cancel_drag()
             return
@@ -170,13 +174,18 @@ class DragGhost(QWidget):
 
 
 class DockGuides(QWidget):
-    """Shows where the panel can go while it is dragged, and the place it would take."""
+    """Shows where the panel can go while it is dragged, and the place it would take.
+
+    It stands on a picture of what is below, so the editors there are not painted again with
+    every step."""
 
     SIZE = 40
 
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.below = QPixmap()
         self.target = ""
         self.width_wanted = WIDTH
         self.hide()
@@ -189,9 +198,21 @@ class DockGuides(QWidget):
         return "right" if point.x() >= self.width() - CATCH else ""
 
     def aim(self, side: str):
-        if side != self.target:
-            self.target = side
-            self.update()
+        if side == self.target:
+            return
+        changed = [name for name in (side, self.target) if name]
+        self.target = side
+        for name in changed:
+            self.update(self.preview(name).united(self.guide(name)))
+
+    def begin(self, below: QPixmap):
+        self.below, self.target = below, ""
+        self.show()
+        self.raise_()
+
+    def end(self):
+        self.hide()
+        self.below = QPixmap()
 
     def preview(self, side: str) -> QRect:
         width = min(self.width_wanted, self.width() // 2)
@@ -203,6 +224,8 @@ class DockGuides(QWidget):
 
     def paintEvent(self, event):
         painter = QPainter(self)
+        painter.setClipRect(event.rect())
+        painter.drawPixmap(0, 0, self.below)
         if self.target:
             area = self.preview(self.target)
             fill = QColor(C.SIGNAL)
@@ -301,6 +324,8 @@ class SidePanels(QObject):
         self.layout = Layout.load(window.store.get("side_panel"))
         self.front = None
         self.tabs: list = []
+        # tabs behind the one in front get the layout when they are shown
+        self._late: set = set()
         self._frame: FloatingPanel | None = None
         self._ghost: DragGhost | None = None
         self._grip = QPoint()
@@ -317,12 +342,13 @@ class SidePanels(QObject):
 
     def add(self, tab):
         self.tabs.append(tab)
+        self._late.add(tab)
         tab.splitter.splitterMoved.connect(lambda *_: self._splitter_moved(tab))
-        self._arrange(tab)
 
     def remove(self, tab):
         if tab in self.tabs:
             self.tabs.remove(tab)
+        self._late.discard(tab)
         if self._drag is tab:
             self.cancel_drag()
         if self._frame is not None and self._frame.stack.indexOf(tab.sidebar) >= 0:
@@ -335,7 +361,9 @@ class SidePanels(QObject):
     def show(self, tab):
         """The tab in front changed. None stands for a page without a patch."""
         self.front = tab
-        if tab is not None:
+        if tab in self._late:
+            self._arrange(tab)
+        elif tab is not None:
             self.fit(tab)
         self._show_frame()
         self.changed.emit()
@@ -360,6 +388,7 @@ class SidePanels(QObject):
     # places
 
     def _arrange(self, tab):
+        self._late.discard(tab)
         panel, splitter, layout = tab.sidebar, tab.splitter, self.layout
         if layout.floating:
             stack = self.frame().stack
@@ -384,8 +413,9 @@ class SidePanels(QObject):
         front = self.front
         focused = QApplication.focusWidget()
         inside = front is not None and focused is not None and front.sidebar.isAncestorOf(focused)
-        for tab in self.tabs:
-            self._arrange(tab)
+        self._late = set(self.tabs)
+        if front is not None:
+            self._arrange(front)
         self._show_frame()
         if inside and self.layout.hidden:
             front.diff.setFocus()
@@ -503,9 +533,7 @@ class SidePanels(QObject):
         corner = tab.splitter.mapTo(root, QPoint(0, 0))
         self.guides.setGeometry(QRect(corner, tab.splitter.size()))
         self.guides.width_wanted = self.layout.width
-        self.guides.target = ""
-        self.guides.show()
-        self.guides.raise_()
+        self.guides.begin(tab.splitter.grab())
 
     def drag_to(self, point: QPoint):
         if self._drag is None:
@@ -540,7 +568,7 @@ class SidePanels(QObject):
 
     def _end_drag(self):
         self._drag = None
-        self.guides.hide()
+        self.guides.end()
         if self._ghost is not None:
             self._ghost.hide()
             self._ghost.deleteLater()

@@ -47,7 +47,9 @@ def test_settings_open_while_patches_are_checked(qtbot, two, endless_scan, monke
 
 def test_the_selected_patch_takes_over(qtbot, two, endless_scan):  # noqa: F811
     window = open_window(qtbot, two.store, two.archive)
-    qtbot.waitUntil(lambda: window.tab_count() == 2 and window.tabs()[1].busy(), timeout=10000)
+    qtbot.waitUntil(
+        lambda: window.tab_count() == 2 and window.tabs()[0]._job is not None, timeout=10000
+    )
     first, second = window.tabs()
     assert first._job is not None and second._job is None
     window.select_tab(second)
