@@ -14,6 +14,7 @@ from pygments.lexers import TextLexer, get_lexer_by_name, get_lexer_for_filename
 from pygments.util import ClassNotFound
 
 from .engine import FileState
+from .pictures import Pictures
 from .theme import SyntaxStyle
 
 MAX_TEXT_BYTES = 2 * 1024 * 1024
@@ -43,6 +44,8 @@ class Rendered:
     note: str
     limited: bool = False
     formatted: object = None
+    # both sides as pictures, when the file is one
+    picture: Pictures | None = None
     # classes and functions with their lines, before and after the patch
     outlines: tuple[tuple, tuple] = ((), ())
     # size, encoding and line endings before and after, and what is special about them

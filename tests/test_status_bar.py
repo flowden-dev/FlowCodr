@@ -59,7 +59,8 @@ def open_patch(qtbot, tmp_path, repo, patch, *options, todo=()):
 
 def start_push(qtbot, tab):
     qtbot.mouseClick(tab.apply_button, LEFT)
-    qtbot.waitUntil(lambda: tab._doing == "push" and tab._job is not None, timeout=15000)
+    # the secret check comes first
+    qtbot.waitUntil(lambda: tab._doing == "push" and tab._job_kind == "write", timeout=15000)
 
 
 def button(tab):

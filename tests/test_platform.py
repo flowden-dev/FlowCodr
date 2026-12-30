@@ -1,7 +1,9 @@
 """Platform helpers that can be checked on any OS."""
 
+import json
 import os
 import stat
+import struct
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,6 +15,7 @@ from flowcodr.desktop import resolve_editor, split_command
 from flowcodr.engine import Engine, is_link
 from flowcodr.git import Git, git_candidates
 from flowcodr.patch import Patch, PatchError
+from flowcodr.theme import RESOURCES
 
 
 def test_split_command_keeps_quoted_paths_together():
@@ -151,3 +154,36 @@ def test_menu_verbs_cover_files_archives_and_folders():
     assert set(old) == {"Patch2Repo", "PatchToRepo"}
     assert integration.normalize_kinds(["folders", "files", "bogus"]) == ("files", "folders")
     assert integration.launch_command(["C:\\app.exe"], "%V") == 'C:\\app.exe -- "%V"'
+
+
+def test_the_shortcut_names_its_icon_without_quotes(tmp_path, monkeypatch):
+    """With quotes Windows finds no icon and shows an empty page in the Start menu."""
+    system = tmp_path / "Windows"
+    powershell = system / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    powershell.parent.mkdir(parents=True)
+    powershell.touch()
+    monkeypatch.setenv("SystemRoot", str(system))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "Roaming"))
+    monkeypatch.setattr(integration.subprocess, "CREATE_NO_WINDOW", 0, raising=False)
+    sent = []
+
+    def start(command, input, **options):
+        sent.append(json.loads(input))
+        return SimpleNamespace(returncode=0, stderr=b"")
+
+    monkeypatch.setattr(integration.subprocess, "run", start)
+    icon = tmp_path / "with space" / "app.ico"
+    integration._install_shortcuts(["pythonw.exe", "launch.pyw"], icon, tmp_path)
+    assert sent[0]["icon"] == f"{icon},0"
+
+
+def test_small_icons_are_plain_bitmaps():
+    data = (RESOURCES / "app.ico").read_bytes()
+    _, _, count = struct.unpack_from("<HHH", data)
+    kinds = {}
+    for index in range(count):
+        width, *_, size, offset = struct.unpack_from("<BBBBHHII", data, 6 + 16 * index)
+        kinds[width or 256] = data[offset : offset + 4]
+        assert offset + size <= len(data)
+    assert kinds.pop(256) == b"\x89PNG"
+    assert set(kinds) >= {16, 24, 32, 48} and set(kinds.values()) == {b"\x28\0\0\0"}

@@ -40,6 +40,7 @@ def test_no_descriptions(qtbot, window):
     assert all(len(text) < 50 for text in labels)
     assert [box.text() for box in dialog.options.values()] == [
         "Auto-confirm review",
+        "Secret check",
         "Commit",
         "Push",
         "Close the tab",

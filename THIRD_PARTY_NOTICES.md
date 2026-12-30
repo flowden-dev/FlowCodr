@@ -9,6 +9,8 @@ original work under the project's MIT license.
 | Qt / PySide6 / Shiboken6 | Desktop UI and bindings | LGPLv3/GPLv3 or commercial terms as specified upstream; https://doc.qt.io/qtforpython-6/licenses.html |
 | Pygments | Syntax highlighting | BSD 2-Clause; https://pygments.org/ |
 | markdown-it-py / mdurl | Markdown parser | MIT; https://github.com/executablebooks/markdown-it-py and https://github.com/executablebooks/mdurl |
+| Pillow | Reading pictures | MIT-CMU; https://github.com/python-pillow/Pillow |
+| pypdfium2 / PDFium | Reading PDF files | Apache-2.0 or BSD 3-Clause, PDFium has further notices; https://github.com/pypdfium2-team/pypdfium2 and https://pdfium.googlesource.com/pdfium/ |
 | Inter 4.1 | Bundled interface font | SIL Open Font License 1.1; `licenses/OFL-Inter.txt`; https://github.com/rsms/inter |
 | IBM Plex Mono 2.3 | Bundled code font | SIL Open Font License 1.1; `licenses/OFL-IBMPlexMono.txt`; https://github.com/IBM/plex |
 | PyInstaller | Build tool and frozen-app bootloader | GPLv2+ with distribution exception; https://pyinstaller.org/en/stable/license.html |

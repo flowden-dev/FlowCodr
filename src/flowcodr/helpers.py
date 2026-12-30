@@ -7,6 +7,7 @@ the same work runs in the thread that asked for it."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import logging
 import os
 import pickle
@@ -30,6 +31,10 @@ log = logging.getLogger("flowcodr")
 
 class HelperGone(Exception):
     """The process ended or never answered."""
+
+
+class HelperCrashed(HelperGone):
+    """The process ended while it worked."""
 
 
 def command() -> list[str]:
@@ -60,9 +65,9 @@ def _write(stream, data: bytes):
 
 
 def _tasks() -> dict:
-    from .comparison import packed_comparison
+    from .comparison import packed_comparison, pictures_of
 
-    return {"compare": packed_comparison}
+    return {"compare": packed_comparison, "pictures": pictures_of}
 
 
 def serve():
@@ -126,7 +131,7 @@ class Helper:
         except (OSError, ValueError) as exc:
             raise HelperGone(str(exc)) from exc
         if answer is None:
-            raise HelperGone("The helper ended.")
+            raise HelperCrashed("The helper ended.")
         return pickle.loads(answer)
 
     def end(self):
@@ -234,6 +239,8 @@ class Helpers:
         except (HelperGone, pickle.PickleError, EOFError, AttributeError, ImportError) as exc:
             self._drop(helper)
             self._spawn()
+            if isinstance(exc, HelperGone):
+                raise
             raise HelperGone(str(exc)) from exc
         with self._changed:
             if helper in self._ready:
@@ -286,6 +293,28 @@ def wait_ready(seconds: float = START_LIMIT) -> bool:
     return False
 
 
+def _careful(work, problem: HelperGone):
+    """A picture that ended a helper would end the window too, so it is not opened again."""
+    from .pictures import is_picture
+
+    crashed = isinstance(problem, HelperCrashed) and is_picture(work.path)
+    return dataclasses.replace(work, draws=False) if crashed else work
+
+
+def pictures(work, turn: Turn | None = None):
+    """Another page of a picture, from a helper if there is one."""
+    from .comparison import pictures_of
+
+    shared = _shared
+    if shared is not None:
+        try:
+            return shared.run("pictures", work, turn=turn)
+        except HelperGone as exc:
+            cancel.check()
+            work = _careful(work, exc)
+    return pictures_of(work)
+
+
 def compare(work, turn: Turn | None = None):
     """The comparison of one file, from a helper if there is one."""
     from .comparison import compared, unpack
@@ -297,6 +326,7 @@ def compare(work, turn: Turn | None = None):
         except HelperGone as exc:
             log.info("Comparing %s here: %s", work.path, exc)
             cancel.check()
+            work = _careful(work, exc)
         else:
             cancel.check()
             return unpack(packed)

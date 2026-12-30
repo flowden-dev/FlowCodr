@@ -14,6 +14,7 @@ Patches
 Git
 - Commit and push run only on a user action. A commit names the paths of the patch. Never reset, stash, amend, merge, rebase, force or set an upstream
 - An update only fast-forwards, through `updates.py`, and never replaces local work
+- Every commit and push passes the secret check first, unless it is switched off. A failed check asks, it never passes. A found value never goes into a log, a setting or a message
 - Ask before committing files with edits from before the patch or after the apply
 
 Builds
@@ -36,6 +37,7 @@ Everything
 
 ## Working on it
 
+- Tests and samples put example keys together from parts, so that no scanner reports them
 - Run `python -m ruff check .`, `python -m ruff format --check .` and `python -m pytest -q`, with `QT_QPA_PLATFORM=offscreen` on a system without a screen
 - Colors belong in `theme.py` for both themes, icons in `icons.py`, hotkeys in `keys.py` with an entry in the shortcut window
 - Labels have one to three words. No sentences in the window, except for warnings about loss and errors

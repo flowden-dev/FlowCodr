@@ -37,9 +37,10 @@ The tests use real Git and temporary repositories. Builds use `tests/fake_msbuil
 Automatic tests do not cover these. Check them on Windows:
 
 1. Run `Setup-Windows.cmd` over an older version. Settings, history and the Explorer menu must move, with one menu entry left.
-2. Open a patch, a ZIP and a folder from Explorer, also while the app is running.
-3. Look at both themes at 100, 150 and 200 % scaling, and switch the theme of Windows while the app is open.
-4. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> with the solution open in Visual Studio. The file must open at its line.
-5. Run `python -m pytest tests/test_real_build.py`, then build a solution with every Visual Studio version you have. Stop a build and look in Task Manager for `cl.exe` and `MSBuild.exe`: none may be left.
-6. Set the memory limit to 30 % and build a file with a table of a million objects with default values. The build must stop and name the file.
-7. Commit and push through Git Credential Manager, signed in and signed out.
+2. Search for FlowCodr in the Start menu. The entry must have its icon.
+3. Open a patch, a ZIP and a folder from Explorer, also while the app is running.
+4. Look at both themes at 100, 150 and 200 % scaling, and switch the theme of Windows while the app is open.
+5. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> with the solution open in Visual Studio. The file must open at its line.
+6. Run `python -m pytest tests/test_real_build.py`, then build a solution with every Visual Studio version you have. Stop a build and look in Task Manager for `cl.exe` and `MSBuild.exe`: none may be left.
+7. Set the memory limit to 30 % and build a file with a table of a million objects with default values. The build must stop and name the file.
+8. Commit and push through Git Credential Manager, signed in and signed out.

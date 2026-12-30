@@ -5,6 +5,21 @@ from pathlib import Path
 from .git import Git
 
 
+def check_pictures():
+    """The parts that read pictures come with files of their own, which a package can lack."""
+    import io
+
+    from PIL import Image
+
+    from .pictures import load
+
+    image = Image.new("RGB", (8, 8), "#3fdcf5")
+    for form in ("PNG", "DDS", "PDF"):
+        stream = io.BytesIO()
+        image.save(stream, form)
+        load(stream.getvalue(), f"sample.{form.lower()}")
+
+
 def fixture(folder: Path) -> tuple[Path, Path]:
     repo = folder / "sample-repository"
     repo.mkdir()

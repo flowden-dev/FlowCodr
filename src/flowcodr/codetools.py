@@ -137,7 +137,7 @@ class CodeTools(QObject):
         return (change.new if after else change.old) or change.path
 
     def reads_code(self) -> bool:
-        return bool(self.source() and family(self.file()) and not self.view.shows_formatted)
+        return bool(self.source() and family(self.file()) and not self.view.other_form)
 
     def refresh(self):
         """Fit the editors to the file on screen."""
@@ -182,7 +182,7 @@ class CodeTools(QObject):
             return
         if not self.on_code():
             return
-        if self.view.shows_formatted:
+        if self.view.other_form:
             self.tab._status("Name lookup needs the raw text view", "info")
             return
         if not self.reads_code():
@@ -336,7 +336,7 @@ class CodeTools(QObject):
         """The shortcut: comment on the line of the cursor or on the selected lines."""
         if not self.source() or not self.on_code():
             return
-        if self.view.shows_formatted:
+        if self.view.other_form:
             self.tab._status("Comments need the raw text view", "info")
             return
         editor = self.view.focused_editor()

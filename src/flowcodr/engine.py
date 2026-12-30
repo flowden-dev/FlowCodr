@@ -20,6 +20,7 @@ from pathlib import Path
 
 from . import cancel
 from .git import Git
+from .leaks import Added, Leak, added_file, added_lines, in_added, in_diff, is_binary
 from .patch import Patch, PatchError, replace_block, safe_path
 from .storage import path_key, repository_lock
 
@@ -28,6 +29,17 @@ MAX_TOTAL_BYTES = 256 * 1024 * 1024
 MAX_INDEX_OUTPUT = 64 * 1024 * 1024
 LOCK_WAIT = 3.0
 WHERE = ("rev-parse", "--show-toplevel", "--absolute-git-dir", "--revs-only", "HEAD")
+LEAK_OUTPUT = 128 * 1024 * 1024
+# only the new lines, whatever the settings of the user say
+DIFF_OPTIONS = (
+    "--unified=0",
+    "--find-renames",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+)
 AGAINST_HEAD = ("diff", "--name-only", "-z", "--no-renames", "HEAD")
 
 
@@ -1257,6 +1269,57 @@ class Engine:
                 result.detail,
             )
 
+    def leaks_in_commit(self, plan: CommitPlan, message: str, ignored=()) -> tuple[Leak, ...]:
+        """What looks like a secret in the files as they are about to be committed."""
+        root, untracked = plan.root, set(plan.untracked)
+        if self.git.run(root, "rev-parse", "--verify", "--quiet", "HEAD").code:
+            untracked = set(plan.paths)
+        states = {state.path: state for state in snapshot(root, plan.paths)}
+        whole = [
+            added_file(path, state.content, path in untracked)
+            for path, state in states.items()
+            if state.content and (path in untracked or is_binary(state.content))
+        ]
+        known = [path for path in plan.paths if path not in untracked]
+        parts: list[bytes] = []
+        for chunk in _chunks(known):
+            answer = self.git.run(
+                root,
+                "--literal-pathspecs",
+                "diff",
+                *DIFF_OPTIONS,
+                "HEAD",
+                "--",
+                *chunk,
+                max_output=LEAK_OUTPUT,
+            ).require()
+            parts.append(answer.stdout)
+        text = Added("commit message", tuple(enumerate(message.splitlines(), 1)))
+        found = (added for part in parts for added in added_lines(part))
+        return in_added((*whole, *found, text), ignored)
+
+    def leaks_in_push(self, root: Path, branch: str, ignored=()) -> tuple[str, tuple[Leak, ...]]:
+        """The commit a push would send, and what looks like a secret in every commit on the way.
+        A secret that a later commit removes is still sent."""
+        head = self.git.run(root, "rev-parse", "HEAD").require().stdout.decode().strip()
+        server = self.git.run(root, "rev-parse", "--verify", "--quiet", f"{branch}@{{upstream}}")
+        if server.code:
+            return head, ()
+        answer = self.git.run(
+            root,
+            "log",
+            "--format=%x00commit %h%n%B%n%x00",
+            "--no-show-signature",
+            "-p",
+            "--cc",
+            *DIFF_OPTIONS,
+            f"{server.stdout.decode().strip()}..{head}",
+            "--",
+            timeout=120,
+            max_output=LEAK_OUTPUT,
+        ).require()
+        return head, in_diff(answer.stdout, ignored)
+
     def is_pushed(self, root: Path, commit: str) -> bool:
         """Whether a branch of a server is known to hold a commit."""
         listing = ("for-each-ref", "--count=1", f"--contains={commit}", "refs/remotes")
@@ -1310,8 +1373,9 @@ class Engine:
             len(plan.paths) if touched and not done else 0,
         )
 
-    def push(self, root: Path, expected: str = "") -> Pushed:
-        """Push the current branch to its upstream. Never forces and never sets an upstream."""
+    def push(self, root: Path, expected: str = "", checked: str = "") -> Pushed:
+        """Push the current branch to its upstream. Never forces and never sets an upstream.
+        With `checked`, only while this commit still is the last one."""
         current, upstream = together(
             lambda: self.git.run(root, "symbolic-ref", "--quiet", "--short", "HEAD"),
             lambda: self.git.run(
@@ -1333,6 +1397,10 @@ class Engine:
                 f"No upstream branch for {branch}. Publish it once from your Git client, "
                 f"or run git push -u origin {branch}."
             )
+        if checked:
+            head = self.git.run(root, "rev-parse", "HEAD").require().stdout.decode().strip()
+            if head != checked:
+                raise CommitError("New commits since the secret check. Push again.")
         result = self.git.run(root, "push", "--porcelain", timeout=180, prompts=True)
         if result.code:
             detail = result.detail

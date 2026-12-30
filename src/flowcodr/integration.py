@@ -371,7 +371,8 @@ foreach ($entry in $p.entries) {
     payload = {
         "target": arguments[0],
         "working": str(working),
-        "icon": f'"{icon}",0',
+        # a shortcut keeps quotes as part of the path, and Windows then shows an empty page
+        "icon": f"{icon},0",
         "entries": [
             {
                 "path": str(folder / "FlowCodr.lnk"),
@@ -398,6 +399,7 @@ foreach ($entry in $p.entries) {
     if result.returncode:
         detail = result.stderr.decode("utf-8", "replace").strip().splitlines()
         raise OSError(detail[0] if detail else f"PowerShell exited with code {result.returncode}.")
+    _notify_shell()
 
 
 def _remove_folder(folder: Path, names: tuple[str, ...]) -> None:

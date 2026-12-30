@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 )
 from shiboken6 import isValid
 
-from . import cleanup, hazards, helpers, icons
+from . import cleanup, hazards, helpers, icons, leaks
 from .buildmodel import TEST, Report
 from .buildpage import length, state_words
 from .builds import Ticket
@@ -101,10 +101,13 @@ from .helpers import Turn
 from .inspector import Inspector
 from .jobs import Job
 from .keys import PAGE_KEY
+from .leaks import Leak
 from .lookup import source_text
 from .markdown import is_markdown, preview
 from .overview import ChangeCountDelegate, counts_html
 from .patch import Patch, PatchError
+from .pictures import drawn
+from .pictureview import draw_svg
 from .preview import Preview
 from .schedule import same_root
 from .sources import Source, save_patch
@@ -120,6 +123,8 @@ COMPACT_WIDTH = 1100
 SIDEBAR_WIDTH = 300
 # with this many files the list gets its filter
 FILTER_FROM = 9
+# bytes of the pictures that stay ready
+PICTURE_CACHE = 256 * 1024 * 1024
 STAGES = ("review", "applied", "committed", "pushed")
 WORKING = {
     "check": "Checking",
@@ -251,6 +256,9 @@ class ReviewTab(QWidget):
         self._searching = False
         self._applied_at = 0.0
         self._hazards: tuple = ()
+        # what looks like a secret in the patch with this digest, and what the user let pass
+        self._leaks: tuple[str, tuple[Leak, ...]] = ("", ())
+        self._passed: set[str] = set()
         self._build()
         self.host.apply_view_settings(self)
         self.commit_panel.set_message(self.notes.commit if self.notes else "")
@@ -492,7 +500,7 @@ class ReviewTab(QWidget):
         row.addWidget(self.find_text)
         self.find_button = self._tool("search", f"Find in code ({keys['find']})", self.focus_find)
         row.addWidget(self.find_button)
-        self.raw_button = self._tool("markdown", f"Raw Markdown text ({keys['raw_text']})", None)
+        self.raw_button = self._tool("markdown", f"Raw text ({keys['raw_text']})", None)
         self.raw_button.setCheckable(True)
         self.raw_button.toggled.connect(self.host.set_raw_markdown)
         self.raw_button.hide()
@@ -545,6 +553,7 @@ class ReviewTab(QWidget):
         self.diff.layout().removeWidget(self.diff.summary)
         self.diff.visited.connect(self._change_visited)
         self.diff.moved.connect(self.update_next_label)
+        self.diff.picture.page_wanted.connect(self._show_page)
         comparison.addWidget(self._build_file_bar(compare))
         self.compare_stack.addWidget(self.diff)
         self.compare_stack.addWidget(self._build_edit_page())
@@ -1884,6 +1893,7 @@ class ReviewTab(QWidget):
         )
         self._ready_shown = True
         self._look_for_hazards()
+        self._look_for_leaks()
         self.tabs.setCurrentIndex(TAB_COMPARE)
         rows = self._visible_rows()
         item = self.files.topLevelItem(rows[0] if rows else 0)
@@ -2551,11 +2561,9 @@ class ReviewTab(QWidget):
         view, turn = self.view, Turn(shown is not None)
 
         def compared():
-            if isinstance(view, Preview):
-                work = view.comparison(index, encoding)
-            else:
-                work = Comparison.of(view, index, encoding)
-            rendered = helpers.compare(work, turn)
+            rendered = helpers.compare(self._work(view, index, encoding), turn)
+            if rendered.picture is not None:
+                return self._with_pictures(rendered)
             if rendered.formatted is None:
                 return rendered
             return dataclasses.replace(rendered, formatted=decode_images(rendered.formatted))
@@ -2581,6 +2589,46 @@ class ReviewTab(QWidget):
         job.start()
         return job
 
+    @staticmethod
+    def _work(view, index: int, encoding: str) -> Comparison:
+        if isinstance(view, Preview):
+            return view.comparison(index, encoding)
+        return Comparison.of(view, index, encoding)
+
+    @staticmethod
+    def _with_pictures(rendered):
+        picture = drawn(rendered.picture, draw_svg)
+        if picture.before is None and picture.after is None:
+            return dataclasses.replace(rendered, picture=None, remark=picture.problem)
+        return dataclasses.replace(rendered, picture=picture)
+
+    def _show_page(self, page: int):
+        """Another page of a PDF, another size of an icon or another frame."""
+        view, index, encoding = self.view, self._current, self.encoding.currentText()
+        rendered = self.diff.rendered
+        if view is None or index < 0 or rendered.picture is None:
+            return
+
+        def work():
+            wanted = dataclasses.replace(self._work(view, index, encoding), page=page)
+            return drawn(helpers.pictures(wanted), draw_svg)
+
+        job = Job(work, self)
+        self._render_jobs.add(job)
+
+        def finished():
+            if job.abandoned:
+                return
+            self._render_jobs.discard(job)
+            job.deleteLater()
+            if job.error is not None:
+                logging.getLogger("flowcodr").warning("Page %s: %s", page + 1, job.error)
+            elif self.diff.rendered is rendered and self.diff.shows_picture:
+                self.diff.picture.show_pictures(job.value, page)
+
+        job.finished.connect(finished)
+        job.start()
+
     def _image_loader(self):
         """Images of the patch first, then files of the selected repository."""
         return Comparison.of(self.review, self._current, "Auto").picture
@@ -2590,10 +2638,12 @@ class ReviewTab(QWidget):
             self.patch.files[self._current].path
         )
         editing = self._editing is not None
-        available = markdown and (editing or self.diff.rendered.formatted is not None)
-        self.raw_button.setVisible(markdown)
+        picture = not markdown and not editing and self.diff.has_forms
+        available = picture or (markdown and (editing or self.diff.rendered.formatted is not None))
+        self.raw_button.setVisible(markdown or picture)
+        self.raw_button.setIcon(icons.icon("code" if picture else "markdown"))
         self.raw_button.setEnabled(available)
-        self.whitespace_button.setEnabled(not (available and not self.host.raw_markdown) or editing)
+        self.whitespace_button.setEnabled(not self.diff.other_form or editing)
 
     def show_raw_markdown(self, raw: bool):
         with QSignalBlocker(self.raw_button):
@@ -2629,7 +2679,7 @@ class ReviewTab(QWidget):
         wanted, self._pending_line = self._pending_line, None
         if wanted is None:
             return
-        if self.diff.shows_formatted:
+        if self.diff.other_form and self.diff.has_forms:
             self.host.set_raw_markdown(True)
         line, after, column, length = wanted
         self.diff.show_line(line, after, column, length)
@@ -2639,6 +2689,11 @@ class ReviewTab(QWidget):
         if key not in self._render_cache and len(self._render_cache) >= 8:
             self._render_cache.pop(next(iter(self._render_cache)))
         self._render_cache[key] = rendered
+        weights = {k: r.picture.weight for k, r in self._render_cache.items() if r.picture}
+        for old in list(weights):
+            if old == key or sum(weights.values()) <= PICTURE_CACHE:
+                break
+            del self._render_cache[old], weights[old]
 
     def _show_rendered(self, index, rendered, start="first"):
         change = self.patch.files[index]
@@ -3453,7 +3508,7 @@ class ReviewTab(QWidget):
         first = self._hazards[0]
         text = "\n".join(f"{h.path}({h.line}): {h.text}" for h in self._hazards)
         self.diagnostics.appendPlainText(f"\nMay fill the memory while compiling:\n{text}")
-        if self.busy() or not self._ready_shown:
+        if self.busy() or not self._ready_shown or self._open_leaks():
             return
         name = PurePosixPath(first.path).name
         self._status(f"{name}:{first.line} may fill the memory while compiling", "warn")
@@ -3463,6 +3518,126 @@ class ReviewTab(QWidget):
             self.copy_for_agent,
             f"Copy the table with its code ({self.host.KEYS['agent']})",
         )
+
+    # secrets
+
+    def _search_patch(self):
+        """A search through the new lines of the patch, for a job."""
+        review, ignored = self.review, frozenset(self.host.ignored_secrets)
+        after = {state.path: state.content for state in review.after}
+        return lambda: (review.patch.digest, leaks.in_patch(review.patch, after, ignored))
+
+    def _open_leaks(self, found=None) -> tuple[Leak, ...]:
+        """Findings nobody has decided about yet."""
+        if found is None:
+            known = self.patch is not None and self._leaks[0] == self.patch.digest
+            found = self._leaks[1] if known else ()
+        decided = self._passed | self.host.ignored_secrets
+        return tuple(leak for leak in found if leak.mark not in decided)
+
+    def _look_for_leaks(self):
+        """Point out secrets while the patch is reviewed, long before anything is committed."""
+        if not self.host.option("check_secrets"):
+            return
+        review = self.review
+        job = Job(self._search_patch(), self)
+        self._render_jobs.add(job)
+
+        def finished():
+            if job.abandoned:
+                return
+            self._render_jobs.discard(job)
+            job.deleteLater()
+            if job.error is not None:
+                logging.getLogger("flowcodr").warning("Secret check: %s", job.error)
+            elif self.patch is not None and job.value[0] == self.patch.digest:
+                self._leaks = job.value
+                if self.review is review and not self._applied:
+                    self._show_leaks()
+
+        job.finished.connect(finished)
+        job.start()
+
+    def _show_leaks(self):
+        found = self._open_leaks()
+        if not found:
+            return
+        listing = "\n".join(f"{leak.place}: {leak.kind} {leak.shown}" for leak in found)
+        self.diagnostics.appendPlainText(f"\nPossible secrets:\n{listing}")
+        if self.busy() or not self._ready_shown:
+            return
+        first = found[0]
+        name = PurePosixPath(first.path).name
+        place = f"{name}:{first.line}" if first.line else name
+        more = f" and {len(found) - 1} more" if len(found) > 1 else ""
+        self._status(f"Possible secret in {place}{more}", "warn")
+        self.status.offer("search", "Show", lambda: self.show_leak(first), first.kind)
+
+    def show_leak(self, leak: Leak):
+        if leak.line:
+            self.show_line(leak.path, leak.line)
+        elif (index := self.index_of(leak.path)) >= 0:
+            self._select_file(index)
+
+    def _after_secret_check(self, kind: str, search, proceed) -> bool:
+        """Go on with `proceed` once nothing looks like a secret, or the user says so."""
+        if not self.host.option("check_secrets"):
+            return proceed()
+
+        def failed(error):
+            logging.getLogger("flowcodr").warning("Secret check: %s", error)
+            self._ask_about_leaks(kind, (), proceed, str(error).splitlines()[0])
+
+        return self._run(
+            "Checking for secrets…",
+            search,
+            lambda found: self._ask_about_leaks(kind, found, proceed),
+            failed,
+            root=self.review.repo.root if self.review else self.repos.currentData(),
+        )
+
+    def _ask_about_leaks(self, kind: str, found, proceed, problem: str = "") -> bool:
+        """Every finding is asked about once per patch."""
+        found = self._open_leaks(found)
+        if not found and not problem:
+            self._asking = False
+            return proceed()
+        if self.host.asking:
+            # another patch is asking right now
+            self._asking = True
+            QTimer.singleShot(
+                100,
+                self,
+                lambda: self._asking and self._ask_about_leaks(kind, found, proceed, problem),
+            )
+            return True
+        self._asking = True
+        try:
+            accepted = self.host.ask_about_leaks(self, kind, found, problem)
+        finally:
+            self._asking = False
+        if not accepted:
+            self._status(f"{kind.capitalize()} cancelled, possible secret", "warn")
+            self._chain_end(False)
+            return False
+        self._passed |= {leak.mark for leak in found}
+        return proceed()
+
+    def _check_patch_secrets(self, chain: bool | None, proceed) -> bool:
+        """Ask before the apply when the commit is made in another program, which asks nobody."""
+        if chain is None:
+            chain = self.host.option("commit_after_apply") and not self.commits_elsewhere()
+        if chain or not self.host.option("check_secrets"):
+            return proceed()
+        if self._leaks[0] == self.review.patch.digest:
+            return self._ask_about_leaks("apply", self._leaks[1], proceed)
+
+        def found(result):
+            self._leaks = result
+            return result[1]
+
+        search = self._search_patch()
+        return self._after_secret_check("apply", lambda: found(search()), proceed)
 
     def can_test(self) -> bool:
         """Whether the files of the patch can be compiled in a copy of the repository."""
@@ -3747,7 +3922,10 @@ class ReviewTab(QWidget):
             self._status("Repository changed, check required", "warn")
             return False
         self.needs_new_review = False
-        return self._with_update_check("apply", lambda held: self._test_first(chain, held))
+        return self._check_patch_secrets(
+            chain,
+            lambda: self._with_update_check("apply", lambda held: self._test_first(chain, held)),
+        )
 
     def _apply_reviewed(self, chain: bool | None, held: str):
         if self.busy() or not self.review or not self.ack.isChecked():
@@ -3875,7 +4053,7 @@ class ReviewTab(QWidget):
         review, engine, root = self.review, self.engine, self.review.repo.root
         self._begin("commit")
 
-        def planned(plan: CommitPlan):
+        def planned(plan: CommitPlan, checked: bool = False):
             self._plan = plan
             self._show_commit_files(plan)
             self.commit_panel.set_target(self._target_name(), plan.branch, plan.upstream)
@@ -3895,11 +4073,19 @@ class ReviewTab(QWidget):
                 self._chain_end(False)
                 self.look_outside(force=True)
                 return
+            if not checked:
+                ignored = frozenset(self.host.ignored_secrets)
+                self._after_secret_check(
+                    "commit",
+                    lambda: engine.leaks_in_commit(plan, text, ignored),
+                    lambda: planned(plan, True),
+                )
+                return
             self.commit_panel.show_problem("\n".join(plan.warnings), "warn")
             if plan.warnings and self.host.asking:
                 # another patch of Patch all is asking right now
                 self._asking = True
-                QTimer.singleShot(100, self, lambda: self._asking and planned(plan))
+                QTimer.singleShot(100, self, lambda: self._asking and planned(plan, True))
                 return
             self._asking = False
             if plan.warnings and not self._confirm_commit(plan):
@@ -4099,17 +4285,29 @@ class ReviewTab(QWidget):
             self._status(str(error).splitlines()[0], "error")
             self._chain_end(False)
 
-        return self._run(
-            f"Pushing {self._commit.branch} to {self._plan.upstream}…"
-            if self._plan and self._plan.upstream
-            else f"Pushing {self._commit.branch}…",
-            lambda: engine.push(root, branch),
-            pushed,
-            failed,
-            kind="write",
-            root=root,
-            files=False,
-        )
+        ignored = frozenset(self.host.ignored_secrets)
+        # the commit that was checked is the one that is pushed
+        head: list[str] = []
+
+        def search():
+            checked, found = engine.leaks_in_push(root, branch, ignored)
+            head[:] = [checked]
+            return found
+
+        def send():
+            return self._run(
+                f"Pushing {self._commit.branch} to {self._plan.upstream}…"
+                if self._plan and self._plan.upstream
+                else f"Pushing {self._commit.branch}…",
+                lambda: engine.push(root, branch, *head),
+                pushed,
+                failed,
+                kind="write",
+                root=root,
+                files=False,
+            )
+
+        return self._after_secret_check("push", search, send)
 
     def _chain_end(self, success: bool):
         self._chain = False

@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.2.0 (2026-12-30)
+
+### Added
+
+- Pictures and PDF files are shown, before and after with a slider or side by side, with zoom, size and format. Works for PNG, JPEG, GIF, BMP, ICO, SVG, WebP, AVIF, TIFF, TGA, DDS, BLP, PSD, PDF and more
+- **Secret check** looks for keys, tokens and passwords in new lines. It points them out during the review and asks before a commit and before a push, also for commits from other programs. **Settings**, **Commit** switches it off
+
+### Fixed
+
+- The Start menu and the search of Windows showed an empty page instead of the icon. Run `Setup-Windows.cmd` once to fix the shortcut
+
 ## 2.1.0 (2026-12-29)
 
 ### Added

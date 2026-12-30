@@ -20,6 +20,7 @@ flowchart LR
 | `git`, `engine`, `updates` | Git processes, checks, preview, apply, commit, push, undo, fast-forward |
 | `preview` | Patches that do not fit: whole files from the bundle, the history or the working files |
 | `symbols`, `lookup`, `glance` | Scopes, declarations and references without a compiler |
+| `pictures`, `leaks` | Pictures and PDF pages as pixels, secrets in new lines |
 | `cleanup`, `edits` | Removing new comments, changing the result of a patch |
 | `toolchain`, `solution`, `vcxproj`, `catalog` | Visual Studio installations, `.sln` and `.slnx`, reading and changing projects, every project setting |
 | `testcopy` | The copy of a repository that a patch is compiled in |
@@ -30,12 +31,12 @@ flowchart LR
 | `diff`, `comparison`, `markdown`, `helpers` | Aligned lines, colors, formatted Markdown, helper processes |
 | `cancel`, `schedule`, `keys`, `util` | Cancelling, which jobs may run together, hotkeys |
 | `theme`, `appearance`, `icons` | Colors of both themes, the choice of the system, SVG icons |
-| `widgets`, `overview`, `formatted`, `hover`, `inspector`, `popups`, `components` | Parts of the window |
+| `widgets`, `overview`, `formatted`, `pictureview`, `hover`, `inspector`, `popups`, `components` | Parts of the window |
 | `review`, `codetools` | One patch tab |
 | `builds`, `buildpage`, `buildview`, `buildsetup`, `projectpage` | Build queue, build view and its pages |
 | `window`, `dialogs`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
 
-The first eleven rows and `cancel`, `schedule`, `keys` and `util` import no Qt widgets.
+The first twelve rows and `cancel`, `schedule`, `keys` and `util` import no Qt widgets.
 
 ## A patch in a tab
 
@@ -59,6 +60,12 @@ Work runs in a `Job`, a thread with a cancel token. `Git.run` registers its proc
 After a write, the other tabs of the repository check again. Review marks stay when every file is as reviewed or as an earlier patch from this window left it. Patch all runs one lane per repository, up to eight at a time.
 
 Reads are cancelled when a tab closes. Writes are never cancelled, and the window waits for them.
+
+## Secrets
+
+`leaks.RULES` holds the known formats. `_likely` decides about values that only their name gives away. `Leak` has a masked value and a fingerprint, never the value itself.
+
+`ReviewTab._after_secret_check` runs a search as a job and goes on when nothing is found or the user agrees. `Engine.leaks_in_commit` reads the diff against `HEAD`, `Engine.leaks_in_push` the patches of all commits the upstream lacks. `Engine.push` gets the commit that was searched and refuses any other.
 
 ## Builds
 
@@ -89,6 +96,7 @@ A Python project is a `Solution` whose modes are its steps. `PythonBuilder` repl
 ## A window that never waits
 
 - Comparisons run in helper processes, because a busy Python thread makes the window stutter. If they end, the same function runs in a thread.
+- Pictures are read in the helper processes too. If one ends over a broken file, the window does not open that file again.
 - Editors color only the lines on screen.
 - `MainWindow.writer` saves settings and history on one thread.
 - `engine.together` asks Git independent questions at the same time.

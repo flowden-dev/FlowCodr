@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from .diff import MAX_SYNTAX_BYTES, Line, Part, Rendered, render, render_parts
 from .engine import FileState, repository_image
 from .markdown import compare, is_markdown
+from .pictures import Pictures, is_picture, load_pair
 from .symbols import family, outline
 
 IMAGE_SUFFIXES = (".png", ".jpg", ".jpeg", ".gif", ".bmp", ".svg", ".webp", ".ico")
@@ -27,6 +28,9 @@ class Comparison:
     pictures: dict[bool, dict[str, bytes | None]] = field(default_factory=dict)
     # instead of whole files, when only the patch itself is known
     parts: tuple[Part, ...] | None = None
+    # of a picture. Off after a helper crashed over it
+    page: int = 0
+    draws: bool = True
 
     @classmethod
     def of(cls, review, index: int, encoding: str) -> Comparison:
@@ -57,6 +61,8 @@ def compared(work: Comparison) -> Rendered:
     if work.parts is not None:
         return render_parts(work.parts, work.path, work.encoding)
     rendered = render(work.before, work.after, work.path, work.encoding)
+    if is_picture(work.path):
+        return _with_picture(rendered, pictures_of(work))
     if not is_markdown(work.path):
         old = work.before.path or work.path
         return replace(rendered, outlines=outlines(rendered, old, work.path))
@@ -66,6 +72,21 @@ def compared(work: Comparison) -> Rendered:
         logging.getLogger("flowcodr").warning("Formatted view of %s: %s", work.path, exc)
         content = None
     return replace(rendered, formatted=content)
+
+
+def pictures_of(work: Comparison) -> Pictures | None:
+    if not work.draws:
+        return Pictures(None, None, problem="Picture could not be read")
+    paths = (work.before.path or work.path, work.after.path or work.path)
+    return load_pair(work.before.content, work.after.content, paths, work.page)
+
+
+def _with_picture(rendered: Rendered, pictures: Pictures | None) -> Rendered:
+    if pictures is None:
+        return rendered
+    if pictures.before is None and pictures.after is None:
+        return replace(rendered, remark=pictures.problem)
+    return replace(rendered, picture=pictures)
 
 
 def outlines(rendered: Rendered, before: str, after: str) -> tuple[tuple, tuple]:

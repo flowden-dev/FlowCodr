@@ -90,7 +90,7 @@ def shortcut_columns():
         ("search", "Find in code", KEYS["find"]),
         ("filter", "Filter files", KEYS["goto_file"]),
         ("pilcrow", "Show spaces and tabs", KEYS["whitespace"]),
-        ("markdown", "Raw Markdown text", KEYS["raw_text"]),
+        ("markdown", "Raw text", KEYS["raw_text"]),
     )
     code = (
         ("declaration", "Show declaration", KEYS["declaration"]),

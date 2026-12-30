@@ -88,6 +88,37 @@ def test_registry_install_change_and_remove_use_isolated_owned_keys(tmp_path, is
     assert target.is_dir()
 
 
+def test_the_start_menu_shortcut_has_an_icon(tmp_path, isolated):
+    import ctypes
+    import subprocess
+    from ctypes import wintypes
+
+    assert integration.install_menu(tmp_path / "with space", ("files",)).warnings == ()
+    link = integration.shortcut_directory() / "FlowCodr.lnk"
+    script = "(New-Object -ComObject WScript.Shell).CreateShortcut($env:LINK).IconLocation"
+    result = subprocess.run(
+        ["powershell", "-NoProfile", "-Command", script],
+        env={**os.environ, "LINK": str(link)},
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    path, _, number = result.stdout.strip().rpartition(",")
+    extract = ctypes.windll.shell32.ExtractIconExW
+    extract.argtypes = [
+        wintypes.LPCWSTR,
+        ctypes.c_int,
+        ctypes.POINTER(wintypes.HICON),
+        ctypes.POINTER(wintypes.HICON),
+        wintypes.UINT,
+    ]
+    large, small = wintypes.HICON(), wintypes.HICON()
+    assert extract(path, int(number), ctypes.byref(large), ctypes.byref(small), 1) in (1, 2)
+    for icon in (large, small):
+        assert icon.value
+        ctypes.windll.user32.DestroyIcon(icon)
+
+
 def test_windows_quote_roundtrip():
     import ctypes
     from ctypes import wintypes

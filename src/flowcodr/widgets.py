@@ -35,6 +35,7 @@ from .components import IconLabel
 from .diff import Line, Rendered, character_index, utf16_length
 from .formatted import FormattedView
 from .overview import OVERVIEW_WIDTH, ChangeOverview, OverviewData
+from .pictureview import PictureView
 from .symbols import Scope, chain
 from .theme import MONO_FAMILY, C, shown, theme
 
@@ -722,6 +723,8 @@ class DiffView(QWidget):
         column.addStretch()
         self.panes.addWidget(self.placeholder)
         self.panes.addWidget(self._build_formatted())
+        self.picture = PictureView(self.panes)
+        self.panes.addWidget(self.picture)
         layout.addWidget(self.panes, 1)
         self.note = QLabel("Open a patch to review its changes.")
         self.note.setObjectName("diffNote")
@@ -786,10 +789,27 @@ class DiffView(QWidget):
         return self.rendered.formatted is not None and not self.raw_text
 
     @property
+    def other_form(self) -> bool:
+        """Whether something else than the lines of the file is on screen."""
+        return self.shows_formatted or self.shows_picture
+
+    @property
+    def has_forms(self) -> bool:
+        """Whether the file can be read as text and in another form."""
+        shown = self.rendered
+        return shown.formatted is not None or (shown.picture is not None and not shown.limited)
+
+    @property
+    def shows_picture(self) -> bool:
+        return self.rendered.picture is not None and (self.rendered.limited or not self.raw_text)
+
+    @property
     def changes(self) -> tuple[int, ...]:
         """First rows of the changes in the visible form of the file."""
         if self.shows_formatted:
             return tuple(start for start, _ in self.rendered.formatted.changes)
+        if self.shows_picture:
+            return ()
         return self.rendered.changes
 
     def change_lines(self) -> list[tuple[set[int], set[int]]]:
@@ -823,6 +843,14 @@ class DiffView(QWidget):
             return set(visited)
         old, index = self.change_lines(), self.change_index
         self.raw_text = raw
+        if self.rendered.picture is not None and self.has_forms:
+            self._show_form()
+            self.change_index = 0 if self.changes else -1
+            if self.changes:
+                self._jump_to(0)
+            else:
+                self._update_change_count()
+            return set()
         if self.rendered.formatted is None:
             return set(visited)
         new = self.change_lines()
@@ -859,6 +887,12 @@ class DiffView(QWidget):
             self.formatted_labels[1].setVisible(not content.single or self.rendered_after)
             self._show_remark(content.note)
             self.panes.setCurrentIndex(2)
+        elif self.shows_picture:
+            if self._stale:
+                self.picture.show_pictures(self.rendered.picture)
+                self._stale = False
+            self._show_remark(self.rendered.picture.problem)
+            self.panes.setCurrentIndex(3)
         else:
             self._show_remark(self.rendered.remark)
             self.panes.setCurrentIndex(0)
@@ -998,6 +1032,8 @@ class DiffView(QWidget):
         if empty:
             self.placeholder_text.setText(rendered.note)
         self._stale = True
+        if not self.shows_picture:
+            self.picture.clear()
         if empty:
             self.panes.setCurrentIndex(1)
         else:

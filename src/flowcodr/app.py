@@ -214,8 +214,9 @@ def main(argv=None) -> int:
         logging.getLogger("flowcodr").setLevel(logging.WARNING)
         initial = [str(Path(p).resolve()) for p in args.paths[:MAX_PATHS]]
         if test_dir:
-            from .smoke import fixture
+            from .smoke import check_pictures, fixture
 
+            check_pictures()
             repo, patch = fixture(Path(test_dir.name))
             store.remember(repo)
             initial = [str(patch)]

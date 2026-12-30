@@ -19,6 +19,8 @@ What FlowCodr checks, what it refuses, and what it never does.
 - A push is a plain `git push` to the existing upstream. It is never forced.
 - An update is a fast-forward to the commit you were shown. It is refused if it would replace a file you changed, an untracked or an ignored one.
 - There is no reset, stash, merge, rebase or amend.
+- New lines are searched for keys and passwords before a commit and before a push. If the search fails, you are asked as well. The push sends exactly the commit that was searched, or stops.
+- A found value is never saved or written to the log. For ignored ones a SHA-256 fingerprint is kept.
 - The server is asked with `git ls-remote`, for the repository of an open patch only. You can switch this off per repository.
 
 ## Builds
@@ -53,6 +55,8 @@ These are refused with a message:
 | One file / all files of a patch | 32 MiB / 256 MiB |
 | Comparison as text | 2 MiB, 20,000 lines |
 | Formatted Markdown | 512 KiB, 6,000 lines |
+| Picture | 67 megapixels, shown with up to 4,096 pixels per side |
+| Secret check of a push | 128 MiB of changes |
 | Open patches, patches in a ZIP | 30 |
 | Saved repositories | 50 |
 | Applied patches in the history | 5,000 |
@@ -62,5 +66,7 @@ These are refused with a message:
 ## What cannot be guaranteed
 
 The app lock coordinates FlowCodr with itself. Another program can still write a file in the moment Git does. The check afterwards notices this, and the recovery ZIP has the original. FlowCodr then leaves the file alone, because it may hold newer work.
+
+The secret check knows formats and typical names. It misses passwords that look like ordinary words, values that are encoded or put together from parts, and secrets inside pictures and archives. A push from another program is not checked, and binary files are only searched before they are committed here.
 
 A patch that fits and compiles can still be wrong. Review it.

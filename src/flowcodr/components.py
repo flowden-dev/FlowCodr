@@ -55,6 +55,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
+from .pictures import is_picture
 from .theme import DARK, MONO_FAMILY, RESOURCES, UI_FAMILY, C, shown
 
 ROLE_INDEX = Qt.ItemDataRole.UserRole
@@ -93,7 +94,7 @@ _TAGS = (
     ((".hlsl", ".glsl", ".fx", ".shader", ".vert", ".frag"), "GPU", "#ff8fa8"),
     ((".bat", ".cmd", ".ps1", ".psm1", ".sh"), "SH", "#3ddc97"),
     ((".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".scss"), "WEB", "#ff8fa8"),
-    ((".rc", ".def", ".ico", ".png", ".jpg", ".jpeg", ".bmp", ".svg", ".ttf"), "RES", "#e9c46a"),
+    ((".rc", ".def", ".ttf"), "RES", "#e9c46a"),
     ((".md", ".rst", ".txt", ".adoc"), "DOC", DARK["DIM"]),
     (
         (".json", ".yml", ".yaml", ".toml", ".ini", ".cfg", ".xml", ".editorconfig", ".lock"),
@@ -101,6 +102,7 @@ _TAGS = (
         DARK["DIM"],
     ),
 )
+_PICTURE = ("IMG", "#e9c46a")
 _NAMED = {
     "cmakelists.txt": ("CMK", "#4fd1c5"),
     ".gitignore": ("GIT", DARK["DIM"]),
@@ -145,6 +147,8 @@ def file_tag(path: str, binary: bool = False) -> tuple[str, str]:
     for suffixes, label, color in _TAGS:
         if suffix in suffixes:
             return label, color
+    if is_picture(name):
+        return ("PDF" if suffix == ".pdf" else _PICTURE[0]), _PICTURE[1]
     if binary:
         return "BIN", C.FAINT
     return (suffix[1:4].upper() or "—"), DARK["FAINT"]

@@ -30,6 +30,10 @@ def main():
         str(root / "src"),
         "--collect-all",
         "pygments",
+        "--collect-all",
+        "pypdfium2",
+        "--collect-all",
+        "pypdfium2_raw",
         "--collect-data",
         "flowcodr",
         "--add-data",
@@ -50,6 +54,8 @@ def main():
         "pyinstaller",
         "shiboken6",
         "PySide6-Essentials",
+        "Pillow",
+        "pypdfium2",
     ):
         metadata = distribution(package)
         for file in metadata.files or []:

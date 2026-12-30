@@ -1,6 +1,6 @@
 # User guide
 
-[Open](#open-patches) · [Review](#review) · [Names](#look-up-names) · [Comments](#comments) · [Edit](#edit-a-patch) · [Apply](#apply-commit-and-push) · [Builds](#builds) · [Projects](#project-settings) · [Build guard](#build-guard) · [History](#history) · [Settings](#settings)
+[Open](#open-patches) · [Review](#review) · [Pictures](#pictures) · [Names](#look-up-names) · [Comments](#comments) · [Edit](#edit-a-patch) · [Apply](#apply-commit-and-push) · [Secrets](#secret-check) · [Builds](#builds) · [Projects](#project-settings) · [Build guard](#build-guard) · [History](#history) · [Settings](#settings)
 
 ## Open patches
 
@@ -23,6 +23,22 @@ Markdown opens formatted, with the changes marked. <kbd>Alt</kbd>+<kbd>M</kbd> s
 ![A README shown formatted, before and after the patch](images/markdown.png)
 
 You can read every patch, also one that is applied already or fits no repository. The whole files then come from the Git history, your working files or the ZIP. If a file changed again after the patch, FlowCodr finds the commit that has the patch and shows the code as it was there.
+
+## Pictures
+
+Pictures and PDF files are shown instead of their bytes. Drag the slider to compare both versions, or put them side by side. An enlarged version covers the old one, so you see the same place on both sides.
+
+![A changed texture with the slider between before and after](images/pictures.png)
+
+| What you want | How |
+| --- | --- |
+| Zoom | Mouse wheel, <kbd>+</kbd> and <kbd>-</kbd> |
+| Real size | <kbd>1</kbd> or double click |
+| Fit | <kbd>0</kbd> or double click |
+| Move the slider | Drag, or <kbd>←</kbd> <kbd>→</kbd> |
+| Other pages of a PDF or TIFF, sizes of an icon, frames of a GIF | Arrows above the picture |
+
+These formats work: PNG, JPEG, GIF, BMP, ICO, CUR, ICNS, SVG, WebP, AVIF, TIFF, TGA, DDS (BC1 to BC7), BLP, PSD, PCX, QOI, SGI, JPEG 2000, PPM, XBM, XPM and PDF. The line above the picture has the size and format, its tooltip the number of mipmaps, pages or sizes. **Same pixels** means that only other data in the file changed. An SVG also has its text, <kbd>Alt</kbd>+<kbd>M</kbd> switches to it.
 
 ## Look up names
 
@@ -71,6 +87,24 @@ The main button does what you chose in **Settings → Commit**. The arrow beside
 **Patch all** (<kbd>F3</kbd>) handles every open patch, up to eight repositories at a time. A problem stops the later patches for the same repository only. Afterwards each repository is built once and the window closes, unless something failed or a report has a required to-do.
 
 When a patch does not fit, **Copy for Claude** copies the error, the part that fails and your current code. For any other problem, copy the output and press <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>A</kbd>. Your user name and folders are left out of these messages.
+
+## Secret check
+
+FlowCodr looks for keys, tokens and passwords in new lines. A finding is in the status bar as soon as a patch is open, and **Show** goes to its line.
+
+![The question before a commit with a possible password](images/secrets.png)
+
+You are asked before anything gets out:
+
+| Step | What is checked |
+| --- | --- |
+| Apply | The patch, when you commit in another program |
+| Commit | The files as they are now, and the commit message |
+| Push | Every commit the server does not have, also those from other programs |
+
+**Ignore** is for values that are no secret. FlowCodr then never asks about them again. Only a fingerprint is saved, and **Settings**, **Commit** clears the list.
+
+Known formats are recognized reliably, for example keys of GitHub, AWS, Google, OpenAI, Anthropic, Stripe, Slack and Discord, private keys and key files. A password is a guess from its name and its characters, so some are missed. If a real secret was pushed, replace it at the service that issued it. Deleting the line is not enough.
 
 ## Builds
 
@@ -142,7 +176,7 @@ A single file with a huge table can make the compiler fill all memory. Every bui
 | Page | What is there |
 | --- | --- |
 | General | Theme (system, dark, light), Git, code font, editor |
-| Commit | What follows a review and an apply |
+| Commit | What follows a review and an apply, secret check |
 | Build | Which repositories test and build their patches, memory limit, compilers at once, MSBuild, variables for every build, folder of the test copies |
 | Code-Patcher | How reports are used |
 | Repositories | Update check and **Only apply** per repository |

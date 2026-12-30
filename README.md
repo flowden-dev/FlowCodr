@@ -20,6 +20,8 @@
 FlowCodr is a Windows app for code changes that arrive as patches, for example from Claude or another AI agent. Open one and it finds the repository, shows every change, compiles the result with Visual Studio, and then applies, commits and pushes it.
 
 - **Review** side by side with colors, search, and a card that explains any name you hover
+- **Pictures and PDFs** before and after with a slider, also DDS, TGA and PSD
+- **Secret check** that asks before a key or password is committed or pushed
 - **Test build** in a copy of your repository, before anything in it changes
 - **One click** for apply, commit and push, or for every open patch at once
 - **Visual Studio builds** with your own configurations for every step, the full log and all project settings

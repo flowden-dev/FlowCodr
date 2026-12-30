@@ -23,6 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from cpp_project import install_studio, project_text, solution_text
+from picture_samples import badge, saved
 from PySide6.QtCore import QPoint, QRectF, Qt
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import QApplication
@@ -32,13 +33,18 @@ from flowcodr.app import configure
 from flowcodr.buildmodel import Setup
 from flowcodr.buildpage import PAGE_OUTPUT, PAGE_PROJECT, PAGE_SETUP
 from flowcodr.components import ROLE_LABEL, mono
-from flowcodr.dialogs import SettingsDialog
+from flowcodr.dialogs import LeakDialog, SettingsDialog
 from flowcodr.history import HistoryDialog
 from flowcodr.storage import HistoryEntry, Store
 from flowcodr.theme import C
 from flowcodr.vcxproj import SETTINGS
 from flowcodr.window import TAB_NOTES, MainWindow
 
+SERVER = """[server]
+host = stats.internal
+port = 3306
+user = hud
+"""
 FILES = {
     "src/ring_buffer.hpp": """#pragma once
 
@@ -768,6 +774,34 @@ class Stage:
         self.save("light.png")
         self.app._appearance.choose("dark")
 
+    def pictures(self):
+        """A changed texture, and a patch with a password in it."""
+        window = self.window
+        repo = make_repo(self.folder / "dev", "hud-textures", {"config/server.ini": SERVER})
+        texture = repo / "textures/badge.dds"
+        texture.parent.mkdir()
+        texture.write_bytes(saved(badge(256), "DDS", pixel_format="DXT5"))
+        git(repo, "add", ".")
+        git(repo, "commit", "-qm", "Add the badge")
+        texture.write_bytes(saved(badge(512, "#f5b84d", True), "DDS", pixel_format="DXT5"))
+        # put together here, so that no scanner reports this file
+        text = SERVER.replace("user = hud", "user = hud\npassword = " + "mV7" + "tQ2xk9")
+        (repo / "config/server.ini").write_bytes(text.encode())
+        patch = self.folder / "new-badge.patch"
+        patch.write_bytes(git(repo, "diff", "--binary"))
+        git(repo, "checkout", "--", ".")
+        self.store.remember(repo)
+        (tab,) = self.open(patch, 1)
+        self.show_file(tab, "badge.dds")
+        tab.diff.picture.canvas.split = 0.42
+        tab.diff.picture.canvas.update()
+        self.save("pictures.png")
+        dialog = LeakDialog(window, tab.title(), "commit", tab._leaks[1])
+        dialog.show()
+        self.save("secrets.png", dialog)
+        dialog.close()
+        window.close_tab(tab)
+
     def dialogs(self):
         window = self.window
         settings = SettingsDialog(window, "Commit")
@@ -820,6 +854,7 @@ def main() -> int:
         stage.idle()
         stage.review()
         stage.builds()
+        stage.pictures()
         stage.dialogs()
         stage.light()
         stage.close()

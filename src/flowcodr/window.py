@@ -96,7 +96,14 @@ OPEN_PAUSE = 25
 # patches of Patch all that run at the same time
 BATCH_LANES = 8
 RAIL_WIDTH = 48
-REPORT_OPTIONS = (("use_reports", True), ("stay_for_notes", True), ("use_changed_files", True))
+# only in the settings
+MORE_OPTIONS = (
+    ("use_reports", True),
+    ("stay_for_notes", True),
+    ("use_changed_files", True),
+    ("check_secrets", True),
+)
+IGNORED_SECRETS = 2000
 
 
 @dataclass
@@ -132,7 +139,8 @@ class MainWindow(QMainWindow):
         self.raw_markdown = False
         self._closing_done = False
         self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
-        self._options |= {key: store.get(key, default) is True for key, default in REPORT_OPTIONS}
+        self._options |= {key: store.get(key, default) is True for key, default in MORE_OPTIONS}
+        self.ignored_secrets = self._read_ignored()
         self._places = places if isinstance(places := store.get("places", {}), dict) else {}
         self._elsewhere = self._read_paths("commit_elsewhere")
         self._unchecked = self._read_paths("skip_update_check")
@@ -392,7 +400,7 @@ class MainWindow(QMainWindow):
                 lambda: self.set_whitespace(not self.store.get("show_whitespace", False)),
             ),
             (
-                "Raw Markdown text",
+                "Raw text",
                 KEYS["raw_text"],
                 lambda: self.set_raw_markdown(not self.raw_markdown),
             ),
@@ -995,6 +1003,35 @@ class MainWindow(QMainWindow):
     def repository_updated(self, tab, state: UpdateState):
         self.store_update_state(state.installed())
         self._repository_written(tab, str(state.root))
+
+    def _read_ignored(self) -> set[str]:
+        saved = self.store.get("ignored_secrets", [])
+        return (
+            {mark for mark in saved if isinstance(mark, str)} if isinstance(saved, list) else set()
+        )
+
+    def ignore_secret(self, mark: str):
+        """Remember a finding as no secret. Only its fingerprint is saved."""
+        self.ignored_secrets.add(mark)
+        kept = sorted(self.ignored_secrets)[:IGNORED_SECRETS]
+        self.save(lambda: self.store.set("ignored_secrets", kept))
+
+    def ask_about_leaks(self, tab, kind: str, leaks, problem: str) -> bool:
+        """Whether to go on although something looks like a secret."""
+        from .dialogs import LeakDialog
+
+        dialog = LeakDialog(self, tab.title(), kind, leaks, problem)
+        self.asking = True
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            self.asking = False
+        place = dialog.place
+        dialog.deleteLater()
+        if place is not None:
+            self.select_tab(tab)
+            tab.show_leak(place)
+        return accepted
 
     def ask_update(self, kind: str, items: list) -> tuple[str, bool]:
         """The user's choice (update, skip, retry or cancel), and whether to stop checking."""
@@ -2254,7 +2291,8 @@ class MainWindow(QMainWindow):
                 action.setChecked(self._options[key])
                 action.blockSignals(False)
             bundled = self.option("use_changed_files")
-            for key, default in REPORT_OPTIONS:
+            self.ignored_secrets = self._read_ignored()
+            for key, default in MORE_OPTIONS:
                 self._options[key] = values.get(key, default) is True
             self._apply_theme()
             self._apply_code_font()

@@ -16,7 +16,7 @@ SMALL = (16, 20, 24, 32)
 LARGE = (40, 48, 64, 128, 256)
 
 
-def render(source: Path, size: int) -> bytes:
+def draw(source: Path, size: int) -> QImage:
     renderer = QSvgRenderer(QByteArray(source.read_bytes()))
     image = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
     image.fill(0)
@@ -24,27 +24,49 @@ def render(source: Path, size: int) -> bytes:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     renderer.render(painter, QRectF(0, 0, size, size))
     painter.end()
+    return image.convertToFormat(QImage.Format.Format_ARGB32)
+
+
+def png(image: QImage) -> bytes:
     data = QByteArray()
     buffer = QBuffer(data)
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    image.convertToFormat(QImage.Format.Format_ARGB32).save(buffer, "PNG")
+    image.save(buffer, "PNG")
     return bytes(data)
+
+
+def bitmap(image: QImage) -> bytes:
+    """The plain form of an icon. Parts of Windows only read PNG for the size of 256."""
+    size = image.width()
+    pixels, masks = b"", b""
+    for y in range(size - 1, -1, -1):
+        row = bytes(image.constScanLine(y))
+        pixels += row
+        bits = "".join("0" if alpha else "1" for alpha in row[3::4]).ljust(
+            (size + 31) // 32 * 32, "0"
+        )
+        masks += int(bits, 2).to_bytes(len(bits) // 8, "big")
+    header = struct.pack(
+        "<IiiHHIIiiII", 40, size, size * 2, 1, 32, 0, len(pixels + masks), 0, 0, 0, 0
+    )
+    return header + pixels + masks
 
 
 def main() -> int:
     QGuiApplication(sys.argv[:1])
-    images = [(s, render(RESOURCES / "app-small.svg", s)) for s in SMALL]
-    images += [(s, render(RESOURCES / "app.svg", s)) for s in LARGE]
+    images = [(s, draw(RESOURCES / "app-small.svg", s)) for s in SMALL]
+    images += [(s, draw(RESOURCES / "app.svg", s)) for s in LARGE]
     header = struct.pack("<HHH", 0, 1, len(images))
     offset = len(header) + 16 * len(images)
     entries, payload = b"", b""
-    for size, png in images:
+    for size, image in images:
         side = 0 if size >= 256 else size
-        entries += struct.pack("<BBBBHHII", side, side, 0, 0, 1, 32, len(png), offset)
-        offset += len(png)
-        payload += png
+        data = bitmap(image) if side else png(image)
+        entries += struct.pack("<BBBBHHII", side, side, 0, 0, 1, 32, len(data), offset)
+        offset += len(data)
+        payload += data
     (RESOURCES / "app.ico").write_bytes(header + entries + payload)
-    (RESOURCES / "app.png").write_bytes(render(RESOURCES / "app.svg", 256))
+    (RESOURCES / "app.png").write_bytes(png(draw(RESOURCES / "app.svg", 256)))
     print("Rendered app.ico and app.png")
     return 0
 

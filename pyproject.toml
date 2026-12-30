@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowcodr"
-version = "2.1.0"
+version = "2.2.0"
 description = "Review patches, test them with Visual Studio, then apply, commit and push them from one window."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "MIT"
 authors = [{name = "FlowCodr contributors"}]
-dependencies = ["PySide6-Essentials==6.8.3", "Pygments==2.21.0", "markdown-it-py==4.4.0"]
+dependencies = ["PySide6-Essentials==6.8.3", "Pygments==2.21.0", "markdown-it-py==4.4.0", "Pillow==13.0.0", "pypdfium2==5.16.1"]
 keywords = ["git", "patch", "diff", "code-review", "visual-studio", "msbuild", "cpp", "windows", "qt"]
 classifiers = [
   "Programming Language :: Python :: 3",

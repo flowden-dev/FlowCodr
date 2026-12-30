@@ -63,7 +63,7 @@ THEMES = (("system", "System"), ("dark", "Dark"), ("light", "Light"))
 OPTION_GROUPS = (
     (
         "Before applying",
-        (("confirm_when_reviewed", "Auto-confirm review"),),
+        (("confirm_when_reviewed", "Auto-confirm review"), ("check_secrets", "Secret check")),
     ),
     (
         "After applying",
@@ -75,6 +75,7 @@ OPTION_GROUPS = (
         ),
     ),
 )
+ON_BY_DEFAULT = ("copy_commit_on_apply", "check_secrets")
 REPORT_SWITCHES = (
     ("use_reports", "Use reports", "Notes, commit messages and patch order from __README.html"),
     (
@@ -233,10 +234,22 @@ class SettingsDialog(QDialog):
             layout.addWidget(_heading(title))
             for key, text in switches:
                 box = Switch(text)
-                box.setChecked(store.get(key, key == "copy_commit_on_apply") is True)
+                box.setChecked(store.get(key, key in ON_BY_DEFAULT) is True)
                 layout.addWidget(box)
                 self.options[key] = box
                 box.toggled.connect(lambda on, key=key: self._link_options(key, on))
+        self._ignored = sorted(window.ignored_secrets)
+        self.ignored_row = QWidget()
+        row = QHBoxLayout(self.ignored_row)
+        row.setContentsMargins(8, 4, 8, 0)
+        row.addWidget(QLabel(f"Ignored findings: {len(self._ignored)}"))
+        row.addStretch()
+        clear = QPushButton("Clear")
+        clear.setAutoDefault(False)
+        clear.clicked.connect(self._clear_ignored)
+        row.addWidget(clear)
+        self.ignored_row.setVisible(bool(self._ignored))
+        layout.addWidget(self.ignored_row)
         layout.addStretch()
 
         self._build_page(store)
@@ -476,6 +489,10 @@ class SettingsDialog(QDialog):
         self.clear_copies.setEnabled(False)
         job.finished.connect(finished)
         job.start()
+
+    def _clear_ignored(self):
+        self._ignored = []
+        self.ignored_row.hide()
 
     def _choose_msbuild(self):
         path, _ = QFileDialog.getOpenFileName(
@@ -733,6 +750,7 @@ class SettingsDialog(QDialog):
             "editor_command": self.editor_command.text().strip(),
             "editor_paths": paths,
             "menu_kinds": self._chosen_kinds(),
+            "ignored_secrets": self._ignored,
             "commit_elsewhere": list(self._elsewhere.values()),
             "skip_update_check": list(self._unchecked.values()),
             **{key: box.isChecked() for key, box in self.options.items()},
@@ -968,6 +986,116 @@ def _chip(icon_name: str, text: str) -> QToolButton:
     chip.setText(f" {text}")
     chip.setCursor(Qt.CursorShape.PointingHandCursor)
     return chip
+
+
+class LeakDialog(QDialog):
+    """What looks like a secret, before it gets into a commit or to the server."""
+
+    ROWS = 8
+
+    def __init__(self, window, name: str, kind: str, leaks, problem: str = ""):
+        super().__init__(window)
+        self.window = window
+        self.kind = kind
+        # the finding to show in the comparison instead of an answer
+        self.place = None
+        self.rows: dict[str, list[QWidget]] = {}
+        self.setWindowTitle("Secret check")
+        self.setMinimumWidth(560)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 20, 22, 18)
+        layout.setSpacing(12)
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(icon_label("alert", "warn", 20))
+        self.title = QLabel()
+        self.title.setObjectName("bigTitle")
+        head.addWidget(self.title)
+        head.addStretch()
+        target = QLabel(_cut(name, 40))
+        target.setObjectName("dim")
+        target.setTextFormat(Qt.TextFormat.PlainText)
+        target.setToolTip(name)
+        head.addWidget(target)
+        layout.addLayout(head)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(6)
+        grid.setColumnStretch(2, 1)
+        for i, leak in enumerate(leaks[: self.ROWS]):
+            text = QLabel(leak.kind)
+            value = QLabel(leak.shown)
+            value.setFont(mono(9.5))
+            value.setObjectName("dim")
+            where = QToolButton()
+            where.setObjectName("statusAction")
+            where.setText(_cut_middle(leak.place, 52))
+            where.setToolTip(leak.place)
+            where.setCursor(Qt.CursorShape.PointingHandCursor)
+            where.clicked.connect(lambda _=False, leak=leak: self._show(leak))
+            # a line of an earlier commit is not on screen
+            where.setEnabled(not leak.commit and bool(leak.line))
+            ignore = QPushButton("Ignore")
+            ignore.setObjectName("ghost")
+            ignore.setAutoDefault(False)
+            ignore.setToolTip("Not a secret")
+            ignore.setAccessibleName(f"Ignore {leak.kind} in {leak.place}")
+            ignore.clicked.connect(lambda _=False, leak=leak: self._ignore(leak))
+            for column, part in enumerate((text, value, where, ignore)):
+                if isinstance(part, QLabel):
+                    part.setTextFormat(Qt.TextFormat.PlainText)
+                grid.addWidget(part, i, column, Qt.AlignmentFlag.AlignLeft)
+            self.rows.setdefault(leak.mark, []).extend((text, value, where, ignore))
+        layout.addLayout(grid)
+        self.more = max(0, len(leaks) - self.ROWS)
+        self.unknown = bool(problem)
+        if self.more:
+            layout.addWidget(_note(f"and {self.more} more", "dim"))
+        if problem:
+            layout.addWidget(_note(problem, "dim"))
+        self.risk = _note(
+            "A pushed secret stays in the history, also when it is deleted later.", "dim"
+        )
+        self.risk.setVisible(bool(leaks))
+        layout.addWidget(self.risk)
+        layout.addSpacing(4)
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addStretch()
+        self.go = QPushButton()
+        self.go.setAutoDefault(False)
+        self.go.clicked.connect(self.accept)
+        self.cancel = QPushButton("Cancel")
+        self.cancel.clicked.connect(self.reject)
+        row.addWidget(self.go)
+        row.addWidget(self.cancel)
+        layout.addLayout(row)
+        self.cancel.setDefault(True)
+        self.cancel.setFocus()
+        self._count()
+
+    def _count(self):
+        left = len(self.rows) + self.more
+        found = "Possible secret" if left == 1 else "Possible secrets"
+        self.title.setText(found if left else "Not checked" if self.unknown else "No secrets")
+        verb = self.kind.capitalize()
+        self.go.setText(f"{verb} anyway" if left or self.unknown else verb)
+        self.risk.setVisible(bool(left))
+
+    def _ignore(self, leak):
+        self.window.ignore_secret(leak.mark)
+        for part in self.rows.pop(leak.mark, ()):
+            part.hide()
+        self._count()
+
+    def _show(self, leak):
+        self.place = leak
+        self.reject()
+
+
+def _cut_middle(text: str, limit: int) -> str:
+    half = (limit - 1) // 2
+    return text if len(text) <= limit else f"{text[:half]}…{text[-half:]}"
 
 
 class CleanupDialog(QDialog):
