@@ -44,7 +44,6 @@ from .components import (
     app_pixmap,
     brief,
     file_tag,
-    fit_chip,
     icon_label,
     linked_options,
     mono,
@@ -75,6 +74,7 @@ OPTION_GROUPS = (
         ),
     ),
 )
+PICTURE_VIEWS = (("beside", "Side by side"), ("slider", "Slider"))
 ON_BY_DEFAULT = ("copy_commit_on_apply", "check_secrets")
 REPORT_SWITCHES = (
     ("use_reports", "Use reports", "Notes, commit messages and patch order from __README.html"),
@@ -194,6 +194,14 @@ class SettingsDialog(QDialog):
         grid.addWidget(QLabel("Font"), 0, 0)
         grid.addWidget(self.code_font, 0, 1)
         grid.addWidget(self.font_size, 0, 2)
+        self.picture_view = QComboBox()
+        self.picture_view.setAccessibleName("Pictures")
+        for key, label in PICTURE_VIEWS:
+            self.picture_view.addItem(label, key)
+        chosen = self.picture_view.findData(store.get("picture_view", "beside"))
+        self.picture_view.setCurrentIndex(max(0, chosen))
+        grid.addWidget(QLabel("Pictures"), 1, 0)
+        grid.addWidget(self.picture_view, 1, 1)
         layout.addLayout(grid)
 
         layout.addWidget(_heading("Editor"))
@@ -746,6 +754,7 @@ class SettingsDialog(QDialog):
             "test_copies": self.test_copies.text().strip().strip('"'),
             "font_size": self.font_size.value(),
             "code_font": self.code_font.currentFont().family(),
+            "picture_view": self.picture_view.currentData(),
             "editor": self.editor.currentData(),
             "editor_command": self.editor_command.text().strip(),
             "editor_paths": paths,
@@ -975,19 +984,6 @@ class PatchAllDialog(QDialog):
         return label
 
 
-def _chip(icon_name: str, text: str) -> QToolButton:
-    chip = QToolButton()
-    chip.setObjectName("chip")
-    chip.setCheckable(True)
-    chip.setAutoExclusive(True)
-    chip.setIcon(icons.icon(icon_name))
-    chip.setIconSize(QSize(14, 14))
-    chip.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-    chip.setText(f" {text}")
-    chip.setCursor(Qt.CursorShape.PointingHandCursor)
-    return chip
-
-
 class LeakDialog(QDialog):
     """What looks like a secret, before it gets into a commit or to the server."""
 
@@ -1099,13 +1095,11 @@ def _cut_middle(text: str, limit: int) -> str:
 
 
 class CleanupDialog(QDialog):
-    """The comments a patch adds, all ticked, to take them out of one file or the whole patch.
+    """The comments a patch adds, all ticked, to take them out. `found` holds the files."""
 
-    `found` holds the files with new comments, `current` the index of the file on screen."""
-
-    def __init__(self, window, found: list, current: int):
+    def __init__(self, window, found: list):
         super().__init__(window)
-        self.found, self._current = found, current
+        self.found = found
         self.setWindowTitle("Remove new comments")
         rows = sum(len(item.comments) + 1 for item in found)
         self.resize(760, max(260, min(560, 170 + 28 * rows)))
@@ -1114,16 +1108,9 @@ class CleanupDialog(QDialog):
         layout.setSpacing(10)
         head = QHBoxLayout()
         head.setSpacing(4)
-        total = sum(len(item.comments) for item in found)
-        here = next((item for item in found if item.index == current), None)
-        self.file_chip = _chip("file", f"This file  {len(here.comments) if here else 0}")
-        self.patch_chip = _chip("patch", f"Whole patch  {total}")
-        self.file_chip.setEnabled(here is not None)
-        for chip in (self.file_chip, self.patch_chip):
-            fit_chip(chip)
-            chip.setVisible(len(found) > 1 or here is None)
-            chip.clicked.connect(self._scope)
-            head.addWidget(chip)
+        title = QLabel("New comments")
+        title.setObjectName("bigTitle")
+        head.addWidget(title)
         head.addStretch()
         self.all_button = QToolButton()
         self.all_button.setObjectName("ghost")
@@ -1172,27 +1159,17 @@ class CleanupDialog(QDialog):
         bottom.addWidget(self.remove)
         bottom.addWidget(cancel)
         layout.addLayout(bottom)
-        (self.file_chip if here is not None else self.patch_chip).setChecked(True)
-        self._scope()
+        self._count()
         self.remove.setDefault(True)
         self.remove.setFocus()
 
     def _rows(self):
         return [self.tree.topLevelItem(i) for i in range(self.tree.topLevelItemCount())]
 
-    def _scope(self):
-        whole = self.patch_chip.isChecked()
-        for row in self._rows():
-            index = row.data(0, Qt.ItemDataRole.UserRole)
-            row.setHidden(not whole and index != self._current)
-        self._count()
-
     def chosen(self) -> dict[int, tuple]:
-        """The ticked comments by file, in the visible files only."""
+        """The ticked comments by file."""
         result = {}
         for row in self._rows():
-            if row.isHidden():
-                continue
             ticked = tuple(
                 row.child(i).data(0, Qt.ItemDataRole.UserRole)
                 for i in range(row.childCount())
@@ -1209,7 +1186,7 @@ class CleanupDialog(QDialog):
         self.remove.setEnabled(count > 0)
 
     def _toggle_all(self):
-        rows = [row for row in self._rows() if not row.isHidden()]
+        rows = self._rows()
         full = all(row.checkState(0) == Qt.CheckState.Checked for row in rows)
         state = Qt.CheckState.Unchecked if full else Qt.CheckState.Checked
         for row in rows:

@@ -1,6 +1,6 @@
 # User guide
 
-[Open](#open-patches) · [Review](#review) · [Pictures](#pictures) · [Names](#look-up-names) · [Comments](#comments) · [Edit](#edit-a-patch) · [Apply](#apply-commit-and-push) · [Secrets](#secret-check) · [Builds](#builds) · [Projects](#project-settings) · [Build guard](#build-guard) · [History](#history) · [Settings](#settings)
+[Open](#open-patches) · [Layout](#layout) · [Review](#review) · [Pictures](#pictures) · [Names](#look-up-names) · [Comments](#comments) · [Edit](#edit-a-patch) · [Apply](#apply-commit-and-push) · [Secrets](#secret-check) · [Builds](#builds) · [Projects](#project-settings) · [Build guard](#build-guard) · [History](#history) · [Settings](#settings)
 
 ## Open patches
 
@@ -11,6 +11,12 @@ A ZIP is read without unpacking it. If it has a `__README.html` report from the 
 ![The Notes page with a summary and a to-do list](images/notes.png)
 
 All saved repositories are checked with Git, and the squares in the sidebar show the result: green fits, amber is applied already, gray does not fit. Click a square to choose its repository.
+
+## Layout
+
+Drag the **Files** line of the side panel to move it. Near the left or right edge it docks, anywhere else it becomes a window of its own. The arrow in the line has the same places, and a double click switches between docked and floating.
+
+<kbd>Ctrl</kbd>+<kbd>L</kbd> or the button below the menu hides the panel and brings it back in the same size. The layout stays for the next start. **Reset layout** in the menu restores the original one.
 
 ## Review
 
@@ -26,9 +32,9 @@ You can read every patch, also one that is applied already or fits no repository
 
 ## Pictures
 
-Pictures and PDF files are shown instead of their bytes. Drag the slider to compare both versions, or put them side by side. An enlarged version covers the old one, so you see the same place on both sides.
+Pictures and PDF files are shown side by side instead of their bytes. The button at the right end of the line above them switches to a slider that you drag over the picture, and **Settings**, **General** has the default. Two sizes of the same picture are shown equally large, so you see the same place on both sides.
 
-![A changed texture with the slider between before and after](images/pictures.png)
+![A changed texture before and after](images/pictures.png)
 
 | What you want | How |
 | --- | --- |
@@ -42,7 +48,7 @@ These formats work: PNG, JPEG, GIF, BMP, ICO, CUR, ICNS, SVG, WebP, AVIF, TIFF, 
 
 ## Look up names
 
-Hover a name for its declaration, value, comment and what it was before the patch.
+Hover a name for its declaration, value, comment and what it was before the patch. The buttons for names and comments are above the code.
 
 ![The card over an enum value](images/hover.png)
 
@@ -50,7 +56,7 @@ Hover a name for its declaration, value, comment and what it was before the patc
 | --- | --- |
 | Declaration | <kbd>F12</kbd> or <kbd>Ctrl</kbd>+click |
 | Every use | <kbd>Shift</kbd>+<kbd>F12</kbd> |
-| Back to the comparison | <kbd>Esc</kbd> |
+| Back to the comparison | <kbd>Esc</kbd> or a click on a file |
 
 Answers open in an inspector tab with its own history. With <kbd>Ctrl</kbd> as well, the other tab is used: the open inspector from the comparison, a new one from an inspector. In the list, a green check is a line the patch changes. An amber ring is one it leaves as it is, which is how you spot a forgotten caller.
 
@@ -60,11 +66,23 @@ This works for C, C++, C#, Java, JavaScript, TypeScript, Go, Rust, Python, AutoI
 
 ## Comments
 
-Click beside a line number to write a comment for the author of the patch. **Copy comments** puts all of them on the clipboard as one message with the quoted lines.
+Click beside a line number to write a comment for the author of the patch. **Copy comments** puts all of them on the clipboard, each with its place and the lines around it:
+
+````text
+`src/hub.cpp:6`, in `Hub::record`
+```cpp
+  4  void Hub::record(int value)
+  5  {
+> 6      total = 0;
+  7      last = value;
+  8  }
+```
+Comment: Why is it reset here?
+````
 
 ![Writing a comment on a line](images/comments.png)
 
-The crossed-out bubble in the bar at the left removes code comments that the patch adds. The code itself stays exactly the same.
+The crossed-out bubble removes code comments that the patch adds. Above the code it does that for the file on screen, in the bar at the left for all files. The code itself stays exactly the same.
 
 ## Edit a patch
 
@@ -175,7 +193,7 @@ A single file with a huge table can make the compiler fill all memory. Every bui
 
 | Page | What is there |
 | --- | --- |
-| General | Theme (system, dark, light), Git, code font, editor |
+| General | Theme (system, dark, light), Git, code font, how pictures are compared, editor |
 | Commit | What follows a review and an apply, secret check |
 | Build | Which repositories test and build their patches, memory limit, compilers at once, MSBuild, variables for every build, folder of the test copies |
 | Code-Patcher | How reports are used |

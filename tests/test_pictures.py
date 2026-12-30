@@ -143,7 +143,9 @@ def test_pictures_in_a_patch(qtbot, tmp_path, repo):
     wait_idle(qtbot, window)
     view, canvas = tab.diff.picture, tab.diff.picture.canvas
     assert tab.current_change().path == "art.png"
-    assert tab.diff.shows_picture and canvas.both and not canvas.beside
+    assert tab.diff.shows_picture and canvas.both and canvas.beside
+    view.prefer_slider(True)
+    assert not canvas.beside and not view.beside.isChecked()
     assert view.labels[0].text().startswith("64 × 64   PNG")
     assert not tab.raw_button.isVisible()
     # an enlarged version covers the old one

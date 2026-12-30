@@ -151,15 +151,15 @@ def test_the_order_of_the_repository_buttons(window):
 
 
 def test_the_rail_has_the_menu_on_top_and_the_history_below(window):
-    menu, builds, history = window.rail_buttons
+    menu, panel, builds, history, settings = window.rail_buttons
     names = [button.accessibleName() for button in window.rail_buttons]
-    assert names == ["Menu", "Builds", "History"]
-    assert menu.y() < window.rail_tools.y() < builds.y() < history.y()
+    assert names == ["Menu", "Hide side panel", "Builds", "History", "Settings"]
+    assert menu.y() < panel.y() < window.rail_tools.y() < builds.y() < history.y() < settings.y()
     entries = [action.text() for action in window.menu_button.menu().actions()]
     assert "Open patches or ZIP…" in entries
-    assert "Settings…" in entries
+    assert "Reset layout" in entries
     # what has a button is not in the menu again
-    assert not {"History", "Next change", "Undo apply"} & set(entries)
+    assert not {"Settings…", "Settings", "History", "Next change", "Undo apply"} & set(entries)
 
 
 @pytest.mark.parametrize(

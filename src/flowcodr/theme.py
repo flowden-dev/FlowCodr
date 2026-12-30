@@ -253,6 +253,7 @@ QLabel {{ background: transparent; }}
 QWidget#header {{ background: {C.BAR}; border-bottom: 1px solid {C.LINE}; }}
 QWidget#rail {{ background: {C.BAR}; border-right: 1px solid {C.LINE}; }}
 QWidget#sidebar {{ background: {C.PANEL}; }}
+QWidget#floatingPanel {{ background: {C.PANEL}; border: 1px solid {C.LINE_STRONG}; }}
 QWidget#fileBar {{ background: {C.CODE}; }}
 QWidget#content {{ background: {C.CODE}; }}
 QWidget#placeholder {{ background: {C.CODE}; }}

@@ -260,7 +260,7 @@ def test_the_window_gets_a_turn_between_two_tabs(qtbot, two, monkeypatch):  # no
 
     def add(self, source):
         seen.append(len(turns))
-        QTimer.singleShot(0, lambda: turns.append(source.name))
+        QTimer.singleShot(1, lambda: turns.append(source.name))
         return real(self, source)
 
     monkeypatch.setattr(MainWindow, "_add_tab", add)

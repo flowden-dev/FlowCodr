@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QByteArray, QPointF, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QByteArray, QPointF, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPen, QPixmap
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
@@ -418,6 +418,8 @@ class PictureView(QWidget):
         super().__init__(parent)
         self.pictures = Pictures(None, None)
         self.page = 0
+        # one picture over the other instead of two side by side
+        self.prefers_slider = False
         column = QVBoxLayout(self)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
@@ -498,17 +500,25 @@ class PictureView(QWidget):
         both = self.canvas.both
         self.beside.setVisible(both)
         if not turned:
-            beside = both and not self.canvas.same_shape()
-            self.beside.blockSignals(True)
-            self.beside.setChecked(beside)
-            self.beside.blockSignals(False)
-            self.canvas.set_beside(beside)
+            self._arrange_as_wanted()
         pages = pictures.pages
         for part in (self.previous, self.place, self.following):
             part.setVisible(pages > 1)
         self.place.setText(f"{page + 1} / {pages}")
         self.previous.setEnabled(page > 0)
         self.following.setEnabled(page < pages - 1)
+
+    def _arrange_as_wanted(self):
+        slides = self.prefers_slider and self.canvas.same_shape()
+        beside = self.canvas.both and not slides
+        with QSignalBlocker(self.beside):
+            self.beside.setChecked(beside)
+        self.canvas.set_beside(beside)
+
+    def prefer_slider(self, slider: bool):
+        if slider != self.prefers_slider:
+            self.prefers_slider = slider
+            self._arrange_as_wanted()
 
     def clear(self):
         """Give the memory back while something else is shown."""

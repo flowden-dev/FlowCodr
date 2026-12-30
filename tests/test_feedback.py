@@ -27,20 +27,32 @@ def test_remarks_become_one_message():
         Remark("src/hub.cpp", 4, 5, "Why this?", code="    a();\n    b();", scope="Hub::run"),
         Remark("app/run.py", 9, 9, "Rename it.\nTo `load`.", after=False, code="def x():"),
     ]
-    text = remarks_message(remarks, Subject("fix.patch", "hub", "main", "abc1234"))
-    assert "`fix.patch` for `hub`, branch `main`, commit `abc1234` and have 2 comments." in text
-    assert "1. `src/hub.cpp`, lines 4-5, in `Hub::run`" in text
-    assert "   ```cpp\n   a();\n   b();\n   ```" in text
-    assert "2. `app/run.py`, old line 9" in text
-    assert "   Rename it.\n   To `load`." in text
-    assert "not applied the patch yet" in text
-    later = remarks_message(remarks[:1], Subject("fix.patch", stage="committed"))
-    assert "have a comment." in later
-    assert "applied and committed" in later
+    assert remarks_message(remarks) == (
+        "`src/hub.cpp:4-5`, in `Hub::run`\n"
+        "```cpp\n> 4      a();\n> 5      b();\n```\n"
+        "Comment: Why this?\n\n"
+        "`app/run.py:9`, before the patch\n"
+        "```python\n> 9  def x():\n```\n"
+        "Comment: Rename it.\nTo `load`.\n"
+    )
+
+
+def test_a_remark_has_the_lines_around_it():
+    text = "import io\n\nfrom PIL import Image\n\nfrom .git import Git\n"
+    remark = Remark("a.py", 4, 4, "test")
+    assert remarks_message([remark], lambda path, after: text) == (
+        "`a.py:4`\n```python\n"
+        "  2\n  3  from PIL import Image\n> 4\n  5  from .git import Git\n"
+        "```\nComment: test\n"
+    )
+    # without the file there is no code for an empty line
+    assert remarks_message([remark]) == "`a.py:4`\nComment: test\n"
+    changed = Remark("a.py", 4, 4, "test", code="gone()")
+    assert "> 4  gone()\n```" in remarks_message([changed], lambda *_: text)
 
 
 def test_code_with_fences_stays_intact():
-    text = remarks_message([Remark("a.md", 1, 1, "x", code="```\ncode\n```")], Subject("p"))
+    text = remarks_message([Remark("a.md", 1, 1, "x", code="```\ncode\n```")])
     assert "````markdown" in text or "````" in text
 
 

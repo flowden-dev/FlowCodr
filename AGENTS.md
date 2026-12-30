@@ -29,7 +29,7 @@ Everything
 - No command goes through a shell. Text from patches and reports is data, never a command
 - The only network access is the update check, updates and pushes
 - ZIP files are read in memory with size limits and never extracted
-- Messages for an agent only go to the clipboard. Paths are relative and the home folder is replaced
+- Messages for an agent only go to the clipboard. Paths are relative and the home folder is replaced. Copied review comments hold place, code and text, with no instructions around them
 - The UI thread never waits for Git, the disk or a comparison. Use jobs, `helpers.py` and the `writer`
 - Reads can be cancelled. Work that writes always finishes
 - A failure to save settings or recovery data stays visible

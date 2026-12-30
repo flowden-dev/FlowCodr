@@ -59,6 +59,7 @@ from .review import (
     ReviewTab,
 )
 from .schedule import same_root
+from .sidepanel import SidePanels
 from .sources import Expanded, Source, expand, is_patch_name, natural_key
 from .storage import HistoryEntry, Store, path_key
 from .theme import RESOURCES, code_family
@@ -151,6 +152,8 @@ class MainWindow(QMainWindow):
         self._close_warned = False
         self._waived: dict[tuple[str, str], str] = {}
         self.builds = Builds(self)
+        self.panels = SidePanels(self)
+        self.panels.changed.connect(self._panel_changed)
         # the last patch is through and only a build keeps the window open
         self._close_when_built = False
         self.setWindowTitle(APP_NAME)
@@ -303,13 +306,47 @@ class MainWindow(QMainWindow):
         self.build_button.clicked.connect(self.toggle_builds)
         self.history_button = ToolButton("history", f"History ({KEYS['history']})", "dim")
         self.history_button.clicked.connect(self.show_history)
-        self.rail_buttons = (self.menu_button, self.build_button, self.history_button)
+        self.panel_button = ToolButton("panel-left", f"Hide side panel ({KEYS['panel']})")
+        self.panel_button.clicked.connect(self.panels.toggle)
+        self.panel_button.hide()
+        self.settings_button = ToolButton("sliders", f"Settings ({KEYS['settings']})", "dim")
+        self.settings_button.clicked.connect(lambda: self.settings())
+        self.rail_buttons = (
+            self.menu_button,
+            self.panel_button,
+            self.build_button,
+            self.history_button,
+            self.settings_button,
+        )
         column.addWidget(self.menu_button)
         column.addSpacing(12)
+        column.addWidget(self.panel_button)
+        column.addSpacing(8)
         column.addWidget(self.rail_tools, 1)
         column.addWidget(self.build_button)
         column.addWidget(self.history_button)
+        column.addWidget(self.settings_button)
         return rail
+
+    def _panel_changed(self):
+        """The button shows what a click does, on the side where the panel is."""
+        layout = self.panels.layout
+        self.panel_button.setVisible(self.panels.front is not None)
+        self.panel_button.setIcon(
+            icons.icon("panel-float" if layout.floating else f"panel-{layout.side}")
+        )
+        name = f"{'Show' if layout.hidden else 'Hide'} side panel"
+        self.panel_button.setToolTip(f"{name} ({KEYS['panel']})")
+        self.panel_button.setAccessibleName(name)
+
+    def reset_layout(self):
+        """The side panel and the small windows as in a new installation."""
+        self._places = {}
+        self.save_later(lambda: self.store.set("places", {}))
+        self.panels.reset()
+        for tab in self.tabs():
+            for page in tab.tools.inspectors.pages:
+                page.divide()
 
     def _action(self, menu, label, shortcut, slot, icon_name=None):
         action = QAction(label, self)
@@ -371,7 +408,8 @@ class MainWindow(QMainWindow):
         # a hidden action would lose its hotkey
         menu.aboutToHide.connect(lambda: report.setVisible(True))
         menu.addSeparator()
-        add(menu, "Settings…", KEYS["settings"], lambda: self.settings(), "sliders")
+        add(menu, "Reset layout", None, self.reset_layout, "layout")
+        add(None, "Settings", KEYS["settings"], lambda: self.settings())
         add(menu, "Keyboard shortcuts", KEYS["help"], self.help, "keyboard")
         add(menu, "About", None, self.about, "info")
         menu.addSeparator()
@@ -421,7 +459,13 @@ class MainWindow(QMainWindow):
             ("Compare or inspector", KEYS["inspector"], on_tab("switch_inspector")),
             ("Comment on this line", KEYS["remark"], on_tools("ask_remark")),
             ("Copy your comments", KEYS["copy_remarks"], on_tools("copy_remarks")),
-            ("Remove new code comments", KEYS["cleanup"], on_tab("remove_comments")),
+            ("Remove all new code comments", KEYS["cleanup"], on_tab("remove_comments")),
+            (
+                "Remove new code comments in this file",
+                KEYS["cleanup_file"],
+                on_tab("remove_file_comments"),
+            ),
+            ("Side panel", KEYS["panel"], self.panels.toggle),
             ("Open in editor", KEYS["editor"], self.open_in_editor),
             ("Show in Explorer", KEYS["reveal"], on_tab("_reveal_file")),
             ("Copy commit message", KEYS["copy_commit"], on_tab("_copy_commit")),
@@ -543,6 +587,7 @@ class MainWindow(QMainWindow):
     def _show_front(self, tab: ReviewTab | None):
         self.stack.setCurrentWidget(tab if tab is not None else self.empty)
         self.rail_tools.setCurrentWidget(tab.palette_bar if tab else self.rail_tools.widget(0))
+        self.panels.show(tab)
         self._update_chrome()
         self._resume_waiting()
 
@@ -551,6 +596,7 @@ class MainWindow(QMainWindow):
         tab = ReviewTab(self, source)
         self.stack.addWidget(tab)
         self.rail_tools.addWidget(tab.palette_bar)
+        self.panels.add(tab)
         with QSignalBlocker(self.tab_bar):
             index = self.tab_bar.addTab(short_name(source.name))
             self.tab_bar.setTabData(index, tab)
@@ -674,6 +720,7 @@ class MainWindow(QMainWindow):
             self.tab_bar.removeTab(index)
         self.stack.removeWidget(tab)
         self.rail_tools.removeWidget(tab.palette_bar)
+        self.panels.remove(tab)
         tab.palette_bar.deleteLater()
         tab.deleteLater()
         for other in self.tabs():
@@ -1106,6 +1153,7 @@ class MainWindow(QMainWindow):
         tab.set_code_font(self.store.get("font_size", 11), code_family(self.store.get("code_font")))
         tab.show_whitespace(self.store.get("show_whitespace", False) is True)
         tab.show_raw_markdown(self.raw_markdown)
+        tab.diff.picture.prefer_slider(self.store.get("picture_view", "beside") == "slider")
 
     def set_raw_markdown(self, raw: bool):
         """Shared by all tabs until the app closes. Every start shows formatted Markdown."""
@@ -1342,6 +1390,7 @@ class MainWindow(QMainWindow):
             root = tab.target()
         self.stack.setCurrentWidget(self.build_view)
         self.rail_tools.setCurrentIndex(0)
+        self.panels.show(None)
         self._mark_builds(True)
         self.build_view.opened(root)
         self._update_chrome()
@@ -2469,6 +2518,7 @@ class MainWindow(QMainWindow):
         self.save(
             lambda: self.store.set("geometry", bytes(self.saveGeometry().toBase64()).decode())
         )
+        self.panels.save()
         self.hide()
         self._watch.stop()
         self._loads.clear()

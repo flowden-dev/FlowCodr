@@ -15,6 +15,8 @@ _FOLDER = "M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0
 _CIRCLE = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z"
 _BUBBLE = "M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-7L7.5 20v-3.5H5A1.5 1.5 0 0 1 3.5 15V6A1.5 1.5 0 0 1 5 4.5z"
 
+_WINDOW = "M4.5 4.5h15A1.5 1.5 0 0 1 21 6v12a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18V6a1.5 1.5 0 0 1 1.5-1.5z"
+
 PATHS: dict[str, tuple[str, ...]] = {
     "folder": (_FOLDER,),
     "folder-open": (
@@ -131,6 +133,15 @@ PATHS: dict[str, tuple[str, ...]] = {
     "slider": (
         "M4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5v-13A1.5 1.5 0 0 1 4.5 4z",
         "M12 1.75v20.5 M8.75 10 6.75 12l2 2 M15.25 10l2 2-2 2",
+    ),
+    "panel-left": (_WINDOW, "M9 4.5v15"),
+    "panel-right": (_WINDOW, "M15 4.5v15"),
+    "panel-float": (_WINDOW, "M11.5 9.5h6v6.5h-6z"),
+    "layout": (_WINDOW, "M9 4.5v15 M9 12h12"),
+    "eye-off": (
+        "M4.5 8.75C3.2 10.4 2.5 12 2.5 12S6 18.5 12 18.5c1.5 0 2.8-.4 4-1",
+        "M9.5 5.85A8.6 8.6 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5s-.75 1.5-2.2 3.05",
+        "M4 4l16 16",
     ),
     "columns": (
         "M4.5 4h15A1.5 1.5 0 0 1 21 5.5v13a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 18.5v-13A1.5 1.5 0 0 1 4.5 4z",
@@ -286,7 +297,7 @@ class _Engine(QIconEngine):
 
     def _color(self, mode, state) -> str:
         if mode == QIcon.Mode.Disabled:
-            return C.FAINT
+            return C.ON_BLOCKED
         if mode in (QIcon.Mode.Active, QIcon.Mode.Selected) and self.active:
             return tone_color(self.active)
         return tone_color(self.tone)

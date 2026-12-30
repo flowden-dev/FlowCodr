@@ -270,12 +270,12 @@ def _same_code(path: str, before: str, after: str) -> bool:
     return True
 
 
-def find(review) -> list[FileComments]:
-    """The new comments of every file in a review that can be edited."""
+def find(review, only: int = -1) -> list[FileComments]:
+    """The new comments of every file in a review that can be edited, or of one of them."""
     found = []
     for index, change in enumerate(review.patch.files):
         cancel.check()
-        if edit_blocker(change):
+        if only not in (-1, index) or edit_blocker(change):
             continue
         before, after = review.pair(index)
         try:

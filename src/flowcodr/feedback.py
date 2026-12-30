@@ -19,6 +19,8 @@ MAX_MESSAGE = 60_000
 MAX_ERROR = 12_000
 WHOLE_FILE = 160
 AROUND = 14
+# lines around a commented place
+NEARBY = 2
 MAX_PLACES = 12
 
 _LANGUAGES = {
@@ -67,6 +69,12 @@ class Remark:
     after: bool = True
     code: str = ""
     scope: str = ""
+
+    @property
+    def place(self) -> str:
+        """The path with the lines, in the form that tools and editors understand."""
+        lines = str(self.line) if self.line == self.last else f"{self.line}-{self.last}"
+        return f"{self.path}:{lines}"
 
     @property
     def where(self) -> str:
@@ -142,10 +150,32 @@ def fenced(text: str, kind: str = "") -> str:
     return f"{fence}{kind}\n{text.rstrip()}\n{fence}"
 
 
-def _dedent(text: str) -> str:
-    lines = text.expandtabs(4).split("\n")
-    margin = min((len(s) - len(s.lstrip()) for s in lines if s.strip()), default=0)
-    return "\n".join(line[margin:].rstrip() for line in lines)
+def remarks_message(remarks: list[Remark], content=None) -> str:
+    """The place, the code and the text of every review comment, and nothing else.
+
+    `content` returns the text of a file before or after the patch. With it the code has the
+    lines around the place, which a comment on an empty line needs."""
+    return "\n\n".join(_remark(remark, content) for remark in remarks) + "\n"
+
+
+def _remark(remark: Remark, content) -> str:
+    side = "" if remark.after else ", before the patch"
+    head = f"`{remark.place}`{side}" + (f", in `{remark.scope}`" if remark.scope else "")
+    shown, first, last = remark.code.split("\n"), remark.line, remark.last
+    text = content(remark.path, remark.after) if content else None
+    lines = text.removesuffix("\n").split("\n") if text else []
+    if lines[first - 1 : first - 1 + len(shown)] == shown:
+        start, end = max(1, first - NEARBY), min(len(lines), last + NEARBY)
+        shown = lines[start - 1 : end]
+        code = _numbered(lines, [(start, end)], range(first, last + 1))
+    else:
+        # the file is different by now, so only the commented lines are certain
+        code = "\n".join(f"> {n}  {row}".rstrip() for n, row in enumerate(shown, first))
+    parts = [head]
+    if any(row.strip() for row in shown):
+        parts.append(fenced(code, language(remark.path)))
+    parts.append(f"Comment: {remark.text.strip()}")
+    return "\n".join(parts)
 
 
 def _state(subject: Subject) -> str:
@@ -156,32 +186,6 @@ def _state(subject: Subject) -> str:
         f"The patch is already {done.get(subject.stage, 'applied, committed and pushed')}, "
         "so send me a new patch that builds on it."
     )
-
-
-def remarks_message(remarks: list[Remark], subject: Subject) -> str:
-    """All review comments as one message."""
-    count = "a comment" if len(remarks) == 1 else f"{len(remarks)} comments"
-    head = f"I reviewed your patch `{subject.patch}` and have {count}."
-    if subject.repository:
-        head = f"I reviewed your patch `{subject.patch}` for {subject.place()} and have {count}."
-    parts = [head]
-    for number, remark in enumerate(remarks, 1):
-        where = f"`{remark.path}`, {remark.where}"
-        if remark.scope:
-            where += f", in `{remark.scope}`"
-        lines = [f"{number}. {where}"]
-        if remark.code.strip():
-            lines += ["", _indent(fenced(_dedent(remark.code), language(remark.path)))]
-        lines += ["", _indent(remark.text.strip())]
-        parts.append("\n".join(lines))
-    parts.append(
-        "Answer my questions, and change the code where a comment asks for it. " + _state(subject)
-    )
-    return "\n\n".join(parts) + "\n"
-
-
-def _indent(text: str) -> str:
-    return "\n".join(f"   {line}" if line else "" for line in text.split("\n"))
 
 
 # problems

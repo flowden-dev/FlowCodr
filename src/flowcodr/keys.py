@@ -34,6 +34,7 @@ KEYS = {
     "remark": "Ctrl+M",
     "copy_remarks": "Ctrl+Shift+M",
     "cleanup": "Ctrl+Shift+K",
+    "cleanup_file": "Ctrl+K",
     "agent": "Ctrl+Shift+A",
     # finish
     "confirm": "Alt+R",
@@ -53,6 +54,7 @@ KEYS = {
     "open_folder": "Ctrl+Shift+O",
     "save_copy": "Ctrl+Shift+S",
     "close_tab": "Ctrl+W",
+    "panel": "Ctrl+L",
     "history": "Ctrl+H",
     "settings": "Ctrl+,",
     "help": "Ctrl+F1",
@@ -101,7 +103,8 @@ def shortcut_columns():
         ("arrow-left", "Back and forward in inspector", "Alt+← →"),
         ("comment-plus", "Comment on this line", KEYS["remark"]),
         ("comments", "Copy your comments", KEYS["copy_remarks"]),
-        ("comment-off", "Remove new code comments", KEYS["cleanup"]),
+        ("comment-off", "Remove new comments in file", KEYS["cleanup_file"]),
+        ("comment-off", "Remove all new comments", KEYS["cleanup"]),
         ("agent", "Copy a problem for Claude", KEYS["agent"]),
     )
     selected = (
@@ -127,6 +130,7 @@ def shortcut_columns():
         ("shield-check", "Check again", KEYS["check"]),
         ("scan", "Scan all repositories", KEYS["scan"]),
         ("columns", "Switch page", f"{PAGE_KEY}+1…9"),
+        ("panel-left", "Side panel", KEYS["panel"]),
         ("history", "History", KEYS["history"]),
         ("sliders", "Settings", KEYS["settings"]),
     )

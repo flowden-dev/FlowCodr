@@ -1,0 +1,547 @@
+"""The side panel with the repository, the patch and its files: docked left or right, floating,
+or hidden. All tabs share one layout, which is kept in the settings."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QActionGroup, QColor, QGuiApplication, QPainter, QPen, QPixmap
+from PySide6.QtWidgets import (
+    QApplication,
+    QHBoxLayout,
+    QLabel,
+    QMenu,
+    QStackedWidget,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from . import icons
+from .keys import KEYS
+from .popups import tool_button
+from .theme import C
+
+WIDTH = 300
+MIN_WIDTH = 220
+MIN_HEIGHT = 320
+FLOATING_SIZE = QSize(WIDTH, 620)
+# how close to an edge the mouse has to be to dock there
+CATCH = 72
+EDGE = 4
+SIDES = ("left", "right")
+
+
+@dataclass
+class Layout:
+    side: str = "left"
+    floating: bool = False
+    hidden: bool = False
+    width: int = WIDTH
+    # x, y, width and height of the floating window
+    place: tuple[int, ...] = ()
+
+    @classmethod
+    def load(cls, saved) -> Layout:
+        layout = cls()
+        if not isinstance(saved, dict):
+            return layout
+        if saved.get("side") in SIDES:
+            layout.side = saved["side"]
+        layout.floating = saved.get("floating") is True
+        layout.hidden = saved.get("hidden") is True
+        width, place = saved.get("width"), saved.get("place")
+        if type(width) is int and MIN_WIDTH <= width <= 2000:
+            layout.width = width
+        if isinstance(place, list) and len(place) == 4:
+            if all(type(n) is int and abs(n) < 100_000 for n in place):
+                layout.place = tuple(place)
+        return layout
+
+
+class PanelHeader(QWidget):
+    """The line at the top of the panel that it is dragged by."""
+
+    HEIGHT = 28
+
+    def __init__(self, panels: SidePanels, tab):
+        super().__init__()
+        self.panels, self.tab = panels, tab
+        self.setObjectName("panelHeader")
+        self.setFixedHeight(self.HEIGHT)
+        self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
+        self.setAccessibleName("Side panel")
+        row = QHBoxLayout(self)
+        row.setContentsMargins(12, 0, 6, 0)
+        row.setSpacing(8)
+        self.title = QLabel("Files")
+        self.title.setObjectName("section")
+        self.title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        row.addWidget(self.title)
+        row.addStretch(1)
+        self.menu_button = tool_button("chevron-down", "Panel position")
+        self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.menu_button.setFixedSize(22, 20)
+        menu = QMenu(self.menu_button)
+        menu.aboutToShow.connect(lambda: panels.fill_menu(menu))
+        self.menu_button.setMenu(menu)
+        row.addWidget(self.menu_button)
+        self._pressed: QPoint | None = None
+        self._dragging = False
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(C.OUTLINE if self.underMouse() else C.LINE_STRONG))
+        left = self.title.geometry().right() + 10
+        middle = self.height() // 2
+        for column, x in enumerate(range(left, self.menu_button.x() - 8, 4)):
+            for y in (middle - 3, middle + 1) if column % 2 == 0 else (middle - 1,):
+                painter.drawRect(x, y, 1, 1)
+
+    def enterEvent(self, event):
+        self.update()
+
+    def leaveEvent(self, event):
+        self.update()
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = event.globalPosition().toPoint()
+
+    def mouseMoveEvent(self, event):
+        if self._pressed is None:
+            return
+        point = event.globalPosition().toPoint()
+        if not self._dragging:
+            far = (point - self._pressed).manhattanLength() >= QApplication.startDragDistance()
+            if not far:
+                return
+            self._dragging = True
+            self.panels.begin_drag(self.tab, self._pressed)
+        self.panels.drag_to(point)
+
+    def mouseReleaseEvent(self, event):
+        dragging, self._dragging, self._pressed = self._dragging, False, None
+        if dragging:
+            self.panels.drop(event.globalPosition().toPoint())
+
+    def mouseDoubleClickEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._pressed = None
+            self.panels.toggle_floating()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape and self._dragging:
+            self._dragging, self._pressed = False, None
+            self.panels.cancel_drag()
+            return
+        super().keyPressEvent(event)
+
+    def contextMenuEvent(self, event):
+        menu = QMenu(self)
+        self.panels.fill_menu(menu)
+        menu.exec(event.globalPos())
+        menu.deleteLater()
+
+
+class DragGhost(QWidget):
+    """A picture of the docked panel at the mouse. The panel itself moves when it is dropped."""
+
+    def __init__(self, parent, picture: QPixmap):
+        super().__init__(
+            parent,
+            Qt.WindowType.ToolTip
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowTransparentForInput,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setWindowOpacity(0.8)
+        self.picture = picture
+        self.resize(picture.deviceIndependentSize().toSize())
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, self.picture)
+        painter.setPen(QColor(C.SIGNAL))
+        painter.drawRect(self.rect().adjusted(0, 0, -1, -1))
+
+
+class DockGuides(QWidget):
+    """Shows where the panel can go while it is dragged, and the place it would take."""
+
+    SIZE = 40
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.target = ""
+        self.width_wanted = WIDTH
+        self.hide()
+
+    def side_at(self, point: QPoint) -> str:
+        if not self.rect().adjusted(-CATCH, 0, CATCH, 0).contains(point):
+            return ""
+        if point.x() < CATCH:
+            return "left"
+        return "right" if point.x() >= self.width() - CATCH else ""
+
+    def aim(self, side: str):
+        if side != self.target:
+            self.target = side
+            self.update()
+
+    def preview(self, side: str) -> QRect:
+        width = min(self.width_wanted, self.width() // 2)
+        return QRect(0 if side == "left" else self.width() - width, 0, width, self.height())
+
+    def guide(self, side: str) -> QRect:
+        x = 14 if side == "left" else self.width() - 14 - self.SIZE
+        return QRect(x, (self.height() - self.SIZE) // 2, self.SIZE, self.SIZE)
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        if self.target:
+            area = self.preview(self.target)
+            fill = QColor(C.SIGNAL)
+            fill.setAlpha(60)
+            painter.fillRect(area, fill)
+            painter.setPen(QColor(C.SIGNAL))
+            painter.drawRect(area.adjusted(0, 0, -1, -1))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        for side in SIDES:
+            box, chosen = self.guide(side), side == self.target
+            painter.setPen(QPen(QColor(C.SIGNAL if chosen else C.LINE_STRONG), 1))
+            painter.setBrush(QColor(C.SIGNAL_SOFT if chosen else C.RAISED))
+            painter.drawRoundedRect(QRectF(box).adjusted(0.5, 0.5, -0.5, -0.5), 4, 4)
+            icons.icon(f"panel-{side}", "signal" if chosen else "dim").paint(
+                painter, box.adjusted(9, 9, -9, -9)
+            )
+
+
+class FloatingPanel(QWidget):
+    """The window of the panel while it is not docked. It holds the panels of all tabs."""
+
+    placed = Signal()
+
+    def __init__(self, parent):
+        super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        self.setObjectName("floatingPanel")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+        self.setWindowTitle("Side panel")
+        self.setMouseTracking(True)
+        self.setMinimumSize(MIN_WIDTH + 2 * EDGE, MIN_HEIGHT)
+        column = QVBoxLayout(self)
+        column.setContentsMargins(EDGE, EDGE, EDGE, EDGE)
+        self.stack = QStackedWidget()
+        column.addWidget(self.stack)
+
+    def _edges(self, point: QPoint) -> Qt.Edge:
+        edges = Qt.Edge(0)
+        reach = EDGE + 4
+        if point.x() < reach:
+            edges |= Qt.Edge.LeftEdge
+        elif point.x() >= self.width() - reach:
+            edges |= Qt.Edge.RightEdge
+        if point.y() < reach:
+            edges |= Qt.Edge.TopEdge
+        elif point.y() >= self.height() - reach:
+            edges |= Qt.Edge.BottomEdge
+        return edges
+
+    def mouseMoveEvent(self, event):
+        edges = self._edges(event.position().toPoint())
+        across = edges & (Qt.Edge.LeftEdge | Qt.Edge.RightEdge)
+        down = edges & (Qt.Edge.TopEdge | Qt.Edge.BottomEdge)
+        if across and down:
+            falling = edges in (
+                Qt.Edge.LeftEdge | Qt.Edge.TopEdge,
+                Qt.Edge.RightEdge | Qt.Edge.BottomEdge,
+            )
+            shape = Qt.CursorShape.SizeFDiagCursor if falling else Qt.CursorShape.SizeBDiagCursor
+        elif across:
+            shape = Qt.CursorShape.SizeHorCursor
+        elif down:
+            shape = Qt.CursorShape.SizeVerCursor
+        else:
+            shape = Qt.CursorShape.ArrowCursor
+        self.setCursor(shape)
+
+    def mousePressEvent(self, event):
+        edges = self._edges(event.position().toPoint())
+        if event.button() == Qt.MouseButton.LeftButton and edges and self.windowHandle():
+            self.windowHandle().startSystemResize(edges)
+
+    def moveEvent(self, event):
+        super().moveEvent(event)
+        self.placed.emit()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.placed.emit()
+
+    def closeEvent(self, event):
+        # Alt+F4 hides it like the button does, see SidePanels
+        event.ignore()
+        self.parent().panels.set_hidden(True)
+
+
+class SidePanels(QObject):
+    """Puts the side panels of all tabs where the user wants them."""
+
+    changed = Signal()
+
+    def __init__(self, window):
+        super().__init__(window)
+        self.window = window
+        self.layout = Layout.load(window.store.get("side_panel"))
+        self.front = None
+        self.tabs: list = []
+        self._frame: FloatingPanel | None = None
+        self._ghost: DragGhost | None = None
+        self._grip = QPoint()
+        self._start = QPoint()
+        self._drag = None
+        self.guides = DockGuides(window)
+        self._save_timer = QTimer(self)
+        self._save_timer.setSingleShot(True)
+        self._save_timer.setInterval(400)
+        self._save_timer.timeout.connect(self.save)
+        window.installEventFilter(self)
+
+    # tabs
+
+    def add(self, tab):
+        self.tabs.append(tab)
+        tab.splitter.splitterMoved.connect(lambda *_: self._splitter_moved(tab))
+        self._arrange(tab)
+
+    def remove(self, tab):
+        if tab in self.tabs:
+            self.tabs.remove(tab)
+        if self._drag is tab:
+            self.cancel_drag()
+        if self._frame is not None and self._frame.stack.indexOf(tab.sidebar) >= 0:
+            self._frame.stack.removeWidget(tab.sidebar)
+            tab.sidebar.setParent(tab)
+        if self.front is tab:
+            self.front = None
+            self._show_frame()
+
+    def show(self, tab):
+        """The tab in front changed. None stands for a page without a patch."""
+        self.front = tab
+        if tab is not None:
+            self.fit(tab)
+        self._show_frame()
+        self.changed.emit()
+
+    def fit(self, tab):
+        """Give the docked panel its width and the comparison the rest."""
+        splitter, total = tab.splitter, tab.splitter.width()
+        at = splitter.indexOf(tab.sidebar)
+        if at < 0 or self.layout.hidden:
+            return
+        width = min(self.layout.width, max(MIN_WIDTH, total // 2))
+        if splitter.sizes()[at] != width:
+            sizes = [width, max(1, total - width)]
+            splitter.setSizes(sizes if at == 0 else sizes[::-1])
+
+    def _splitter_moved(self, tab):
+        at = tab.splitter.indexOf(tab.sidebar)
+        if at >= 0 and not self.layout.hidden:
+            self.layout.width = max(MIN_WIDTH, tab.splitter.sizes()[at])
+            self._save_timer.start()
+
+    # places
+
+    def _arrange(self, tab):
+        panel, splitter, layout = tab.sidebar, tab.splitter, self.layout
+        if layout.floating:
+            stack = self.frame().stack
+            if stack.indexOf(panel) < 0:
+                stack.addWidget(panel)
+            if tab is self.front:
+                stack.setCurrentWidget(panel)
+            return
+        if self._frame is not None:
+            self._frame.stack.removeWidget(panel)
+        at = SIDES.index(layout.side)
+        if splitter.indexOf(panel) != at:
+            splitter.insertWidget(at, panel)
+        splitter.setStretchFactor(splitter.indexOf(panel), 0)
+        splitter.setStretchFactor(splitter.indexOf(tab.tabs), 1)
+        for i in range(splitter.count()):
+            splitter.setCollapsible(i, False)
+        panel.setVisible(not layout.hidden)
+        self.fit(tab)
+
+    def apply(self, save: bool = True):
+        front = self.front
+        focused = QApplication.focusWidget()
+        inside = front is not None and focused is not None and front.sidebar.isAncestorOf(focused)
+        for tab in self.tabs:
+            self._arrange(tab)
+        self._show_frame()
+        if inside and self.layout.hidden:
+            front.diff.setFocus()
+        if save:
+            self.save()
+        self.changed.emit()
+
+    def save(self):
+        self._save_timer.stop()
+        saved = asdict(self.layout) | {"place": list(self.layout.place)}
+        self.window.save_later(lambda: self.window.store.set("side_panel", saved))
+
+    def dock(self, side: str):
+        self.layout.side, self.layout.floating, self.layout.hidden = side, False, False
+        self.apply()
+
+    def float_at(self, place: QRect | None = None):
+        self.layout.floating, self.layout.hidden = True, False
+        if place is not None:
+            self.layout.place = place.getRect()
+        self._place_frame()
+        self.apply()
+
+    def toggle_floating(self):
+        self.dock(self.layout.side) if self.layout.floating else self.float_at()
+
+    def set_hidden(self, hidden: bool):
+        if hidden != self.layout.hidden:
+            self.layout.hidden = hidden
+            self.apply()
+
+    def toggle(self):
+        if self.front is not None:
+            self.set_hidden(not self.layout.hidden)
+
+    def reset(self):
+        self.layout = Layout()
+        self.apply()
+
+    def fill_menu(self, menu: QMenu):
+        menu.clear()
+        group = QActionGroup(menu)
+        layout = self.layout
+        for text, icon, chosen, slot in (
+            ("Left", "panel-left", (False, "left"), lambda: self.dock("left")),
+            ("Right", "panel-right", (False, "right"), lambda: self.dock("right")),
+            ("Floating", "panel-float", (True, ""), self.float_at),
+        ):
+            action = menu.addAction(icons.icon(icon), text)
+            action.setCheckable(True)
+            action.setChecked(chosen == (layout.floating, "" if layout.floating else layout.side))
+            action.triggered.connect(lambda _=False, slot=slot: slot())
+            group.addAction(action)
+        menu.addSeparator()
+        hide = menu.addAction(icons.icon("eye-off"), f"Hide\t{KEYS['panel']}")
+        hide.triggered.connect(lambda: self.set_hidden(True))
+
+    # the floating window
+
+    def frame(self) -> FloatingPanel:
+        if self._frame is None:
+            self._frame = FloatingPanel(self.window)
+            self._place_frame()
+            self._frame.placed.connect(self._frame_placed)
+        return self._frame
+
+    def _place_frame(self):
+        """Where it was, or beside the rail when that screen is gone."""
+        frame = self.frame()
+        place = QRect(*self.layout.place) if self.layout.place else QRect()
+        grip = place.topLeft() + QPoint(place.width() // 2, PanelHeader.HEIGHT // 2)
+        if place.isEmpty() or QGuiApplication.screenAt(grip) is None:
+            corner = self.window.stack.mapToGlobal(QPoint(32, 48))
+            place = QRect(corner, FLOATING_SIZE)
+        frame.setGeometry(place)
+
+    def _frame_placed(self):
+        frame = self._frame
+        if frame.isVisible() and self.layout.floating:
+            self.layout.place = frame.geometry().getRect()
+            self._save_timer.start()
+
+    def _show_frame(self):
+        if self._frame is None:
+            return
+        layout, front = self.layout, self.front
+        wanted = layout.floating and not layout.hidden and front is not None
+        if wanted:
+            self._frame.stack.setCurrentWidget(front.sidebar)
+            focused = self._frame.focusWidget()
+            if focused is None or not front.sidebar.isAncestorOf(focused):
+                front.files.setFocus()
+        self._frame.setVisible(wanted and self.window.isVisible())
+
+    def eventFilter(self, watched, event):
+        if event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
+            QTimer.singleShot(0, self, self._show_frame)
+        return super().eventFilter(watched, event)
+
+    # dragging
+
+    def begin_drag(self, tab, pressed: QPoint):
+        self._drag = tab
+        panel = tab.sidebar
+        if self.layout.floating:
+            self._start = self.frame().pos()
+        else:
+            self._start = panel.mapToGlobal(QPoint(0, 0))
+            self._ghost = DragGhost(self.window, panel.grab())
+            self._ghost.move(self._start)
+            self._ghost.show()
+        self._grip = pressed - self._start
+        root = self.window.centralWidget()
+        self.guides.setParent(root)
+        corner = tab.splitter.mapTo(root, QPoint(0, 0))
+        self.guides.setGeometry(QRect(corner, tab.splitter.size()))
+        self.guides.width_wanted = self.layout.width
+        self.guides.target = ""
+        self.guides.show()
+        self.guides.raise_()
+
+    def drag_to(self, point: QPoint):
+        if self._drag is None:
+            return
+        (self._ghost or self.frame()).move(point - self._grip)
+        self.guides.aim(self.guides.side_at(self.guides.mapFromGlobal(point)))
+
+    def drop(self, point: QPoint):
+        if self._drag is None:
+            return
+        side = self.guides.side_at(self.guides.mapFromGlobal(point))
+        size = self._drag.sidebar.size()
+        docked = not self.layout.floating
+        self._end_drag()
+        if side:
+            if not docked:
+                # the next time it floats, it is back where it was before this drag
+                self.layout.place = (*self._start.toTuple(), *self.layout.place[2:])
+            self.dock(side)
+        elif docked:
+            height = max(MIN_HEIGHT, min(size.height(), FLOATING_SIZE.height()))
+            place = QRect(point - self._grip, QSize(size.width() + 2 * EDGE, height))
+            self.float_at(place)
+        else:
+            self.save()
+
+    def cancel_drag(self):
+        if self._drag is not None:
+            if self._ghost is None:
+                self.frame().move(self._start)
+            self._end_drag()
+
+    def _end_drag(self):
+        self._drag = None
+        self.guides.hide()
+        if self._ghost is not None:
+            self._ghost.hide()
+            self._ghost.deleteLater()
+            self._ghost = None

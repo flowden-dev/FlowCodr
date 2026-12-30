@@ -110,6 +110,7 @@ from .pictures import drawn
 from .pictureview import draw_svg
 from .preview import Preview
 from .schedule import same_root
+from .sidepanel import MIN_WIDTH, PanelHeader
 from .sources import Source, save_patch
 from .storage import path_key
 from .updates import Updated, UpdateState, forecast
@@ -120,7 +121,17 @@ from .widgets import DiffView, SourceEditor
 TAB_COMPARE, TAB_NOTES, TAB_COMMIT, TAB_SOURCE, TAB_BUILD, TAB_LOG = range(6)
 # narrower tabs do not list the steps in the status bar
 COMPACT_WIDTH = 1100
-SIDEBAR_WIDTH = 300
+# they choose another file in the list, or open the chosen one
+LIST_KEYS = (
+    Qt.Key.Key_Up,
+    Qt.Key.Key_Down,
+    Qt.Key.Key_PageUp,
+    Qt.Key.Key_PageDown,
+    Qt.Key.Key_Home,
+    Qt.Key.Key_End,
+    Qt.Key.Key_Return,
+    Qt.Key.Key_Enter,
+)
 # with this many files the list gets its filter
 FILTER_FROM = 9
 # bytes of the pictures that stay ready
@@ -469,6 +480,32 @@ class ReviewTab(QWidget):
             "folder-search", f"Show in Explorer ({keys['reveal']})", self._reveal_file
         )
         self.copy_path_button = self._tool("copy", "Copy the file path", self._copy_path)
+        self.declaration_button = self._tool(
+            "declaration",
+            f"Show declaration ({keys['declaration']} or Ctrl+Click)",
+            lambda: self.tools.ask("declaration"),
+        )
+        self.references_button = self._tool(
+            "references",
+            f"Find references ({keys['references']})",
+            lambda: self.tools.ask("references"),
+        )
+        self.remark_button = self._tool(
+            "comment-plus",
+            f"Comment on this line ({keys['remark']})",
+            lambda: self.tools.ask_remark(),
+        )
+        self.cleanup_file_button = self._tool(
+            "comment-off",
+            f"Remove new code comments in this file ({keys['cleanup_file']})",
+            self.remove_file_comments,
+        )
+        self.code_buttons = (
+            self.declaration_button,
+            self.references_button,
+            self.remark_button,
+            self.cleanup_file_button,
+        )
         self.file_buttons = (
             self.edit_result_button,
             self.mark_button,
@@ -476,6 +513,9 @@ class ReviewTab(QWidget):
             self.reveal_button,
             self.copy_path_button,
         )
+        for button in self.code_buttons:
+            row.addWidget(button)
+        row.addSpacing(12)
         for button in self.file_buttons:
             row.addWidget(button)
         # its own width never decides about the window
@@ -526,12 +566,15 @@ class ReviewTab(QWidget):
         self.splitter.setHandleWidth(1)
         sidebar = QWidget()
         sidebar.setObjectName("sidebar")
-        sidebar.setMinimumWidth(220)
+        sidebar.setMinimumWidth(MIN_WIDTH)
         self.sidebar = sidebar
         self.splitter.addWidget(sidebar)
         side = QVBoxLayout(sidebar)
         side.setContentsMargins(0, 0, 0, 0)
         side.setSpacing(0)
+        self.panel_header = PanelHeader(self.host.panels, self)
+        side.addWidget(self.panel_header)
+        side.addWidget(rule())
         self._build_repository(side)
         side.addWidget(rule())
         self._build_identity(side)
@@ -612,37 +655,19 @@ class ReviewTab(QWidget):
         self.diagnostics.setReadOnly(True)
         self.tabs.addTab(self.diagnostics, icons.icon("terminal"), "Log")
         self.tabs.currentChanged.connect(self._page_changed)
-        self.splitter.setStretchFactor(1, 1)
-        self.splitter.setCollapsible(1, False)
-        self.splitter.setSizes([SIDEBAR_WIDTH, 1140])
         return self.splitter
 
     def _build_palette(self):
         keys = self.host.KEYS
         self.palette_bar = ToolPalette()
         add = self.palette_bar.add
-        self.declaration_button = add(
-            "declaration",
-            f"Show declaration ({keys['declaration']} or Ctrl+Click)",
-            lambda: self.tools.ask("declaration"),
-        )
-        self.references_button = add(
-            "references",
-            f"Find references ({keys['references']})",
-            lambda: self.tools.ask("references"),
-        )
-        self.palette_bar.add_gap()
-        self.remark_button = add(
-            "comment-plus", f"Comment on this line ({keys['remark']})", self.tools.ask_remark
-        )
         self.remarks_button = add(
             "comments", "Your comments", lambda: self.tools.show_remarks(self.remarks_button)
         )
-        self.palette_bar.add_gap()
         self.cleanup_button = add(
             "comment-off",
-            f"Remove new code comments ({keys['cleanup']})",
-            self.remove_comments,
+            f"Remove all new code comments ({keys['cleanup']})",
+            lambda: self.remove_comments(),
         )
 
     def _build_edit_page(self):
@@ -1189,13 +1214,22 @@ class ReviewTab(QWidget):
         self.source_view.setReadOnly(
             busy or not self._draft_editable or not self._source_editing or self._applied
         )
-        named = self.view is not None and not editing
-        self.declaration_button.setEnabled(named)
-        self.references_button.setEnabled(named)
-        self.remark_button.setEnabled(named and file_ready)
+        named = self.view is not None and not editing and file_ready
+        code = named and self.tools.reads_code()
+        self.declaration_button.setEnabled(code)
+        self.references_button.setEnabled(code)
+        self.remark_button.setEnabled(named and not self.diff.shows_picture)
         self.remarks_button.setEnabled(bool(self.tools.remarks))
-        self.cleanup_button.setEnabled(
-            not locked and bool(self.review) and not self._applied and not self._draft_dirty
+        cleans = (
+            not locked
+            and not editing
+            and bool(self.review)
+            and not self._applied
+            and not self._draft_dirty
+        )
+        self.cleanup_button.setEnabled(cleans)
+        self.cleanup_file_button.setEnabled(
+            cleans and file_ready and not self.patch.files[self._current].binary
         )
         self.undo_button.setVisible(
             self._applied and self._stage == "applied" and bool(self._last_backup)
@@ -3296,7 +3330,11 @@ class ReviewTab(QWidget):
 
     # comments the patch adds to the code
 
-    def remove_comments(self):
+    def remove_file_comments(self):
+        self.remove_comments(self._current)
+
+    def remove_comments(self, only: int = -1):
+        """Take new comments out of the code, of the whole patch or of one file."""
         if self.busy() or not self.review or self._applied or self._draft_dirty:
             return
         if self._editing is not None:
@@ -3305,7 +3343,8 @@ class ReviewTab(QWidget):
 
         def found(items):
             if not items:
-                self._status("No removable comments")
+                here = " in this file" if only >= 0 else ""
+                self._status(f"No removable comments{here}")
                 return
             self._status("Selecting comments")
             # the dialog must not hold up jobs of other tabs that wait for this one
@@ -3313,7 +3352,7 @@ class ReviewTab(QWidget):
 
         self._run(
             "Looking for new comments…",
-            lambda: cleanup.find(review),
+            lambda: cleanup.find(review, only),
             found,
             kind="read",
             root=review.repo.root,
@@ -3324,7 +3363,7 @@ class ReviewTab(QWidget):
             return
         from .dialogs import CleanupDialog
 
-        dialog = CleanupDialog(self, items, self._current)
+        dialog = CleanupDialog(self, items)
         accepted = dialog.exec() == CleanupDialog.DialogCode.Accepted
         chosen = dialog.chosen()
         dialog.deleteLater()
@@ -4334,8 +4373,13 @@ class ReviewTab(QWidget):
         self._update_steps()
         self._fit_dock()
 
+    def _splitter_ready(self):
+        self.host.panels.fit(self)
+
     def showEvent(self, event):
         super().showEvent(event)
+        # the splitter has its real width only after the layout
+        QTimer.singleShot(0, self, self._splitter_ready)
         if not self._dock_fits:
             self._fit_dock()
 
@@ -4348,7 +4392,12 @@ class ReviewTab(QWidget):
                     index = item.data(0, ROLE_INDEX)
                     self._set_reviewed(index, index not in self._reviewed)
                     return True
+            if item is not None and event.button() == Qt.MouseButton.LeftButton:
+                # also for the file that is chosen already, behind an inspector or the log
+                self.tabs.setCurrentIndex(TAB_COMPARE)
         if watched is self.files and event.type() == QEvent.Type.KeyPress:
+            if event.key() in LIST_KEYS:
+                self.tabs.setCurrentIndex(TAB_COMPARE)
             if event.key() == Qt.Key.Key_Space and not event.modifiers():
                 self._toggle_mark()
                 return True

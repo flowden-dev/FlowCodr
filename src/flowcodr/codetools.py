@@ -492,6 +492,12 @@ class CodeTools(QObject):
         if not self.remarks:
             self.tab._status("No comments", "info")
             return
-        QApplication.clipboard().setText(remarks_message(self.remarks, self.tab.subject()))
+        workspace = self.workspace()
+
+        def content(path: str, after: bool) -> str | None:
+            sides = (workspace.after if after else workspace.before) if workspace else {}
+            return source_text(sides.get(path))
+
+        QApplication.clipboard().setText(remarks_message(self.remarks, content))
         count = "1 comment" if len(self.remarks) == 1 else f"{len(self.remarks)} comments"
-        self.tab._status(f"Message copied, {count}", "ok")
+        self.tab._status(f"Copied {count}", "ok")

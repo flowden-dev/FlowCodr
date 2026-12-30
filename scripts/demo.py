@@ -793,8 +793,6 @@ class Stage:
         self.store.remember(repo)
         (tab,) = self.open(patch, 1)
         self.show_file(tab, "badge.dds")
-        tab.diff.picture.canvas.split = 0.42
-        tab.diff.picture.canvas.update()
         self.save("pictures.png")
         dialog = LeakDialog(window, tab.title(), "commit", tab._leaks[1])
         dialog.show()

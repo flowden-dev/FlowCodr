@@ -32,7 +32,7 @@ flowchart LR
 | `cancel`, `schedule`, `keys`, `util` | Cancelling, which jobs may run together, hotkeys |
 | `theme`, `appearance`, `icons` | Colors of both themes, the choice of the system, SVG icons |
 | `widgets`, `overview`, `formatted`, `pictureview`, `hover`, `inspector`, `popups`, `components` | Parts of the window |
-| `review`, `codetools` | One patch tab |
+| `review`, `codetools`, `sidepanel` | One patch tab, the place of its side panel |
 | `builds`, `buildpage`, `buildview`, `buildsetup`, `projectpage` | Build queue, build view and its pages |
 | `window`, `dialogs`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
 
@@ -45,6 +45,10 @@ The first twelve rows and `cancel`, `schedule`, `keys` and `util` import no Qt w
 `ReviewTab.view` is the `review`, or else a `Preview` that is only for reading. Code tools ask `view.sides()`, so they work in both. `Engine.landed` finds the commit that once left every file as the patch does. It explains old patches whose files changed again.
 
 `ReviewTab._doing` names the running step from the click to the end of the chain: `check`, `update`, `test`, `apply`, `build`, `commit`, `push`. `_with_update_check` and `_test_first` stand before the apply. `_chain_end` closes every chain.
+
+## Side panel
+
+Each `ReviewTab` has its own `sidebar`, and `SidePanels` puts all of them in the same place: in the splitter of the tab, or in the stack of the one `FloatingPanel`. A drag never moves a docked panel to another window before the drop, because a widget loses the mouse then. `DragGhost` is a picture of it in the meantime. The setting `side_panel` keeps the `Layout`.
 
 ## Jobs
 

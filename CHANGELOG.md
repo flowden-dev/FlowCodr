@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.2.1 (2026-12-30)
+
+### Added
+
+- The side panel can be dragged to the other side or out of the window, and hidden with <kbd>Ctrl</kbd>+<kbd>L</kbd> or a button. The layout is kept, **Reset layout** in the menu restores the original one
+- Comments that a patch adds can be removed from the file on screen only, <kbd>Ctrl</kbd>+<kbd>K</kbd>
+- **Settings** has a button at the bottom left
+
+### Changed
+
+- Pictures are compared side by side. **Settings**, **General** has the slider as the default instead
+- The buttons for declaration, references and comments are above the code
+- **Copy comments** copies only the place, the lines around it and the comment
+
+### Fixed
+
+- A click on a file did not leave an inspector, the log or another page
+- Blocked buttons with an icon looked almost like the others
+
 ## 2.2.0 (2026-12-30)
 
 ### Added

@@ -7,6 +7,7 @@ import pytest
 from conftest import run
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication, QDialog, QMenu
+from test_commit import make_patch
 from test_mouse_flow import report
 from test_review_workflow import wait_idle
 from test_ui import make_window, ready
@@ -497,9 +498,9 @@ def test_comments_are_written_copied_and_kept(qtbot, window, tmp_path, repo):
     assert tab.copy_remarks_button.isVisible()
     tab.tools.copy_remarks()
     text = QApplication.clipboard().text()
-    assert "`hub.cpp`, line 6, in `Hub::record`" in text
-    assert "why this?" in text
-    assert "total = 0;" in text
+    assert text.startswith("`hub.cpp:6`, in `Hub::record`\n```cpp\n  4  ")
+    assert "\n> 6  " in text and "total = 0;" in text
+    assert text.endswith("```\nComment: why this?\n")
     # they are back after the patch was closed
     window.close_tab(tab)
     window.open_path(str(tmp_path / "sample.patch"))
@@ -551,11 +552,10 @@ def test_escape_keeps_no_comment_and_delete_removes_one(qtbot, window):
 # comments the patch adds
 
 
-def choose(monkeypatch, everything=True, seen=None):
+def choose(monkeypatch, seen=None):
     def accept(dialog):
         if seen is not None:
-            seen.append((dialog.file_chip.text().strip(), dialog.patch_chip.text().strip()))
-        (dialog.patch_chip if everything else dialog.file_chip).click()
+            seen.append([item.path for item in dialog.found])
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(CleanupDialog, "exec", accept)
@@ -576,7 +576,7 @@ def test_new_comments_leave_the_whole_patch_and_come_back(
     tab.remove_comments()
     qtbot.waitUntil(lambda: "Removed 2 comments" in tab.status_label.text(), timeout=10000)
     wait_idle(qtbot, window)
-    assert "2" in seen[0][1]
+    assert seen == [["hub.cpp"]]
     saved = (tmp_path / "sample.patch").read_bytes()
     assert b"newest value" not in saved
     assert b"always wins" not in saved
@@ -602,6 +602,27 @@ def test_no_new_comments_is_said_plainly(qtbot, window, monkeypatch):
     wait_idle(qtbot, window)
     tab.remove_comments()
     qtbot.waitUntil(lambda: "No removable comments" in tab.status_label.text(), timeout=10000)
+
+
+def test_new_comments_leave_one_file_only(qtbot, tmp_path, repo, monkeypatch):
+    def change():
+        (repo / "hello.cpp").write_text("int main() {\n    // first\n    return 2;\n}\n")
+        (repo / "other.cpp").write_text("// second\nint other = 1;\n")
+
+    window = make_window(qtbot, tmp_path, repo, Patch.parse(make_patch(repo, change), "a.patch"))
+    tab = ready(qtbot, window)
+    wait_idle(qtbot, window)
+    tab._select_file(tab.index_of("other.cpp"))
+    wait_idle(qtbot, window)
+    seen = []
+    choose(monkeypatch, seen)
+    qtbot.mouseClick(tab.cleanup_file_button, LEFT)
+    qtbot.waitUntil(lambda: "Removed 1 comment" in tab.status_label.text(), timeout=10000)
+    wait_idle(qtbot, window)
+    assert seen == [["other.cpp"]]
+    assert b"second" not in tab.patch.data and b"first" in tab.patch.data
+    qtbot.mouseClick(tab.cleanup_file_button, LEFT)
+    qtbot.waitUntil(lambda: "in this file" in tab.status_label.text(), timeout=10000)
 
 
 def test_cleanup_inside_a_zip_only_changes_this_patch(qtbot, tmp_path, repo, hub, monkeypatch):
@@ -684,7 +705,7 @@ def test_palette_follows_the_state(qtbot, tmp_path, repo, hub):
     window = make_window(qtbot, tmp_path, repo, hub)
     tab = ready(qtbot, window)
     wait_idle(qtbot, window)
-    for button in (tab.declaration_button, tab.references_button, tab.cleanup_button):
+    for button in (*tab.code_buttons, tab.cleanup_button):
         assert button.isEnabled()
         assert button.toolTip()
         assert not button.icon().isNull()
@@ -692,7 +713,7 @@ def test_palette_follows_the_state(qtbot, tmp_path, repo, hub):
     tab.apply()
     qtbot.waitUntil(lambda: tab._applied and window.idle(), timeout=10000)
     # an applied patch cannot be changed any more
-    assert not tab.cleanup_button.isEnabled()
+    assert not tab.cleanup_button.isEnabled() and not tab.cleanup_file_button.isEnabled()
     assert tab.references_button.isEnabled()
     assert KEYS["cleanup"] in tab.cleanup_button.toolTip()
 
@@ -702,12 +723,11 @@ def test_dialogs_fit_a_small_screen(qtbot, window):
 
     tab = show(qtbot, window, "hub.cpp")
     items = cleanup.find(tab.review)
-    dialog = dialogs.CleanupDialog(tab, items, tab._current)
+    dialog = dialogs.CleanupDialog(tab, items)
     qtbot.addWidget(dialog)
     dialog.show()
     assert dialog.width() <= 900
     assert dialog.height() <= 640
-    dialog.file_chip.click()
     assert sum(len(c) for c in dialog.chosen().values()) == 2
     for i in range(dialog.tree.topLevelItemCount()):
         dialog.tree.topLevelItem(i).setCheckState(0, Qt.CheckState.Unchecked)
