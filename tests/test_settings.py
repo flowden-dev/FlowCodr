@@ -164,6 +164,7 @@ def test_a_folder_without_git_is_not_added(qtbot, tmp_path, window, choose):
 
 
 def test_no_repository_is_pushed_off_a_full_list(qtbot, tmp_path, window, choose, other):
+    window.store.set("repository_limit", 50)
     for i in range(49):
         window.store.remember(tmp_path / f"r{i}")
     before = window.saved_repos()

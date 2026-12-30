@@ -147,7 +147,7 @@ def test_pictures_in_a_patch(qtbot, tmp_path, repo):
     view.prefer_slider(True)
     assert not canvas.beside and not view.beside.isChecked()
     assert view.labels[0].text().startswith("64 × 64   PNG")
-    assert not tab.raw_button.isVisible()
+    assert not tab.raw_button.isEnabled()
     # an enlarged version covers the old one
     assert canvas.target(0, canvas._areas()[0][1]) == canvas.target(1, canvas._areas()[1][1])
     assert tab._reviewed == {0}
@@ -162,7 +162,7 @@ def test_pictures_in_a_patch(qtbot, tmp_path, repo):
 
     tab.step_file(1)
     wait_idle(qtbot, window)
-    assert tab.diff.shows_picture and tab.raw_button.isVisible()
+    assert tab.diff.shows_picture and tab.raw_button.isEnabled()
     qtbot.mouseClick(tab.raw_button, LEFT)
     assert not tab.diff.shows_picture
     assert tab.diff.change_count.text() == "1 / 1"

@@ -9,7 +9,7 @@ from test_flow_after_push import with_server
 from test_settings import save_settings
 from test_tabs import diff, new_repo, open_window, report_html
 
-from flowcodr.dialogs import SettingsDialog
+from flowcodr.dialogs import PAGES, SettingsDialog
 from flowcodr.notes import REPORT_NAME
 from flowcodr.review import TAB_COMPARE, TAB_NOTES
 from flowcodr.storage import Store
@@ -67,7 +67,7 @@ def test_the_page(qtbot, parts):
     qtbot.addWidget(dialog)
     dialog.show()
     names = [dialog.categories.item(i).text() for i in range(dialog.pages.count())]
-    assert names == ["General", "Commit", "Build", "Code-Patcher", "Repositories", "System"]
+    assert names == list(PAGES)
     assert dialog.categories.currentItem().text() == "Code-Patcher"
     use, stay = dialog.report_options["use_reports"], dialog.report_options["stay_for_notes"]
     assert use.isChecked() and stay.isChecked()

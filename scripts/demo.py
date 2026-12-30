@@ -25,16 +25,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from cpp_project import fill, install_studio, project_text, solution_text
 from picture_samples import badge, saved
 from PySide6.QtCore import QPoint, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter
+from PySide6.QtGui import QColor, QPainter, QTextCursor
 from PySide6.QtWidgets import QApplication
 
-from flowcodr import guard
+from flowcodr import guard, keyboard
 from flowcodr.app import configure
 from flowcodr.buildmodel import Setup
 from flowcodr.buildpage import PAGE_OUTPUT, PAGE_PROJECT, PAGE_SETUP
 from flowcodr.components import ROLE_LABEL, mono
 from flowcodr.dialogs import LeakDialog, PatchAllDialog, SettingsDialog
-from flowcodr.history import HistoryDialog
 from flowcodr.storage import HistoryEntry, Store
 from flowcodr.theme import C
 from flowcodr.vcxproj import SETTINGS
@@ -699,7 +698,24 @@ class Stage:
         box = hub.tools._remark_popup
         box.editor.setPlainText("Why relaxed? The UI reads this value too.")
         self.save("comments.png", popup=box)
-        box.cancel()
+        box.close()
+        tools = hub.tools
+        for text in ("std::isnan(sample.value)", "seen ? sum / seen : 0.0"):
+            found = [i for i, line in enumerate(hub.diff.right.lines) if text in line.text]
+            for row in found[:1]:
+                column = hub.diff.right.lines[row].text.index(text)
+                cursor = QTextCursor(hub.diff.right.document().findBlockByNumber(row))
+                cursor.movePosition(QTextCursor.MoveOperation.Right, n=column)
+                cursor.movePosition(
+                    QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, len(text)
+                )
+                hub.diff.right.setTextCursor(cursor)
+                tools.write_remark(True, row)
+                tools._remark_popup.editor.setPlainText("Can this be simpler?")
+                tools._remark_popup.close()
+        tools.show_remarks(hub.remarks_button)
+        self.save("annotations.png", popup=tools._list_popup)
+        tools._list_popup.close()
         for key in ONE_CLICK:
             window.set_option(key, True)
         for i in range(len(hub.patch.files)):
@@ -763,7 +779,7 @@ class Stage:
         page.set_value(SETTINGS["ClCompile/WarningLevel"], "Level3")
         self.save("project.png")
         page.discard()
-        window.leave_builds()
+        window.show_patches()
 
     def light(self):
         self.app._appearance.choose("light")
@@ -808,6 +824,10 @@ class Stage:
         settings.show()
         self.save("settings.png", settings)
         settings.close()
+        settings = SettingsDialog(window, "Hotkeys")
+        settings.show()
+        self.save("hotkeys.png", settings)
+        settings.close()
         now = time.time()
         for days, repo, title, commit, subject, pushed, undone in EARLIER:
             self.store.add_history(
@@ -826,11 +846,10 @@ class Stage:
                     undone=bool(undone),
                 )
             )
-        history = HistoryDialog(window)
-        history.show()
-        self.wait(lambda: not history.busy())
-        self.save("history.png", history)
-        history.close()
+        window.show_history()
+        self.wait(lambda: not window.history_view.busy())
+        self.save("history.png")
+        window.show_patches()
 
     def close(self):
         self.window._closing_done = True
@@ -920,6 +939,8 @@ def main() -> int:
     output = Path(sys.argv[1] if len(sys.argv) > 1 else "docs/images").resolve()
     output.mkdir(parents=True, exist_ok=True)
     app = QApplication([])
+    # the pictures name the same hotkeys on every computer
+    keyboard.detect = lambda: keyboard.of_language("de_DE", "German")
     configure(app)
     os.environ["MSBUILD_STANDIN"] = json.dumps(MISTAKES)
     guard.memory = lambda: guard.Memory(32 * guard.GB, 26 * guard.GB, 40 * guard.GB)

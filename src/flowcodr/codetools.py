@@ -1,9 +1,10 @@
-"""The code tools of one patch tab: declarations, references and review comments."""
+"""The code tools of one patch tab: declarations, references and annotations."""
 
 from __future__ import annotations
 
 import logging
 import re
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
@@ -11,11 +12,21 @@ from PySide6.QtCore import QObject, QPoint, QRect, Signal
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
 from . import icons
-from .diff import MAX_LINES, colors_of, display_text
-from .feedback import Remark, dump_remarks, load_remarks, moved, remarks_message
+from .diff import MAX_LINES, character_index, colors_of, display_text
+from .feedback import (
+    AGENT,
+    FORMATS,
+    Remark,
+    Subject,
+    dump_remarks,
+    load_remarks,
+    moved,
+    remarks_message,
+)
 from .hover import Hover
 from .inspector import Inspectors, add_lookups
 from .jobs import Job
+from .keys import in_menu
 from .lines import Lines
 from .lookup import Found, Place, Workspace, source_text
 from .popups import RemarkPopup, RemarksPopup
@@ -288,7 +299,6 @@ class CodeTools(QObject):
 
     def _menu(self, after: bool, row: int, column: int, point: QPoint):
         editor = self.view.right if after else self.view.left
-        keys = self.tab.host.KEYS
         menu = QMenu(self.tab)
         named = bool(editor.has_names and column >= 0 and editor.word(row, column))
         last = self.inspectors.last
@@ -303,7 +313,7 @@ class CodeTools(QObject):
         exists = row in editor.remarks
         action = menu.addAction(
             icons.icon("comment" if exists else "comment-plus", "amber" if exists else "signal"),
-            f"{'Edit the comment' if exists else 'Comment on this line'}\t{keys['remark']}",
+            in_menu("Edit annotation" if exists else "Annotate", "remark"),
         )
         action.setEnabled(real and editor.takes_remarks)
         action.triggered.connect(partial(self.write_remark, after, row))
@@ -311,13 +321,13 @@ class CodeTools(QObject):
         action = menu.addAction(icons.icon("copy"), "Copy\tCtrl+C")
         action.setEnabled(editor.textCursor().hasSelection())
         action.triggered.connect(editor.copy)
-        action = menu.addAction(icons.icon("code"), f"Open in editor\t{keys['editor']}")
+        action = menu.addAction(icons.icon("code"), in_menu("Open in editor", "editor"))
         action.setEnabled(self.tab.editor_button.isEnabled())
         action.triggered.connect(self.tab._open_in_editor)
         menu.exec(point)
         menu.deleteLater()
 
-    # review comments
+    # annotations
 
     def remark_at(self, path: str, after: bool, line: int) -> int:
         return next(
@@ -330,11 +340,11 @@ class CodeTools(QObject):
         )
 
     def ask_remark(self):
-        """The shortcut: comment on the line of the cursor or on the selected lines."""
+        """The hotkey: annotate the marked code, or the line of the cursor."""
         if not self.source() or not self.on_code():
             return
         if self.view.other_form:
-            self.tab._status("Comments need the raw text view", "info")
+            self.tab._status("Annotations need the raw text", "info")
             return
         editor = self.view.focused_editor()
         after = editor is self.view.right
@@ -356,7 +366,7 @@ class CodeTools(QObject):
         if index >= 0:
             remark = self.remarks[index]
         else:
-            first, last = self._selected_rows(editor, row)
+            first, last, start, end = self._selected_rows(editor, row)
             shown = [item for item in editor.lines[first : last + 1] if item.number is not None]
             scopes = chain(self.view.rendered.outlines[1 if after else 0], shown[0].number)
             functions = [s.name for s in scopes if s.kind == "function"]
@@ -368,26 +378,53 @@ class CodeTools(QObject):
                 after,
                 "\n".join(item.text for item in shown),
                 functions[-1] if functions else "",
+                start,
+                end,
             )
+        self.point_out(remark)
         popup = RemarkPopup(self.tab, f"{Path(path).name}, {remark.where}", remark.text)
+        popup.destroyed.connect(self._unmark)
         popup.saved.connect(partial(self._keep, remark))
         popup.deleted.connect(partial(self._remove, remark))
         self._remark_popup = popup
         popup.open_at(self._row_area(editor, row))
 
+    def point_out(self, remark: Remark):
+        """Highlight the annotated code in the comparison."""
+        self.view.point_out(remark.line, remark.last, remark.after, remark.start, remark.end)
+
+    def _unmark(self):
+        try:
+            for editor in self.view.editors():
+                editor.show_words([])
+        except RuntimeError:
+            # the window went away with the popup
+            pass
+
     @staticmethod
-    def _selected_rows(editor, row: int) -> tuple[int, int]:
+    def _selected_rows(editor, row: int) -> tuple[int, int, int, int]:
+        """The rows that are meant, and the characters where a marked part starts and ends."""
         cursor = editor.textCursor()
         if cursor.hasSelection():
             document = editor.document()
             first = document.findBlock(cursor.selectionStart()).blockNumber()
-            end = document.findBlock(cursor.selectionEnd())
-            last = end.blockNumber()
-            if cursor.selectionEnd() == end.position() and last > first:
+            final = document.findBlock(cursor.selectionEnd())
+            last, end = final.blockNumber(), cursor.selectionEnd() - final.position()
+            if end == 0 and last > first:
                 last -= 1
+                end = document.findBlockByNumber(last).length() - 1
             if first <= row <= last and last - first < 200:
-                return first, last
-        return row, row
+                top, bottom = editor.lines.text_of(first), editor.lines.text_of(last)
+                start = (
+                    cursor.selectionStart() - document.findBlock(cursor.selectionStart()).position()
+                )
+                start, end = character_index(top, start), character_index(bottom, end)
+                gaps = not editor.lines.numbers[first] or not editor.lines.numbers[last]
+                blank = first == last and not top[start:end].strip()
+                if gaps or blank or (not top[:start].strip() and not bottom[end:].strip()):
+                    return first, last, -1, -1
+                return first, last, start, end
+        return row, row, -1, -1
 
     @staticmethod
     def _row_area(editor, row: int) -> QRect:
@@ -396,9 +433,7 @@ class CodeTools(QObject):
         return QRect(left, area.top(), 40, area.height())
 
     def _keep(self, remark: Remark, text: str):
-        kept = Remark(
-            remark.path, remark.line, remark.last, text, remark.after, remark.code, remark.scope
-        )
+        kept = replace(remark, text=text)
         if remark in self.remarks:
             self.remarks[self.remarks.index(remark)] = kept
         else:
@@ -430,7 +465,7 @@ class CodeTools(QObject):
             editor.set_remarks(marks)
 
     def patch_loaded(self, patch, edited: bool):
-        """Comments of a patch come back when it is opened again, and move along with edits."""
+        """Annotations come back when the patch is opened again, and move along with edits."""
         if edited and self.remarks:
             digest, rows = patch.digest, dump_remarks(self.remarks)
             self.tab.host.save_later(lambda: self.tab.store.save_remarks(digest, rows))
@@ -441,14 +476,14 @@ class CodeTools(QObject):
             try:
                 saved = load_remarks(self.tab.store.remarks(patch.digest))
             except Exception as exc:
-                logging.getLogger("flowcodr").warning("Comments: %s", exc)
-                self.tab.diagnostics.appendPlainText(f"Your comments could not be read: {exc}")
+                logging.getLogger("flowcodr").warning("Annotations: %s", exc)
+                self.tab.diagnostics.appendPlainText(f"Annotations could not be read: {exc}")
                 saved = []
             self.remarks = [r for r in saved if r.path in paths]
         self.remarks_changed.emit()
 
     def follow_edit(self, review):
-        """Find the commented lines again after the patch was edited."""
+        """Find the annotated lines again after the patch was edited."""
         texts = {s.path: source_text(s.content) for s in review.after}
         self.remarks = [
             moved(r, texts[r.path].split("\n")) if r.after and texts.get(r.path) else r
@@ -460,7 +495,7 @@ class CodeTools(QObject):
         if not self.remarks:
             self.ask_remark()
             return
-        popup = RemarksPopup(self.tab, self.remarks)
+        popup = RemarksPopup(self.tab, self.remarks, self.form())
         popup.picked.connect(self._go_to_remark)
         popup.deleted.connect(lambda i: self._remove(self.remarks[i]))
         popup.copy_requested.connect(self.copy_remarks)
@@ -470,13 +505,16 @@ class CodeTools(QObject):
 
     def _go_to_remark(self, index: int):
         remark = self.remarks[index]
-        self.tab.show_line(remark.path, remark.line, remark.after)
+        self.tab.show_line(
+            remark.path, remark.line, remark.after, then=partial(self.point_out, remark)
+        )
 
     def _clear(self):
-        count = "the comment" if len(self.remarks) == 1 else f"all {len(self.remarks)} comments"
+        several = len(self.remarks) > 1
+        count = f"all {len(self.remarks)} annotations" if several else "the annotation"
         answer = QMessageBox.question(
             self.tab,
-            "Delete comments?",
+            "Delete annotations?",
             f"Delete {count} on {self.tab.title()}?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
             QMessageBox.StandardButton.Cancel,
@@ -485,16 +523,27 @@ class CodeTools(QObject):
             self.remarks.clear()
             self._changed()
 
-    def copy_remarks(self):
+    def form(self) -> str:
+        chosen = self.tab.host.annotation_format
+        return chosen if chosen in dict(FORMATS) else AGENT
+
+    def copy_remarks(self, form: str = ""):
+        """Copy all annotations. A format that is chosen here stays for the next time."""
         if not self.remarks:
-            self.tab._status("No comments", "info")
+            self.tab._status("No annotations", "info")
             return
+        if form and form != self.form():
+            self.tab.host.set_annotation_format(form)
         workspace = self.workspace()
 
         def content(path: str, after: bool) -> str | None:
             sides = (workspace.after if after else workspace.before) if workspace else {}
             return source_text(sides.get(path))
 
-        QApplication.clipboard().setText(remarks_message(self.remarks, content))
-        count = "1 comment" if len(self.remarks) == 1 else f"{len(self.remarks)} comments"
+        source = self.source()
+        root = source.root if source else None
+        subject = Subject(self.tab.source.name, root.name if root else "")
+        message = remarks_message(self.remarks, content, self.form(), subject)
+        QApplication.clipboard().setText(message)
+        count = "1 annotation" if len(self.remarks) == 1 else f"{len(self.remarks)} annotations"
         self.tab._status(f"Copied {count}", "ok")

@@ -50,14 +50,15 @@ from .components import (
     rule,
 )
 from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
+from .hotkeypage import HotkeyPage
 from .integration import KIND_LABELS, KINDS
 from .jobs import Job
-from .storage import REPOSITORY_LIMIT, path_key
+from .storage import MAX_REPOSITORIES, path_key
 from .theme import C, code_family
 
 REPOSITORY_URL = "https://github.com/flowden-dev/FlowCodr"
 COL_PATH, COL_UPDATES, COL_ONLY = range(3)
-PAGES = ("General", "Commit", "Build", "Code-Patcher", "Repositories", "System")
+PAGES = ("General", "Hotkeys", "Commit", "Build", "Code-Patcher", "Repositories", "System")
 THEMES = (("system", "System"), ("dark", "Dark"), ("light", "Light"))
 OPTION_GROUPS = (
     (
@@ -154,14 +155,14 @@ class SettingsDialog(QDialog):
         self.categories.setIconSize(QSize(16, 16))
         self.categories.setAccessibleName("Categories")
         self.pages = QStackedWidget()
-        self.categories.currentRowChanged.connect(self.pages.setCurrentIndex)
+        self.categories.currentRowChanged.connect(self._show_page)
         outer.addWidget(self.categories)
         outer.addWidget(self.pages, 1)
         self.added = False
         self._add_job = None
         self._editor_paths = dict(store.get("editor_paths", {}) or {})
 
-        layout = self._add_page("General", "sliders")
+        layout = self._add_page("General", "gears")
         layout.addWidget(_heading("Appearance"))
         look = _fields()
         self.theme = QComboBox()
@@ -235,6 +236,10 @@ class SettingsDialog(QDialog):
         self.editor_path.textChanged.connect(self._editor_path_changed)
         self.editor_path.editingFinished.connect(self._show_program)
         layout.addStretch()
+
+        layout = self._add_page("Hotkeys", "keyboard")
+        self.hotkeys = HotkeyPage()
+        layout.addWidget(self.hotkeys, 1)
 
         layout = self._add_page("Commit", "commit")
         self.options = {}
@@ -315,6 +320,15 @@ class SettingsDialog(QDialog):
         repo_buttons.addWidget(self.remove_repo)
         repo_buttons.addWidget(self.remove_missing)
         repo_buttons.addStretch()
+        limit = QLabel("Limit")
+        limit.setObjectName("dim")
+        self.repo_limit = Stepper(
+            1, MAX_REPOSITORIES, store.repository_limit(), "", "Repository limit"
+        )
+        self.repo_limit.setToolTip("How many repositories a patch is compared with")
+        repo_buttons.addWidget(limit)
+        repo_buttons.addSpacing(4)
+        repo_buttons.addWidget(self.repo_limit)
         layout.addLayout(repo_buttons)
         self._elsewhere = {path_key(path): path for path in window.elsewhere_repos()}
         self._unchecked = {path_key(path): path for path in window.unchecked_repos()}
@@ -521,6 +535,11 @@ class SettingsDialog(QDialog):
         if appearance is not None:
             appearance.choose(self.theme.currentData())
 
+    def _show_page(self, index: int):
+        if PAGES[index] == "Hotkeys":
+            self.hotkeys.build()
+        self.pages.setCurrentIndex(index)
+
     def _add_page(self, name: str, icon_name: str) -> QVBoxLayout:
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -645,6 +664,8 @@ class SettingsDialog(QDialog):
             self.repo_list.addTopLevelItem(item)
         blocker.unblock()
         self.repo_heading.setText(f"Repositories: {len(repos)}")
+        # those on the list are never dropped by a lower limit
+        self.repo_limit.box.setMinimum(max(1, len(repos)))
         self.remove_repo.setEnabled(False)
         self.remove_missing.setEnabled(any(not Path(p).is_dir() for p in repos))
 
@@ -689,10 +710,11 @@ class SettingsDialog(QDialog):
         key = path_key(root)
         known = {path_key(path) for path in self.window.saved_repos()}
         if key not in known:
-            if len(known) >= REPOSITORY_LIMIT:
-                self._say(f"Limit of {REPOSITORY_LIMIT} repositories reached")
+            limit = self.repo_limit.value()
+            if len(known) >= limit:
+                self._say(f"Limit of {limit} repositories reached")
                 return
-            if not self.window.save(lambda: self.window.store.remember(root)):
+            if not self.window.save(lambda: self.window.store.remember(root, limit)):
                 self._say(f"{root.name} not saved")
                 return
             self.added = True
@@ -761,6 +783,8 @@ class SettingsDialog(QDialog):
             "editor_paths": paths,
             "menu_kinds": self._chosen_kinds(),
             "ignored_secrets": self._ignored,
+            "hotkeys": dict(self.hotkeys.chosen),
+            "repository_limit": self.repo_limit.value(),
             "commit_elsewhere": list(self._elsewhere.values()),
             "skip_update_check": list(self._unchecked.values()),
             **{key: box.isChecked() for key, box in self.options.items()},
@@ -837,9 +861,9 @@ class UpdateDialog(QDialog):
             text = f"{skipped} changes the files and leaves the commit to you, because a push "
             layout.addWidget(self._text(text + "would be refused.", "dim"))
         self.stop = QCheckBox(f"Don't check {single.name} for updates again" if single else "")
-        self.stop.setVisible(single is not None)
         layout.addSpacing(4)
         layout.addWidget(self.stop)
+        self.stop.setVisible(single is not None)
         row = QHBoxLayout()
         row.setSpacing(8)
         row.addStretch()
@@ -1053,8 +1077,8 @@ class LeakDialog(QDialog):
         self.risk = _note(
             "A pushed secret stays in the history, also when it is deleted later.", "dim"
         )
-        self.risk.setVisible(bool(leaks))
         layout.addWidget(self.risk)
+        self.risk.setVisible(bool(leaks))
         layout.addSpacing(4)
         row = QHBoxLayout()
         row.setSpacing(8)
@@ -1315,46 +1339,3 @@ class AboutDialog(QDialog):
         bottom.addWidget(source)
         layout.addLayout(bottom)
         self.setFocus()
-
-
-def _keys(keys: str) -> QLabel:
-    names = {"Return": "Enter", "Down": "↓", "Up": "↑"}
-    label = QLabel("+".join(names.get(key, key) for key in keys.split("+")))
-    label.setObjectName("keycap")
-    return label
-
-
-class ShortcutsDialog(QDialog):
-    """Every hotkey in groups, the most used first."""
-
-    ROW_HEIGHT = 27
-
-    def __init__(self, parent, columns):
-        super().__init__(parent)
-        self.setWindowTitle("Keyboard shortcuts")
-        body = QHBoxLayout(self)
-        body.setContentsMargins(24, 16, 24, 24)
-        body.setSpacing(40)
-        for groups in columns:
-            grid = QGridLayout()
-            grid.setHorizontalSpacing(10)
-            grid.setVerticalSpacing(0)
-            grid.setColumnStretch(1, 1)
-            row = 0
-            for title, rows in groups:
-                heading = QLabel(title)
-                heading.setObjectName("cardTitle")
-                heading.setContentsMargins(0, 14 if row else 0, 0, 4)
-                grid.addWidget(heading, row, 0, 1, 3)
-                row += 1
-                for icon_name, text, keys in rows:
-                    label = QLabel(text)
-                    label.setFixedHeight(self.ROW_HEIGHT)
-                    label.setMinimumWidth(max(170, label.sizeHint().width()))
-                    grid.addWidget(icon_label(icon_name), row, 0)
-                    grid.addWidget(label, row, 1)
-                    grid.addWidget(_keys(keys), row, 2, Qt.AlignmentFlag.AlignRight)
-                    row += 1
-            grid.setRowStretch(row, 1)
-            body.addLayout(grid, 1)
-        body.setSizeConstraint(QHBoxLayout.SizeConstraint.SetFixedSize)

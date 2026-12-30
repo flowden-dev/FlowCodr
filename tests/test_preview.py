@@ -1,11 +1,10 @@
 """Reading a patch that no repository fits: whole files if they can be found, else its parts."""
 
 import zipfile
-from pathlib import Path
 
 import pytest
 from conftest import run
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, Qt
 from test_review_workflow import wait_idle
 from test_ui import make_window, ready
 
@@ -288,11 +287,18 @@ def test_the_squares_always_fill_two_lines(qtbot, tmp_path, repo, patch):
     wait_idle(qtbot, window)
     strip = window.current_tab().scan_strip
     sizes = []
-    for count in (1, 20, 26, 27):
+    for count in (1, 20, 21, 50):
         strip.set_results([(f"r{i}", f"r{i}", "conflict", "") for i in range(count)])
-        sizes.append((strip._rows(), strip.sizeHint().width()))
+        sizes.append((len(strip.cells), strip.rest(), strip.sizeHint().height()))
         strip.resize(strip.sizeHint())
         assert not strip.grab().isNull()
-    assert [size[0] for size in sizes] == [2, 2, 2, 3]
-    assert len({size[1] for size in sizes}) == 1
-    assert Path(strip.cells[0][0]).name == "r0"
+    assert [size[:2] for size in sizes] == [(1, 0), (20, 0), (20, 1), (20, 30)]
+    assert len({size[2] for size in sizes}) == 1
+    assert [cell[0] for cell in strip.cells] == [f"r{i}" for i in range(20)]
+    # the chosen repository is always there, and the others keep their places
+    strip.set_selected("r44")
+    assert [cell[0] for cell in strip.cells] == [*(f"r{i}" for i in range(19)), "r44"]
+    wanted = []
+    strip.more_wanted.connect(lambda: wanted.append(True))
+    qtbot.mouseClick(strip, Qt.MouseButton.LeftButton, pos=strip._rest_area().center())
+    assert wanted

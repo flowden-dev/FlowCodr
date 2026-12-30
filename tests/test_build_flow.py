@@ -22,6 +22,7 @@ BAD = "int Run() { return 0; }\nint Count()\n{\n#error Clients is not declared\n
 SESSION = "app/server/Session.cpp"
 RELEASE = Setup("app.sln", ("Release|x64",))
 WAIT = 30000
+CONTROL_SHIFT = Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier
 
 
 class Place:
@@ -171,7 +172,7 @@ def test_a_test_is_not_repeated_for_the_same_files(qtbot, place):
     tab = window.current_tab()
     seen = []
     window.builds.finished.connect(lambda ticket, report: seen.append(ticket.test))
-    qtbot.keyClick(window, Qt.Key.Key_F9)
+    qtbot.keyClick(window, Qt.Key.Key_B, CONTROL_SHIFT)
     qtbot.waitUntil(lambda: not tab.busy() and window.idle(), timeout=WAIT)
     assert seen == [True] and not tab._applied
     assert "Test build succeeded" in tab.status_label.text()
@@ -219,7 +220,7 @@ def test_a_test_can_be_stopped(qtbot, place):
     tab.ack.setChecked(True)
     tab.apply()
     qtbot.waitUntil(lambda: "Session.cpp" in tab.problems.empty_text.text(), timeout=WAIT)
-    qtbot.keyClick(window, Qt.Key.Key_F9, Qt.KeyboardModifier.ShiftModifier)
+    qtbot.keyClick(window, Qt.Key.Key_X, CONTROL_SHIFT)
     qtbot.waitUntil(lambda: not tab.busy() and window.idle(), timeout=8000)
     assert not tab._applied and tab.ack.isChecked()
     assert tab.status_label.text() == "Test build cancelled"
@@ -394,7 +395,7 @@ def test_a_file_is_not_written_while_it_is_compiled(qtbot, place):
     window.show_builds(str(repo))
     window.build_view.build()
     qtbot.waitUntil(lambda: window.builds.holds(repo), timeout=WAIT)
-    window.leave_builds()
+    window.show_patches()
     tab.ack.setChecked(True)
     tab.apply()
     qtbot.waitUntil(lambda: tab._pending is not None, timeout=WAIT)
@@ -454,7 +455,7 @@ def test_the_build_view(qtbot, place):
     run(plain, "init", "-q")
     place.store.remember(plain)
     window = opened(qtbot, place)
-    qtbot.keyClick(window, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier)
+    qtbot.keyClick(window, Qt.Key.Key_W, Qt.KeyboardModifier.AltModifier)
     view = window.build_view
     qtbot.waitUntil(lambda: window.idle() and not view._jobs, timeout=WAIT)
     assert window.shows_builds() and window.build_button.isChecked()
@@ -496,7 +497,10 @@ def test_the_build_view(qtbot, place):
     view._fill_menu()
     labels = [action.text() for action in view.menu.actions()]
     assert "Clean" in labels and "Earlier builds" in labels
-    qtbot.keyClick(window, Qt.Key.Key_B, Qt.KeyboardModifier.ControlModifier)
+    # once more changes nothing
+    qtbot.keyClick(window, Qt.Key.Key_W, Qt.KeyboardModifier.AltModifier)
+    assert window.shows_builds()
+    qtbot.keyClick(window, Qt.Key.Key_Q, Qt.KeyboardModifier.AltModifier)
     assert not window.shows_builds() and window.stack.currentWidget() is window.empty
 
 

@@ -29,15 +29,16 @@ flowchart LR
 | `feedback` | Messages for the author of a patch |
 | `storage`, `integration`, `desktop`, `visualstudio` | Settings and history, Explorer menu, editors, a running Visual Studio |
 | `diff`, `lines`, `comparison`, `markdown`, `helpers` | Aligned lines, their compact form, colors, formatted Markdown, helper processes |
-| `cancel`, `schedule`, `keys`, `util` | Cancelling, which jobs may run together, hotkeys |
+| `search`, `glide` | Matches in the files of a patch, where to scroll for the next changes |
+| `cancel`, `schedule`, `keys`, `keyboard`, `util` | Cancelling, which jobs may run together, hotkeys and the keyboard they fit |
 | `theme`, `appearance`, `icons` | Colors of both themes, the choice of the system, SVG icons |
-| `widgets`, `overview`, `formatted`, `pictureview`, `hover`, `inspector`, `popups`, `components` | Parts of the window |
-| `review`, `codetools`, `sidepanel` | One patch tab, the place of its side panel |
+| `widgets`, `overview`, `formatted`, `pictureview`, `hover`, `inspector`, `popups`, `components`, `hints` | Parts of the window, tooltips with their hotkey |
+| `review`, `codetools`, `sidepanel` | One patch tab, the place of a side panel |
 | `batchview` | The tab of Patch all |
 | `builds`, `buildpage`, `buildview`, `buildsetup`, `projectpage` | Build queue, build view and its pages |
-| `window`, `dialogs`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
+| `window`, `dialogs`, `hotkeypage`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
 
-The first twelve rows and `cancel`, `schedule`, `keys` and `util` import no Qt widgets.
+The first twelve rows, `search`, `glide` and the row with `cancel` import no Qt widgets.
 
 ## A patch in a tab
 
@@ -47,9 +48,13 @@ The first twelve rows and `cancel`, `schedule`, `keys` and `util` import no Qt w
 
 `ReviewTab._doing` names the running step from the click to the end of the chain: `check`, `update`, `test`, `apply`, `build`, `commit`, `push`. `_with_update_check` and `_test_first` stand before the apply. `_chain_end` closes every chain.
 
-## Side panel
+## Views
 
-Each `ReviewTab` has its own `sidebar`, and `SidePanels` puts all of them in the same place: in the splitter of the tab, or in the stack of the one `FloatingPanel`. A drag never moves a docked panel to another window before the drop, because a widget loses the mouse then. `DragGhost` is a picture of it in the meantime. The setting `side_panel` keeps the `Layout`.
+`MainWindow.stack` holds the patch tabs, the overview of Patch all, `BuildView` and `HistoryView`. `other_view()` is the builds or the history while one of them is in front, and `shown_tab()` is `None` then, so a hotkey for a patch never reaches one that nobody sees. The history reads everything again each time it opens.
+
+## Side panels
+
+There are two `SidePanels`, one for the patches and one for the builds, with the settings `side_panel` and `build_panel`. Each `ReviewTab` has its own `sidebar`, and `SidePanels` puts all of them in the same place: in the splitter of the tab, or in the stack of the one `FloatingPanel`. A drag never moves a docked panel to another window before the drop, because a widget loses the mouse then. `DragGhost` is a picture of it in the meantime. `Layout.hidden` is not saved.
 
 Only the tab in front is laid out. `SidePanels` keeps the others in `_late` until they are shown. `DockGuides` stands on a picture of the area, so the editors below are not painted again with every step. `components.Pace` hands on one step per picture on the screen, because a mouse reports up to a thousand a second. The splitters use it too.
 
@@ -58,6 +63,16 @@ Only the tab in front is laid out. `SidePanels` keeps the others in `_late` unti
 `MainWindow._batch` is the run: queue, running patches and results. `BatchView` only reads it. An `Entry` per patch and per build outlives the tab of the patch, so the overview is complete after the finished tabs close. Its tab is in the same `tab_bar`, but `tabs()`, `tab_count()` and `current_tab()` only know patches.
 
 `_close_everything` closes the finished tabs and calls `settle`. When no build is left either, the overview is `over`. It counts down only if everything worked, nothing is open and somebody can see it.
+
+## Hotkeys
+
+`keys.GROUPS` is the list of all actions with their defaults, and the page in the settings shows it as it is. `KEYS` is one object that changes in place. A default such as `Alt+[Q]` names a place on the keyboard, and `keyboard.detect` tells which key is there. `Hotkeys.worked_out` puts the defaults and the choices of the user together, and a default gives way when a choice has the same keys.
+
+`MainWindow.hotkeys_changed` runs after a change and when Windows switches the keyboard. `hints.hint` keeps the text and the action of a tooltip apart, so `refresh_hints` can write it again.
+
+## Repositories
+
+`Engine.detect` compares a patch with all repositories and sorts them by relevance. `ScanStrip` shows the first 20. `Store.repos` has the last used ones first, which decides between equals. `_missing_file` and `_foreign_file` rule most of them out without starting Git, so 50 take a quarter of a second.
 
 ## Jobs
 

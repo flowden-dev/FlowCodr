@@ -13,9 +13,10 @@ from itertools import count
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEvent, QSignalBlocker, QSize, Qt, QTimer, QUrl
-from PySide6.QtGui import QAction, QDesktopServices, QIcon, QKeySequence
+from PySide6.QtGui import QAction, QDesktopServices, QGuiApplication, QIcon, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -30,7 +31,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import icons, schedule
+from . import icons, keyboard, schedule
 from .batchview import BatchView
 from .buildmodel import Report
 from .buildpage import BuildView, state_words
@@ -38,6 +39,8 @@ from .builds import Builds, Ticket
 from .components import DropOverlay, EmptyState, Notice, ToolButton, linked_options
 from .engine import AlreadyUndone, Engine, read_recovery
 from .git import Git, GitError
+from .hints import Hint, hint, refresh_hints
+from .history import HistoryView
 from .integration import (
     install_menu,
     installed_kinds,
@@ -48,7 +51,7 @@ from .integration import (
     update_menu,
 )
 from .jobs import Job, Writer
-from .keys import KEYS, PAGE_KEY, PATCH_KEY, key_name, shortcut_columns
+from .keys import KEYS, in_menu, named, sequences
 from .notes import Notes
 from .patch import Patch, PatchError
 from .review import (
@@ -63,7 +66,7 @@ from .review import (
 from .schedule import same_root
 from .sidepanel import SidePanels
 from .sources import Expanded, Source, expand, is_patch_name, natural_key
-from .storage import HistoryEntry, Store, path_key
+from .storage import HistoryEntry, ListFull, Store, path_key
 from .theme import RESOURCES, code_family
 from .updates import UpdateState
 from .updates import check as check_updates
@@ -154,6 +157,8 @@ class MainWindow(QMainWindow):
         # another program was in front, so files may have changed
         self._was_away = True
         self.raw_markdown = False
+        self.find_in_all = store.get("find_in_all", False) is True
+        self.annotation_format = store.get("annotation_format", "")
         self._closing_done = False
         self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
         self._options |= {key: store.get(key, default) is True for key, default in MORE_OPTIONS}
@@ -168,8 +173,15 @@ class MainWindow(QMainWindow):
         self._close_warned = False
         self._waived: dict[tuple[str, str], str] = {}
         self.builds = Builds(self)
+        # of the button for the builds, when one runs or failed
+        self._build_tone = ""
+        # the patches and the builds have their own side panel, the history has none
         self.panels = SidePanels(self)
-        self.panels.changed.connect(self._panel_changed)
+        self.build_panels = SidePanels(self, "build_panel")
+        for panels in (self.panels, self.build_panels):
+            panels.changed.connect(self._panel_changed)
+        KEYS.use(store.get("hotkeys", {}), keyboard.detect())
+        QGuiApplication.inputMethod().localeChanged.connect(self._keyboard_changed)
         # the last patch is through and only a build keeps the window open
         self._close_when_built = False
         self.setWindowTitle(APP_NAME)
@@ -222,7 +234,7 @@ class MainWindow(QMainWindow):
         self.options_menu.addAction(self._elsewhere_action)
         self.options_menu.aboutToShow.connect(self._update_repo_actions)
         self.options_menu.addSeparator()
-        more = self.options_menu.addAction(icons.icon("sliders"), "Settings")
+        more = self.options_menu.addAction(icons.icon("gears"), "Settings")
         more.triggered.connect(lambda: self.settings("Commit"))
         root = QWidget()
         self.setCentralWidget(root)
@@ -244,6 +256,8 @@ class MainWindow(QMainWindow):
         self.build_view = BuildView(self)
         self.build_view.add_requested.connect(self.add_repo)
         self.stack.addWidget(self.build_view)
+        # made when it is wanted
+        self.history_view: HistoryView | None = None
         self.builds.changed.connect(self._builds_changed)
         self.builds.progressed.connect(self._build_progressed)
         self.builds.looked.connect(self._solutions_found)
@@ -262,8 +276,7 @@ class MainWindow(QMainWindow):
             button.setText(f" {text}")
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             button.setProperty("labelled", True)
-        button.setToolTip(tip)
-        button.setAccessibleName(tip.split(" (")[0])
+        hint(button, tip)
         button.setObjectName(object_name)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         if slot:
@@ -318,19 +331,29 @@ class MainWindow(QMainWindow):
         self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.rail_tools = QStackedWidget()
         self.rail_tools.addWidget(QWidget())
-        self.build_button = ToolButton("hammer", f"Builds ({KEYS['builds']})", "dim")
-        self.build_button.setCheckable(True)
-        self.build_button.clicked.connect(self.toggle_builds)
-        self.history_button = ToolButton("history", f"History ({KEYS['history']})", "dim")
+        self.patches_button = ToolButton("patch", Hint("Patches", "patches"), "dim")
+        self.patches_button.clicked.connect(self.show_patches)
+        self.build_button = ToolButton("hammer", Hint("Builds", "builds"), "dim")
+        self.build_button.clicked.connect(lambda: self.show_builds())
+        self.history_button = ToolButton("history", Hint("History", "history"), "dim")
         self.history_button.clicked.connect(self.show_history)
-        self.panel_button = ToolButton("panel-left", f"Hide side panel ({KEYS['panel']})")
-        self.panel_button.clicked.connect(self.panels.toggle)
+        # one of them is always pressed, and pressing it again changes nothing
+        self.modes = QButtonGroup(self)
+        for button in (self.patches_button, self.build_button, self.history_button):
+            button.setCheckable(True)
+            button.toggled.connect(self._tint_modes)
+            self.modes.addButton(button)
+        self.patches_button.setChecked(True)
+        self.panel_button = ToolButton("panel-left", Hint("Hide side panel", "panel"))
+        self.panel_button.clicked.connect(self.toggle_panel)
         self.panel_button.hide()
-        self.settings_button = ToolButton("sliders", f"Settings ({KEYS['settings']})", "dim")
+        self.settings_button = ToolButton("gears", Hint("Settings", "settings"), "dim")
+        self.settings_button.setIconSize(QSize(20, 20))
         self.settings_button.clicked.connect(lambda: self.settings())
         self.rail_buttons = (
             self.menu_button,
             self.panel_button,
+            self.patches_button,
             self.build_button,
             self.history_button,
             self.settings_button,
@@ -340,36 +363,67 @@ class MainWindow(QMainWindow):
         column.addWidget(self.panel_button)
         column.addSpacing(8)
         column.addWidget(self.rail_tools, 1)
+        column.addWidget(self.patches_button)
         column.addWidget(self.build_button)
         column.addWidget(self.history_button)
+        column.addSpacing(8)
         column.addWidget(self.settings_button)
         return rail
 
+    def _tint_modes(self, *_):
+        """The icon of the view on screen has the accent. A build that failed or runs shows
+        that on its own button."""
+        for button, name in (
+            (self.patches_button, "patch"),
+            (self.build_button, "hammer"),
+            (self.history_button, "history"),
+        ):
+            tone = "signal" if button.isChecked() else "dim"
+            if button is self.build_button:
+                tone = self._build_tone or tone
+            button.setIcon(icons.icon(name, tone))
+
     def _panel_changed(self):
         """The button shows what a click does, on the side where the panel is."""
-        layout = self.panels.layout
-        self.panel_button.setVisible(self.panels.front is not None)
+        panels = self.front_panels()
+        self.panel_button.setVisible(panels is not None)
+        if panels is None:
+            return
+        layout = panels.layout
         self.panel_button.setIcon(
             icons.icon("panel-float" if layout.floating else f"panel-{layout.side}")
         )
         name = f"{'Show' if layout.hidden else 'Hide'} side panel"
-        self.panel_button.setToolTip(f"{name} ({KEYS['panel']})")
-        self.panel_button.setAccessibleName(name)
+        hint(self.panel_button, Hint(name, "panel"))
+
+    def front_panels(self) -> SidePanels | None:
+        """The side panel of the view on screen, if it has one."""
+        found = self.build_panels if self.shows_builds() else self.panels
+        return found if found.front is not None else None
+
+    def toggle_panel(self):
+        panels = self.front_panels()
+        if panels is not None:
+            panels.toggle()
 
     def reset_layout(self):
-        """The side panel and the small windows as in a new installation."""
+        """The side panels and the small windows as in a new installation."""
         self._places = {}
         self.save_later(lambda: self.store.set("places", {}))
         self.panels.reset()
+        self.build_panels.reset()
+        if self.history_view is not None:
+            self.history_view.divide()
         for tab in self.tabs():
             for page in tab.tools.inspectors.pages:
                 page.divide()
 
-    def _action(self, menu, label, shortcut, slot, icon_name=None):
+    def _action(self, menu, label, name, slot, icon_name=None, number: int = 0):
+        """`name` is the action in keys.py whose hotkey starts this."""
         action = QAction(label, self)
-        if shortcut:
-            action.setShortcut(QKeySequence(shortcut))
+        if name:
             action.setShortcutContext(Qt.ShortcutContext.WindowShortcut)
+            self._hotkeys.append((action, name, number))
         if icon_name:
             action.setIcon(icons.icon(icon_name))
         action.triggered.connect(slot)
@@ -403,15 +457,16 @@ class MainWindow(QMainWindow):
         """The menu holds what has no button of its own. Everything else is a hotkey only."""
         menu = QMenu(self)
         add = self._action
-        add(menu, "Open patches or ZIP…", KEYS["open"], self.open_dialog, "folder-open")
-        add(menu, "Open folder…", KEYS["open_folder"], self.open_folder_dialog, "folder")
+        self._hotkeys: list[tuple[QAction, str, int]] = []
+        add(menu, "Open patches or ZIP…", "open", self.open_dialog, "folder-open")
+        add(menu, "Open folder…", "open_folder", self.open_folder_dialog, "folder")
         add(menu, "Add repository…", None, self.add_repo, "folder-plus")
         menu.addSeparator()
         add(menu, "Apply all reviewed patches", None, self.apply_all, "layers")
         report = add(
             menu,
             "Copy a problem for Claude",
-            KEYS["agent"],
+            "agent",
             self.copy_for_agent,
             "agent",
         )
@@ -426,88 +481,102 @@ class MainWindow(QMainWindow):
         menu.aboutToHide.connect(lambda: report.setVisible(True))
         menu.addSeparator()
         add(menu, "Reset layout", None, self.reset_layout, "layout")
-        add(None, "Settings", KEYS["settings"], lambda: self.settings())
-        add(menu, "Keyboard shortcuts", KEYS["help"], self.help, "keyboard")
+        add(None, "Settings", "settings", lambda: self.settings())
         add(menu, "About", None, self.about, "info")
         menu.addSeparator()
         add(menu, "Exit", None, self.close, "power")
         self.menu_button.setMenu(menu)
         on_tab, on_tools = self._on_tab, self._on_tools
         for name, keys, slot in (
-            ("Save patch copy", KEYS["save_copy"], on_tab("_save_copy")),
-            ("Close patch or inspector", KEYS["close_tab"], self.close_front),
-            ("Check again", KEYS["check"], on_tab("check")),
-            ("Scan all repositories", KEYS["scan"], on_tab("detect")),
-            ("Previous patch", KEYS["prev_patch"], lambda: self.step_patch(-1)),
-            ("Next patch", KEYS["next_patch"], lambda: self.step_patch(1)),
-            ("Previous change", KEYS["prev_change"], lambda: self.step_change(-1)),
-            ("Next change", KEYS["next_change"], lambda: self.step_change(1)),
-            ("Previous file", KEYS["prev_file"], on_tab("step_file", -1)),
-            ("Next file", KEYS["next_file"], on_tab("step_file", 1)),
-            ("Previous change in all files", KEYS["prev_step"], on_tab("_step_change", -1)),
-            ("Next change in all files", KEYS["next_step"], on_tab("_step_change", 1)),
-            ("Mark file reviewed", KEYS["mark"], on_tab("_toggle_mark")),
-            ("Find in code", KEYS["find"], self.focus_find),
-            ("Filter files", KEYS["goto_file"], on_tab("focus_filter")),
+            ("Save patch copy", "save_copy", on_tab("_save_copy")),
+            ("Close patch or inspector", "close_tab", self.close_front),
+            ("Check again", "check", on_tab("check")),
+            ("Scan all repositories", "scan", on_tab("detect")),
+            ("Previous patch", "prev_patch", lambda: self.step_patch(-1)),
+            ("Next patch", "next_patch", lambda: self.step_patch(1)),
+            ("Previous change", "prev_change", lambda: self.step_change(-1)),
+            ("Next change", "next_change", lambda: self.step_change(1)),
+            ("Previous file", "prev_file", on_tab("step_file", -1)),
+            ("Next file", "next_file", on_tab("step_file", 1)),
+            ("Previous change in all files", "prev_step", on_tab("_step_change", -1)),
+            ("Next change in all files", "next_step", on_tab("_step_change", 1)),
+            ("Mark file reviewed", "mark", on_tab("_toggle_mark")),
+            ("Find in code", "find", self.focus_find),
+            ("Find in all files", "find_all", on_tab("switch_find_scope")),
+            ("Filter files", "goto_file", on_tab("focus_filter")),
             (
                 "Show spaces and tabs",
-                KEYS["whitespace"],
+                "whitespace",
                 lambda: self.set_whitespace(not self.store.get("show_whitespace", False)),
             ),
             (
                 "Raw text",
-                KEYS["raw_text"],
-                lambda: self.set_raw_markdown(not self.raw_markdown),
+                "raw_text",
+                self.switch_raw_text,
             ),
-            ("Edit the result", KEYS["edit_result"], on_tab("edit_result")),
-            ("Save the edit", KEYS["save_edit"], on_tab("save_edit")),
-            ("Show declaration", KEYS["declaration"], lambda: self._ask_code("declaration")),
-            ("Find references", KEYS["references"], lambda: self._ask_code("references")),
+            ("Edit the result", "edit_result", on_tab("edit_result")),
+            ("Save the edit", "save_edit", on_tab("save_edit")),
+            ("Show declaration", "declaration", lambda: self._ask_code("declaration")),
+            ("Find references", "references", lambda: self._ask_code("references")),
             (
                 "Declaration in other tab",
-                KEYS["declaration_other"],
+                "declaration_other",
                 lambda: self._ask_code("declaration", True),
             ),
             (
                 "References in other tab",
-                KEYS["references_other"],
+                "references_other",
                 lambda: self._ask_code("references", True),
             ),
-            ("Compare or inspector", KEYS["inspector"], on_tab("switch_inspector")),
-            ("Comment on this line", KEYS["remark"], on_tools("ask_remark")),
-            ("Copy your comments", KEYS["copy_remarks"], on_tools("copy_remarks")),
-            ("Remove all new code comments", KEYS["cleanup"], on_tab("remove_comments")),
+            ("Compare or inspector", "inspector", on_tab("switch_inspector")),
+            ("Annotate", "remark", on_tools("ask_remark")),
+            ("Copy annotations", "copy_remarks", on_tools("copy_remarks")),
+            ("Remove all new code comments", "cleanup", on_tab("remove_comments")),
             (
                 "Remove new code comments in this file",
-                KEYS["cleanup_file"],
+                "cleanup_file",
                 on_tab("remove_file_comments"),
             ),
-            ("Side panel", KEYS["panel"], self.panels.toggle),
-            ("Open in editor", KEYS["editor"], self.open_in_editor),
-            ("Show in Explorer", KEYS["reveal"], on_tab("_reveal_file")),
-            ("Copy commit message", KEYS["copy_commit"], on_tab("_copy_commit")),
-            ("Confirm review", KEYS["confirm"], on_tab("toggle_ack")),
-            ("Next step", KEYS["apply"], self.primary),
-            ("Next step (keypad)", "Ctrl+Enter", self.primary),
-            ("Apply, commit and push", KEYS["through"], self.patch_one),
-            ("Undo apply", KEYS["undo"], on_tab("undo_apply")),
-            ("All patches", KEYS["apply_all"], self.next_batch_step),
-            ("History", KEYS["history"], self.show_history),
-            ("Builds", KEYS["builds"], self.toggle_builds),
-            ("Build", KEYS["build"], lambda: self.build()),
-            ("Rebuild", KEYS["rebuild"], lambda: self.build("Rebuild")),
-            ("Stop the build", KEYS["stop_build"], self.stop_build),
-            ("Close patch or window", KEYS["finish"], lambda: self.finish()),
-            *(
-                (f"Patch {i}", f"{PATCH_KEY}+{i}", partial(self.show_patch, i - 1))
-                for i in range(1, 10)
-            ),
-            *(
-                (f"Page {i}", f"{PAGE_KEY}+{i}", partial(self.show_page, i - 1))
-                for i in range(1, 10)
-            ),
+            ("Side panel", "panel", self.toggle_panel),
+            ("Open in editor", "editor", self.open_in_editor),
+            ("Open folder", "reveal", on_tab("_reveal_file")),
+            ("Copy commit message", "copy_commit", on_tab("_copy_commit")),
+            ("Confirm review", "confirm", on_tab("toggle_ack")),
+            ("Next step", "apply", self.primary),
+            ("Apply, commit and push", "through", self.patch_one),
+            ("Undo apply", "undo", on_tab("undo_apply")),
+            ("All patches", "apply_all", self.next_batch_step),
+            ("History", "history", self.show_history),
+            ("Patches", "patches", self.show_patches),
+            ("Builds", "builds", lambda: self.show_builds()),
+            ("Build", "build", lambda: self.build()),
+            ("Rebuild", "rebuild", lambda: self.build("Rebuild")),
+            ("Stop the build", "stop_build", self.stop_build),
+            ("Close patch or window", "finish", lambda: self.finish()),
         ):
             add(None, name, keys, slot)
+        for i in range(1, 10):
+            add(None, f"Patch {i}", "patch_number", partial(self.show_patch, i - 1), number=i)
+            add(None, f"Page {i}", "page_number", partial(self.show_page, i - 1), number=i)
+        self._set_hotkeys()
+
+    def _set_hotkeys(self):
+        for action, name, number in self._hotkeys:
+            action.setShortcuts([QKeySequence(keys) for keys in sequences(name, number)])
+
+    def hotkeys_changed(self):
+        """Other hotkeys or another keyboard: the keys themselves and every tooltip."""
+        self._set_hotkeys()
+        refresh_hints(self)
+        for tab in self.tabs():
+            tab.name_pages()
+            tab._controls()
+        self.build_view.hotkeys_changed()
+        self._builds_changed()
+
+    def _keyboard_changed(self):
+        if KEYS.use(keyboard=keyboard.detect()):
+            self.hotkeys_changed()
 
     # tabs
 
@@ -539,13 +608,13 @@ class MainWindow(QMainWindow):
         return self._tab_at(self.tab_bar.currentIndex())
 
     def shown_tab(self) -> ReviewTab | None:
-        """The patch on screen, or None while the builds are in front of it."""
-        return None if self.shows_builds() else self.current_tab()
+        """The patch on screen, or None while another view is in front of it."""
+        return self.current_tab() if self.shows_patches() else None
 
     def select_tab(self, tab):
         index = self._index_of(tab)
         if index >= 0:
-            self.leave_builds()
+            self.show_patches()
             self.tab_bar.setCurrentIndex(index)
 
     def step_patch(self, direction: int):
@@ -553,8 +622,8 @@ class MainWindow(QMainWindow):
         count, index = self.tab_bar.count(), self.tab_bar.currentIndex()
         if not count:
             return
-        if self.shows_builds():
-            self.leave_builds()
+        if not self.shows_patches():
+            self.show_patches()
             return
         self.tab_bar.setCurrentIndex((index + direction) % count)
         if count == 1:
@@ -568,7 +637,7 @@ class MainWindow(QMainWindow):
             self.select_tab(tabs[index])
 
     def show_page(self, index: int):
-        front = self.build_view if self.shows_builds() else self.current_tab()
+        front = self.build_view if self.shows_builds() else self.shown_tab()
         if front is not None:
             front.set_page(index)
 
@@ -581,7 +650,7 @@ class MainWindow(QMainWindow):
             tab.step_change(direction)
 
     def focus_find(self):
-        front = self.build_view if self.shows_builds() else self.current_tab()
+        front = self.other_view() or self.current_tab()
         if front is not None:
             front.focus_find()
 
@@ -594,10 +663,10 @@ class MainWindow(QMainWindow):
 
     def _tab_clicked(self, index: int):
         if index >= 0:
-            self.leave_builds()
+            self.show_patches()
 
     def _current_changed(self, index: int):
-        if self.shows_builds():
+        if not self.shows_patches():
             self._update_chrome()
             self._resume_waiting()
             return
@@ -610,6 +679,7 @@ class MainWindow(QMainWindow):
         self.panels.show(tab)
         if tab is not None:
             tab.came_to_front()
+            tab.take_focus()
         self._update_chrome()
         self._resume_waiting()
 
@@ -662,13 +732,18 @@ class MainWindow(QMainWindow):
 
     def _update_chrome(self):
         tab = self.current_tab()
-        title = "Builds" if self.shows_builds() else tab.title() if tab else ""
+        title = tab.title() if tab else ""
+        if self.shows_builds():
+            title = "Builds"
+        elif self.shows_history():
+            title = "History"
         if not title and self.overview_in_front():
             title = "Patch all"
         self.setWindowTitle(f"{title} - {APP_NAME}" if title else APP_NAME)
         has_tabs = self.tab_bar.count() > 0
         self.tab_bar.setVisible(has_tabs)
-        self.header.setVisible(has_tabs)
+        # the row of patches belongs to their view
+        self.header.setVisible(has_tabs and self.shows_patches())
         loading = self._job is not None or self._loader is not None
         self.empty.status.set_background("Loading…" if loading else "")
         for tab in self.tabs():
@@ -700,23 +775,25 @@ class MainWindow(QMainWindow):
         busy = running or self._loader is not None or any(t.busy() for t in tabs)
         self.patch_all_button.setEnabled(not busy and bool(self._patchable()))
         self.patch_all_button.setToolTip(
-            f"Apply, commit and push every open patch ({key_name('apply_all')})"
+            named("Apply, commit and push every open patch", "apply_all")
         )
         self.commit_all_button.setVisible(several and bool(commits))
         self.push_all_button.setVisible(several and bool(pushes))
         self.push_all_button.setText(f" Push all  {len(pushes)}")
         self.push_all_button.setEnabled(bool(pushes) and not running)
         self.push_all_button.setToolTip(
-            f"Push every committed patch ({key_name('apply_all')})\n" + "\n".join(pushes[:10])
+            named("Push every committed patch", "apply_all") + "\n" + "\n".join(pushes[:10])
         )
         self.commit_all_button.setText(f" Commit all  {commits}" if commits else " Commit all")
         self.commit_all_button.setEnabled(bool(commits) and not running)
         self.commit_all_button.setToolTip(
-            f"Commit every applied patch with its message ({key_name('apply_all')})"
+            named("Commit every applied patch with its message", "apply_all")
         )
 
     def close_front(self):
         """The inspector in front, otherwise the patch."""
+        if not self.shows_patches():
+            return
         tab = self.current_tab()
         page = tab.tools.inspectors.current() if tab is not None else None
         if page is not None:
@@ -789,6 +866,10 @@ class MainWindow(QMainWindow):
 
     def finish(self, tab=None):
         """The Close button: done with this patch, and with the window if it was the last one."""
+        if tab is None and not self.shows_patches() and self.tab_bar.count():
+            # the first press only leads back to them
+            self.show_patches()
+            return
         tab = tab or self.current_tab()
         if tab is None and self.overview_in_front():
             self._overview_closed()
@@ -860,13 +941,6 @@ class MainWindow(QMainWindow):
         logging.getLogger("flowcodr").warning("History: %s", error)
         if tab is not None:
             tab.diagnostics.appendPlainText(f"The history could not be saved: {error}")
-
-    def show_history(self):
-        from .history import HistoryDialog
-
-        dialog = HistoryDialog(self)
-        dialog.exec()
-        dialog.deleteLater()
 
     def open_entry(self, entry: HistoryEntry) -> str:
         """Open a patch from the history. Returns what went wrong, or nothing."""
@@ -1151,7 +1225,7 @@ class MainWindow(QMainWindow):
 
     def _update_repo_actions(self):
         tab = self.current_tab()
-        self._through_action.setText(f"Apply, commit and push\t{key_name('through')}")
+        self._through_action.setText(in_menu("Apply, commit and push", "through"))
         self._through_action.setEnabled(tab is not None and tab.can_go_through())
         root = tab.target() if tab is not None else ""
         name = Path(root).name.replace("&", "&&") if root else "this repository"
@@ -1196,6 +1270,11 @@ class MainWindow(QMainWindow):
         tab.show_raw_markdown(self.raw_markdown)
         tab.diff.picture.prefer_slider(self.store.get("picture_view", "beside") == "slider")
 
+    def switch_raw_text(self):
+        tab = self.shown_tab()
+        if tab is not None and tab.raw_button.isEnabled():
+            tab.raw_button.toggle()
+
     def set_raw_markdown(self, raw: bool):
         """Shared by all tabs until the app closes. Every start shows formatted Markdown."""
         self.raw_markdown = bool(raw)
@@ -1208,12 +1287,38 @@ class MainWindow(QMainWindow):
             tab.show_whitespace(visible)
         self.save_later(lambda: self.store.set("show_whitespace", visible))
 
+    def set_find_scope(self, everywhere: bool):
+        """The search in one file or in all, the same for every tab."""
+        if everywhere == self.find_in_all:
+            return
+        self.find_in_all = everywhere
+        for tab in self.tabs():
+            tab.find_all_button.setChecked(everywhere)
+        self.save_later(lambda: self.store.set("find_in_all", everywhere))
+
+    def set_annotation_format(self, name: str):
+        self.annotation_format = name
+        self.save_later(lambda: self.store.set("annotation_format", name))
+
     def saved_repos(self) -> list[str]:
         try:
             return self.store.repos()
         except Exception as exc:
             self._status(f"Repository list not readable: {exc}", "error")
             return []
+
+    def remember_repo(self, root: Path) -> bool:
+        """Put a repository on the list, or say why there is no room for it."""
+        try:
+            self.store.remember(root)
+            return True
+        except ListFull as full:
+            self._status(str(full), "warn")
+            status = self.current_tab().status if self.current_tab() else self.empty.status
+            status.offer("gears", "Settings", lambda: self.settings("Repositories"))
+        except Exception as exc:
+            self._save_failed(exc)
+        return False
 
     def save(self, action) -> bool:
         try:
@@ -1266,6 +1371,9 @@ class MainWindow(QMainWindow):
         self._update_empty_state()
 
     def _status(self, text, tone="info"):
+        front = self.other_view()
+        if front is not None:
+            front.status.note(text, tone)
         tab = self.current_tab()
         if tab is not None:
             tab._status(text, tone)
@@ -1412,52 +1520,77 @@ class MainWindow(QMainWindow):
     # batch apply and commit
 
     def primary(self):
-        if self.shows_builds():
-            self.build_view.primary()
+        front = self.other_view()
+        if front is not None:
+            front.primary()
             return
         tab = self.current_tab()
         if tab is not None:
             tab.primary()
 
-    # builds
+    # views
 
     def shows_builds(self) -> bool:
         return self.stack.currentWidget() is self.build_view
 
-    def toggle_builds(self):
-        """The button and its hotkey also lead back to the patch."""
-        if self.shows_builds():
-            self.leave_builds()
-        else:
-            self.show_builds()
+    def shows_history(self) -> bool:
+        return self.history_view is not None and self.stack.currentWidget() is self.history_view
+
+    def shows_patches(self) -> bool:
+        return self.other_view() is None
+
+    def other_view(self) -> BuildView | HistoryView | None:
+        """The builds or the history while one of them is in front of the patches."""
+        front = self.stack.currentWidget()
+        return front if front is self.build_view or self.shows_history() else None
+
+    def show_patches(self):
+        if not self.shows_patches():
+            self._leave_view()
+            self._show_front(self.current_tab())
+        self.patches_button.setChecked(True)
+
+    def _leave_view(self):
+        """What the view that goes away has to end. The next one is not shown yet."""
+        self.notice.clear()
+        if self.shows_history():
+            self.history_view.leave()
+        self.build_panels.show(None)
+
+    def show_history(self):
+        self.history_button.setChecked(True)
+        if self.shows_history():
+            return
+        if self.history_view is None:
+            self.history_view = HistoryView(self)
+            self.stack.addWidget(self.history_view)
+        self._leave_view()
+        self.stack.setCurrentWidget(self.history_view)
+        self.rail_tools.setCurrentIndex(0)
+        self.panels.show(None)
+        self.history_view.opened()
+        self._update_chrome()
+
+    # builds
 
     def show_builds(self, root: str = ""):
+        """The view of the builds. Without a repository it keeps the one it shows, or takes the
+        one of the patch on screen."""
+        self.build_button.setChecked(True)
+        if self.shows_builds() and not root:
+            return
         tab = self.current_tab()
         if not root and tab is not None:
             root = tab.target()
+        self._leave_view()
         self.stack.setCurrentWidget(self.build_view)
         self.rail_tools.setCurrentIndex(0)
         self.panels.show(None)
-        self._mark_builds(True)
         self.build_view.opened(root)
         self._update_chrome()
 
-    def leave_builds(self):
-        if self.shows_builds():
-            self._show_front(self.current_tab())
-            self._update_chrome()
-        self._mark_builds(False)
-
-    def _mark_builds(self, shown: bool):
-        self.build_button.setChecked(shown)
-        if self.tab_bar.property("behind") != shown:
-            # no patch is marked as the one on screen
-            self.tab_bar.setProperty("behind", shown)
-            self.tab_bar.style().unpolish(self.tab_bar)
-            self.tab_bar.style().polish(self.tab_bar)
-
     def build(self, action: str = "Build"):
-        """F9: test the patch on screen, or build the repository."""
+        """Test the patch on screen, or build the repository."""
         tab = self.shown_tab()
         if tab is not None and action == "Build" and tab.can_test():
             tab.test_build()
@@ -1524,9 +1657,9 @@ class MainWindow(QMainWindow):
             and not report.ok
             and report.stopped != "cancelled"
         ]
-        tone = "signal" if ticket else "error" if failed else "dim"
-        self.build_button.setIcon(icons.icon("hammer", tone))
-        tip = f"Builds ({KEYS['builds']})"
+        self._build_tone = "signal" if ticket else "error" if failed else ""
+        self._tint_modes()
+        tip = named("Builds", "builds")
         if ticket is not None:
             tip += f"\n{Path(ticket.root).name}: {state_words(ticket.state)}"
         elif failed:
@@ -2021,7 +2154,7 @@ class MainWindow(QMainWindow):
     # the overview of Patch all
 
     def overview_in_front(self) -> bool:
-        """Its tab is the current one. The builds can still cover it."""
+        """Its tab is the current one. Another view can still cover it."""
         index = self.tab_bar.currentIndex()
         return self.overview is not None and self.tab_bar.tabData(index) is self.overview
 
@@ -2047,7 +2180,7 @@ class MainWindow(QMainWindow):
                 index = self.tab_bar.insertTab(0, "Patch all")
                 self.tab_bar.setTabData(index, view)
         self.overview.begin(tabs, left_out)
-        self.leave_builds()
+        self.show_patches()
         self.tab_bar.setCurrentIndex(self._index_of(self.overview))
         self._show_front(None)
 
@@ -2435,7 +2568,7 @@ class MainWindow(QMainWindow):
         engine = self.engine
 
         def done(repo):
-            if self.save(lambda: self.store.remember(repo.root)):
+            if self.remember_repo(repo.root):
                 self._status(f"Repository added: {repo.root.name}", "ok")
                 self.repos_changed()
 
@@ -2498,11 +2631,14 @@ class MainWindow(QMainWindow):
                 git = Git(values["git"])
                 version = git.run(None, "--version").stdout.decode("utf-8", "replace").strip()
             except (GitError, OSError) as exc:
+                # everything else is saved, also on a computer without Git
                 if self.engine is None:
-                    raise
-                warnings.append(f"Git not changed: {exc}")
-                git, version = self.engine.git, self.git_version
-            self.store.set_many({**values, "git": git.executable})
+                    git, version = None, ""
+                    warnings.append(str(exc))
+                else:
+                    git, version = self.engine.git, self.git_version
+                    warnings.append(f"Git not changed: {exc}")
+            self.store.set_many({**values, "git": git.executable if git else before["git"]})
             kinds = normalize_kinds(values["menu_kinds"])
             if menu_before and kinds != tuple(menu_before):
                 try:
@@ -2513,9 +2649,12 @@ class MainWindow(QMainWindow):
 
         def done(result):
             git, self.git_version, warnings = result
-            new_git = self.engine is None or self.engine.git.executable != git.executable
+            new_git = git is not None and (
+                self.engine is None or self.engine.git.executable != git.executable
+            )
             unchecked = self._unchecked
-            self.engine = Engine(git, self.store.folder)
+            if git is not None:
+                self.engine = Engine(git, self.store.folder)
             self._git_searched = True
             self._elsewhere = self._read_paths("commit_elsewhere")
             self._unchecked = self._read_paths("skip_update_check")
@@ -2533,6 +2672,8 @@ class MainWindow(QMainWindow):
             self.ignored_secrets = self._read_ignored()
             for key, default in MORE_OPTIONS:
                 self._options[key] = values.get(key, default) is True
+            if KEYS.use(values["hotkeys"]):
+                self.hotkeys_changed()
             self._apply_theme()
             self._apply_code_font()
             self.build_view.settings_changed()
@@ -2617,13 +2758,6 @@ class MainWindow(QMainWindow):
 
         self._run("Updating Explorer integration…", work, done)
 
-    def help(self):
-        from .dialogs import ShortcutsDialog
-
-        dialog = ShortcutsDialog(self, shortcut_columns())
-        dialog.exec()
-        dialog.deleteLater()
-
     def about(self):
         from .dialogs import AboutDialog
 
@@ -2701,7 +2835,7 @@ class MainWindow(QMainWindow):
             front = self.overview if self.overview_in_front() else self.current_tab()
             if front is None:
                 self.show_builds()
-            where = self.build_view if self.shows_builds() else front
+            where = self.other_view() or front
             where.status.note("Build running, close again to stop it", "warn")
             event.ignore()
             return
@@ -2719,6 +2853,9 @@ class MainWindow(QMainWindow):
             lambda: self.store.set("geometry", bytes(self.saveGeometry().toBase64()).decode())
         )
         self.panels.save()
+        self.build_panels.save()
+        if self.history_view is not None:
+            self.history_view.leave()
         self.hide()
         self._watch.stop()
         self._loads.clear()

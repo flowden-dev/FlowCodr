@@ -14,7 +14,6 @@ from test_ui import make_window, ready
 
 from flowcodr import cancel
 from flowcodr.engine import Engine
-from flowcodr.keys import shortcut_columns
 from flowcodr.notes import REPORT_NAME
 from flowcodr.patch import Patch
 from flowcodr.schedule import may_start
@@ -729,8 +728,8 @@ def test_a_later_patch_waits_from_its_first_step(tmp_path):
     assert may_start(committing, "read", str(tmp_path / "x"), [earlier])
 
 
-def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):
-    from flowcodr.dialogs import AboutDialog, SettingsDialog, ShortcutsDialog
+def test_about_needs_no_close_button(qtbot, tmp_path, repo, patch):
+    from flowcodr.dialogs import AboutDialog, SettingsDialog
 
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
@@ -740,14 +739,12 @@ def test_about_and_shortcuts_need_no_close_button(qtbot, tmp_path, repo, patch):
     labels = [b.text().strip() for b in about.findChildren(QPushButton)]
     assert labels == ["GitHub"]
     assert not any("Review a Git patch" in label.text() for label in about.findChildren(QLabel))
-    shortcuts = ShortcutsDialog(window, shortcut_columns())
-    qtbot.addWidget(shortcuts)
-    assert not shortcuts.findChildren(QDialogButtonBox)
+    assert not about.findChildren(QDialogButtonBox)
     settings = SettingsDialog(window, "System")
     qtbot.addWidget(settings)
-    assert settings.pages.count() == 6
+    assert settings.pages.count() == 7
     assert settings.categories.currentItem().text() == "System"
-    assert settings.pages.currentIndex() == 5
+    assert settings.pages.currentIndex() == 6
     assert any(b.toolTip() == "Open folder" for b in settings.findChildren(QToolButton))
     menu = [a.text() for a in window.menu_button.menu().actions()]
     assert "About" in menu

@@ -14,7 +14,6 @@ from test_ui import make_window, ready
 
 from flowcodr.components import ElidedLabel, StatusBanner, brief
 from flowcodr.dialogs import SettingsDialog
-from flowcodr.history import HistoryDialog
 from flowcodr.review import FILTER_FROM, TAB_COMPARE, TAB_LOG
 
 LEFT = Qt.MouseButton.LeftButton
@@ -138,7 +137,7 @@ def test_the_pages_have_the_usual_order(qtbot, tmp_path, repo, patch):
 def test_buttons_without_text_have_a_name_and_a_tooltip(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
-    groups = (tab.repo_buttons, tab.code_buttons, tab.file_buttons, window.rail_buttons)
+    groups = (tab.repo_buttons, tab.file_buttons, window.rail_buttons)
     for button in [button for group in groups for button in group]:
         assert not button.text()
         assert not button.icon().isNull()
@@ -156,7 +155,7 @@ def test_the_rail_shows_the_tools_of_the_patch_in_front(qtbot, tmp_path, repo, p
     for tab in window.tabs():
         window.select_tab(tab)
         assert window.rail_tools.currentWidget() is tab.palette_bar
-        assert tab.cleanup_button.isVisible() and tab.references_button.isVisible()
+        assert tab.cleanup_button.isVisible() and tab.remark_button.isVisible()
     for tab in window.tabs():
         window.close_tab(tab)
     assert window.rail_tools.count() == 1
@@ -211,7 +210,7 @@ def test_tooltips_name_the_shortcut_in_brackets(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
     tips = [w.toolTip() for w in window.findChildren(QAbstractButton) if w.toolTip()]
-    assert "History (Ctrl+H)" in tips
+    assert "History (Alt+E)" in tips
     assert [tip for tip in tips if " · " in tip] == []
     named = [w.accessibleName() for w in window.findChildren(QAbstractButton)]
     assert [name for name in named if "Ctrl+" in name] == []
@@ -253,9 +252,8 @@ def test_the_history_opens_the_recovery_folder(qtbot, tmp_path, repo, patch, mon
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
     applied(qtbot, window, tab)
-    dialog = HistoryDialog(window)
-    qtbot.addWidget(dialog)
-    dialog.show()
+    window.show_history()
+    dialog = window.history_view
     folders = []
     monkeypatch.setattr(QDesktopServices, "openUrl", folders.append)
     button = next(b for b in dialog.findChildren(QAbstractButton) if "Recovery folder" in b.text())

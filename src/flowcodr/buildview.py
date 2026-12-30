@@ -37,7 +37,9 @@ from .buildlog import Problem
 from .buildmodel import Report
 from .components import ROLE_INFO, ElidedLabel, IconLabel, Splitter, mono
 from .diff import MAX_LINES, colors_of, display_text, utf16_length
+from .hints import Hint, hint
 from .jobs import Job
+from .keys import in_menu
 from .lines import Lines
 from .lookup import MAX_SOURCE_BYTES, source_text
 from .theme import C
@@ -142,7 +144,7 @@ class ProblemsView(QWidget):
         self.editor_button = QToolButton()
         self.editor_button.setIcon(icons.icon("code"))
         self.editor_button.setIconSize(QSize(16, 16))
-        self.editor_button.setToolTip("Open in editor (Ctrl+E)")
+        hint(self.editor_button, Hint("Open in editor", "editor"))
         self.editor_button.setAccessibleName("Open in editor")
         self.editor_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.editor_button.clicked.connect(self.open_current)
@@ -318,7 +320,9 @@ class ProblemsView(QWidget):
         menu = QMenu(self)
         copy = QApplication.clipboard().setText
         menu.addAction(icons.icon("copy"), "Copy message", lambda: copy(problem.as_text()))
-        action = menu.addAction(icons.icon("code"), "Open in editor\tCtrl+E", self.open_current)
+        action = menu.addAction(
+            icons.icon("code"), in_menu("Open in editor", "editor"), self.open_current
+        )
         action.setEnabled(bool(problem.path))
         menu.exec(self.list.viewport().mapToGlobal(point))
         menu.deleteLater()

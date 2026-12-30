@@ -25,7 +25,7 @@ from .git import Git, GitError
 from .patch import FileChange, Patch, PatchError
 from .sources import Source, changed_files
 
-_HUNK = re.compile(rb"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+HUNK = re.compile(rb"@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _PAYLOAD = re.compile(rb"(?m)^(literal|delta) \d+\r?\n((?:[^\r\n]+\r?\n)+)")
 
 
@@ -44,7 +44,7 @@ def hunks_of(change: FileChange) -> tuple[Hunk, ...]:
     lines = change.raw.split(b"\n")
     found, i = [], 0
     while i < len(lines):
-        head = _HUNK.match(lines[i])
+        head = HUNK.match(lines[i])
         i += 1
         if head is None:
             continue

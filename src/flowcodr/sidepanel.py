@@ -1,5 +1,5 @@
-"""The side panel with the repository, the patch and its files: docked left or right, floating,
-or hidden. All tabs share one layout, which is kept in the settings."""
+"""The side panel of a view: docked left or right, floating, or hidden. The patches share one
+layout and the builds have their own. Both are kept in the settings."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (
 
 from . import icons
 from .components import DRAG_PACE, Pace
-from .keys import KEYS
+from .keys import in_menu
 from .popups import tool_button
 from .theme import C
 
@@ -38,6 +38,7 @@ SIDES = ("left", "right")
 class Layout:
     side: str = "left"
     floating: bool = False
+    # only until the program ends, so it never starts without its panel
     hidden: bool = False
     width: int = WIDTH
     # x, y, width and height of the floating window
@@ -51,7 +52,6 @@ class Layout:
         if saved.get("side") in SIDES:
             layout.side = saved["side"]
         layout.floating = saved.get("floating") is True
-        layout.hidden = saved.get("hidden") is True
         width, place = saved.get("width"), saved.get("place")
         if type(width) is int and MIN_WIDTH <= width <= 2000:
             layout.width = width
@@ -64,9 +64,10 @@ class Layout:
 class PanelHeader(QWidget):
     """The line at the top of the panel that it is dragged by."""
 
-    HEIGHT = 28
+    # with the line below it as high as the row of pages beside it
+    HEIGHT = 33
 
-    def __init__(self, panels: SidePanels, tab):
+    def __init__(self, panels: SidePanels, tab, title: str = "Files"):
         super().__init__()
         self.panels, self.tab = panels, tab
         self.setObjectName("panelHeader")
@@ -76,14 +77,15 @@ class PanelHeader(QWidget):
         row = QHBoxLayout(self)
         row.setContentsMargins(12, 0, 6, 0)
         row.setSpacing(8)
-        self.title = QLabel("Files")
+        self.title = QLabel(title)
         self.title.setObjectName("section")
         self.title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.addWidget(self.title)
         row.addStretch(1)
+        self._row = row
         self.menu_button = tool_button("chevron-down", "Panel position")
         self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        self.menu_button.setFixedSize(22, 20)
+        self.menu_button.setFixedSize(24, 26)
         menu = QMenu(self.menu_button)
         menu.aboutToShow.connect(lambda: panels.fill_menu(menu))
         self.menu_button.setMenu(menu)
@@ -92,13 +94,20 @@ class PanelHeader(QWidget):
         self._dragging = False
         self._pace = Pace(DRAG_PACE, panels.drag_to, self)
 
+    def add_button(self, button: QToolButton):
+        """A button of the list below, before the one for the position."""
+        button.setFixedSize(24, 26)
+        self._row.insertWidget(self._row.count() - 1, button)
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(C.OUTLINE if self.underMouse() else C.LINE_STRONG))
         left = self.title.geometry().right() + 10
         middle = self.height() // 2
-        for column, x in enumerate(range(left, self.menu_button.x() - 8, 4)):
+        buttons = self.findChildren(QToolButton, options=Qt.FindChildOption.FindDirectChildrenOnly)
+        right = min(b.x() for b in buttons if b.isVisibleTo(self))
+        for column, x in enumerate(range(left, right - 8, 4)):
             for y in (middle - 3, middle + 1) if column % 2 == 0 else (middle - 1,):
                 painter.drawRect(x, y, 1, 1)
 
@@ -249,8 +258,9 @@ class FloatingPanel(QWidget):
 
     placed = Signal()
 
-    def __init__(self, parent):
+    def __init__(self, parent, panels: SidePanels):
         super().__init__(parent, Qt.WindowType.Tool | Qt.WindowType.FramelessWindowHint)
+        self.panels = panels
         self.setObjectName("floatingPanel")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -308,20 +318,23 @@ class FloatingPanel(QWidget):
         self.placed.emit()
 
     def closeEvent(self, event):
-        # Alt+F4 hides it like the button does, see SidePanels
+        # Alt+F4 hides it like the button does. The program closes it too when it ends
         event.ignore()
-        self.parent().panels.set_hidden(True)
+        if event.spontaneous():
+            self.panels.set_hidden(True)
 
 
 class SidePanels(QObject):
-    """Puts the side panels of all tabs where the user wants them."""
+    """Puts the side panels of a view where the user wants them. A tab has its panel in
+    `sidebar`, both in a `splitter` with what is `beside` it, and knows how to give the focus
+    to one of them."""
 
     changed = Signal()
 
-    def __init__(self, window):
+    def __init__(self, window, setting: str = "side_panel"):
         super().__init__(window)
-        self.window = window
-        self.layout = Layout.load(window.store.get("side_panel"))
+        self.window, self.setting = window, setting
+        self.layout = Layout.load(window.store.get(setting))
         self.front = None
         self.tabs: list = []
         # tabs behind the one in front get the layout when they are shown
@@ -403,7 +416,7 @@ class SidePanels(QObject):
         if splitter.indexOf(panel) != at:
             splitter.insertWidget(at, panel)
         splitter.setStretchFactor(splitter.indexOf(panel), 0)
-        splitter.setStretchFactor(splitter.indexOf(tab.tabs), 1)
+        splitter.setStretchFactor(splitter.indexOf(tab.beside), 1)
         for i in range(splitter.count()):
             splitter.setCollapsible(i, False)
         panel.setVisible(not layout.hidden)
@@ -418,7 +431,7 @@ class SidePanels(QObject):
             self._arrange(front)
         self._show_frame()
         if inside and self.layout.hidden:
-            front.diff.setFocus()
+            front.focus_beside()
         if save:
             self.save()
         self.changed.emit()
@@ -426,7 +439,8 @@ class SidePanels(QObject):
     def save(self):
         self._save_timer.stop()
         saved = asdict(self.layout) | {"place": list(self.layout.place)}
-        self.window.save_later(lambda: self.window.store.set("side_panel", saved))
+        del saved["hidden"]
+        self.window.save_later(lambda: self.window.store.set(self.setting, saved))
 
     def dock(self, side: str):
         self.layout.side, self.layout.floating, self.layout.hidden = side, False, False
@@ -470,14 +484,14 @@ class SidePanels(QObject):
             action.triggered.connect(lambda _=False, slot=slot: slot())
             group.addAction(action)
         menu.addSeparator()
-        hide = menu.addAction(icons.icon("eye-off"), f"Hide\t{KEYS['panel']}")
+        hide = menu.addAction(icons.icon("eye-off"), in_menu("Hide", "panel"))
         hide.triggered.connect(lambda: self.set_hidden(True))
 
     # the floating window
 
     def frame(self) -> FloatingPanel:
         if self._frame is None:
-            self._frame = FloatingPanel(self.window)
+            self._frame = FloatingPanel(self.window, self)
             self._place_frame()
             self._frame.placed.connect(self._frame_placed)
         return self._frame
@@ -507,7 +521,7 @@ class SidePanels(QObject):
             self._frame.stack.setCurrentWidget(front.sidebar)
             focused = self._frame.focusWidget()
             if focused is None or not front.sidebar.isAncestorOf(focused):
-                front.files.setFocus()
+                front.focus_panel()
         self._frame.setVisible(wanted and self.window.isVisible())
 
     def eventFilter(self, watched, event):

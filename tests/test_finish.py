@@ -8,11 +8,7 @@ from test_mouse_flow import report
 from test_review_workflow import two_file_patch, wait_idle
 from test_ui import make_window, ready
 
-from flowcodr.dialogs import ShortcutsDialog
-from flowcodr.history import HistoryDialog
-from flowcodr.keys import shortcut_columns
 from flowcodr.review import TAB_COMMIT, TAB_COMPARE, TAB_NOTES
-from flowcodr.window import KEYS
 
 LEFT = Qt.MouseButton.LeftButton
 
@@ -241,9 +237,8 @@ def test_history_searches_undoes_and_opens(qtbot, tmp_path, repo):
     tab = ready(qtbot, window)
     applied(qtbot, window, tab)
     window.close_tab(tab)
-    dialog = HistoryDialog(window)
-    qtbot.addWidget(dialog)
-    dialog.show()
+    window.show_history()
+    dialog = window.history_view
     qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
     assert dialog.list.topLevelItemCount() == 1
     dialog.search.setText("nothing like this")
@@ -260,7 +255,7 @@ def test_history_searches_undoes_and_opens(qtbot, tmp_path, repo):
     qtbot.mouseClick(dialog.open_button, LEFT)
     opened = ready(qtbot, window)
     assert opened.patch.data == patch.data
-    assert not dialog.isVisible()
+    assert window.shows_patches() and not dialog.isVisible()
     # it has no file, so the editor saves into this window only
     assert opened.source.file is None
 
@@ -271,9 +266,8 @@ def test_history_finds_a_commit_from_another_program(qtbot, tmp_path, repo, patc
     applied(qtbot, window, tab)
     window.close_tab(tab)
     run(repo, "commit", "-qam", "From another program")
-    dialog = HistoryDialog(window)
-    qtbot.addWidget(dialog)
-    dialog.show()
+    window.show_history()
+    dialog = window.history_view
     qtbot.waitUntil(lambda: bool(window.store.history()[0].commit_id), timeout=10000)
     qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
     assert window.store.history()[0].subject == "From another program"
@@ -286,9 +280,8 @@ def test_history_undo_keeps_an_open_tab_in_step(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
     applied(qtbot, window, tab)
-    dialog = HistoryDialog(window)
-    qtbot.addWidget(dialog)
-    dialog.show()
+    window.show_history()
+    dialog = window.history_view
     qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
     dialog._undo()
     qtbot.waitUntil(lambda: not tab._applied and window.idle(), timeout=10000)
@@ -309,20 +302,6 @@ def test_history_entry_without_its_recovery_copy(qtbot, tmp_path, repo, patch):
     qtbot.waitUntil(lambda: bool(problems), timeout=10000)
     assert "no longer exists" in problems[0]
     assert b"return 2" in (repo / "hello.cpp").read_bytes()
-
-
-def test_every_shortcut_is_unique_and_in_the_window(qtbot, tmp_path, repo, patch):
-    window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    values = list(KEYS.values())
-    assert len(values) == len(set(values))
-    listed = {keys for column in shortcut_columns() for _, rows in column for _, _, keys in rows}
-    assert set(KEYS.values()) - {KEYS["help"]} <= listed
-    dialog = ShortcutsDialog(window, shortcut_columns())
-    qtbot.addWidget(dialog)
-    dialog.show()
-    assert dialog.width() <= 1280
-    assert dialog.height() <= 720
 
 
 @pytest.mark.parametrize("width", [980, 1100, 1300, 1700])

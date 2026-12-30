@@ -143,7 +143,7 @@ def test_every_tab_has_the_same_layout(qtbot, tmp_path, shown):
         assert frame.stack.currentWidget() is tab.sidebar
     window.show_builds()
     assert not frame.isVisible() and not window.panel_button.isVisible()
-    window.leave_builds()
+    window.show_patches()
     assert frame.isVisible()
     window.close_tab(second)
     assert frame.stack.count() == 1
@@ -159,7 +159,9 @@ def test_the_layout_is_kept_and_can_be_reset(qtbot, tmp_path, repo, shown):
     window.close()
     again = make_window(qtbot, tmp_path, repo, tab.patch, name="again.patch")
     tab = ready(qtbot, again)
-    assert tab.splitter.widget(1) is tab.sidebar and not tab.sidebar.isVisible()
+    assert tab.splitter.widget(1) is tab.sidebar
+    # it is only hidden until the program ends
+    assert tab.sidebar.isVisible()
     assert again.place("inspector", 1) == (600,)
     again.reset_layout()
     QApplication.processEvents()

@@ -59,6 +59,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
+from .hints import Hint, hint
 from .pictures import is_picture
 from .theme import DARK, MONO_FAMILY, RESOURCES, UI_FAMILY, C, shown
 
@@ -241,12 +242,27 @@ class SearchField(QLineEdit):
         self.clear_button = self.findChild(QToolButton)
         self.clear_button.setIcon(icons.icon("x"))
         self.clear_button.setToolTip("Clear")
+        self.note = ""
+
+    def set_note(self, text: str, tip: str = ""):
+        """A few quiet characters at the end of the field, such as the number of a match."""
+        self.setToolTip(tip)
+        if text != self.note:
+            self.note = text
+            room = self.fontMetrics().horizontalAdvance(text) + 6 if text else 0
+            self.setTextMargins(24, 0, room, 0)
+            self.update()
 
     def paintEvent(self, event):
         super().paintEvent(event)
         painter = QPainter(self)
         size = 14
         self._icon.paint(painter, QRect(10, (self.height() - size) // 2, size, size))
+        if self.note:
+            painter.setPen(QColor(C.DIM))
+            room = self.rect().adjusted(0, 0, -(self.width() - self.clear_button.x() + 2), 0)
+            right = Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            painter.drawText(room, right, self.note)
 
 
 class Pace(QObject):
@@ -404,8 +420,7 @@ class ToolButton(QToolButton):
         self.setIcon(icons.icon(icon_name, tone))
         self.setIconSize(QSize(18, 18))
         self.setFixedSize(32, 32)
-        self.setToolTip(tip)
-        self.setAccessibleName(tip.split(" (")[0])
+        hint(self, tip)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.count = 0
@@ -750,13 +765,18 @@ class Switch(QCheckBox):
 
 
 class ScanStrip(QWidget):
-    """Rows of indicator cells, one per scanned repository. The rows are always full."""
+    """Two rows of cells for the most relevant repositories, and how many more there are. The
+    results come sorted by relevance, see Engine.detect."""
 
     picked = Signal(str)
-    CELL, GAP, COLUMNS, ROWS = 8, 3, 13, 2
+    more_wanted = Signal()
+    CELL, GAP, COLUMNS, ROWS = 9, 4, 10, 2
+    SHOWN = COLUMNS * ROWS
 
     def __init__(self, parent=None):
         super().__init__(parent)
+        # of all repositories, and of those on screen
+        self.results: list[tuple[str, str, str, str]] = []
         self.cells: list[tuple[str, str, str, str]] = []
         self.selected = ""
         self.setMouseTracking(True)
@@ -767,29 +787,41 @@ class ScanStrip(QWidget):
 
     def set_results(self, cells: list[tuple[str, str, str, str]], selected: str = ""):
         """cells: (path, name, status, reason)."""
-        self.cells = cells[:50]
-        self.selected = selected
+        self.results = cells
         self.setVisible(bool(cells))
-        self.updateGeometry()
-        fits = sum(c[2] == "ready" for c in self.cells)
-        self.setToolTip(f"{len(self.cells)} repositories scanned, {fits} fit this patch")
-        self.update()
+        self.setToolTip(f"{len(cells)} repositories scanned, {self._fits()} fit this patch")
+        self.set_selected(selected)
+
+    def _fits(self) -> int:
+        return sum(cell[2] == "ready" for cell in self.results)
 
     def set_selected(self, path: str):
+        """The chosen repository is always there. It takes the last cell when it is none of the
+        relevant ones, so the others keep their places."""
         self.selected = path
+        self.cells = self.results[: self.SHOWN]
+        chosen = next((cell for cell in self.results[self.SHOWN :] if cell[0] == path), None)
+        if chosen is not None:
+            self.cells[-1] = chosen
+        self.updateGeometry()
         self.update()
 
-    def sizeHint(self):
-        return QSize(
-            self.COLUMNS * (self.CELL + self.GAP) + 4, self._rows() * (self.CELL + self.GAP) + 6
-        )
+    def rest(self) -> int:
+        """How many repositories have no cell."""
+        return len(self.results) - len(self.cells)
 
-    def _rows(self) -> int:
-        return max(self.ROWS, -(-len(self.cells) // self.COLUMNS))
+    def sizeHint(self):
+        room = 34 if self.rest() else 0
+        width = self.COLUMNS * (self.CELL + self.GAP) + 4 + room
+        return QSize(width, self.ROWS * (self.CELL + self.GAP) + 6)
+
+    def _rest_area(self) -> QRect:
+        left = self.COLUMNS * (self.CELL + self.GAP) + 6
+        return QRect(left, 0, self.width() - left, self.height())
 
     def _rect(self, i: int) -> QRect:
         row, column = divmod(i, self.COLUMNS)
-        top = (self.height() - self._rows() * (self.CELL + self.GAP) + self.GAP) // 2
+        top = (self.height() - self.ROWS * (self.CELL + self.GAP) + self.GAP) // 2
         return QRect(
             2 + column * (self.CELL + self.GAP),
             top + row * (self.CELL + self.GAP),
@@ -808,8 +840,14 @@ class ScanStrip(QWidget):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(C.HOVER))
-        for i in range(len(self.cells), self._rows() * self.COLUMNS):
+        for i in range(len(self.cells), self.SHOWN):
             painter.drawRoundedRect(QRectF(self._rect(i)), 2, 2)
+        if self.rest():
+            font = QFont(self.font())
+            font.setPointSizeF(8.5)
+            painter.setFont(font)
+            painter.setPen(QColor(C.DIM))
+            painter.drawText(self._rest_area(), Qt.AlignmentFlag.AlignVCenter, f"+{self.rest()}")
         for i, (path, _name, status, _reason) in enumerate(self.cells):
             rect = QRectF(self._rect(i))
             # most repositories do not fit a patch, which is nothing to warn about
@@ -832,6 +870,11 @@ class ScanStrip(QWidget):
     def event(self, event):
         if event.type() == QEvent.Type.ToolTip:
             i = self._at(event.pos())
+            if self.rest() and self._rest_area().contains(event.pos()):
+                fits = self._fits() - sum(cell[2] == "ready" for cell in self.cells)
+                text = f"{self.rest()} more repositories, {fits or 'none'} of them fit"
+                QToolTip.showText(event.globalPos(), text, self)
+                return True
             if i >= 0:
                 path, name, status, reason = self.cells[i]
                 detail = reason.splitlines()[0] if reason else ""
@@ -846,6 +889,8 @@ class ScanStrip(QWidget):
         i = self._at(event.position().toPoint())
         if i >= 0 and event.button() == Qt.MouseButton.LeftButton:
             self.picked.emit(self.cells[i][0])
+        elif self.rest() and self._rest_area().contains(event.position().toPoint()):
+            self.more_wanted.emit()
         super().mousePressEvent(event)
 
 
@@ -1276,6 +1321,12 @@ class Notice(QWidget):
         self.raise_()
         self.update()
 
+    def clear(self):
+        """What it says is about a view that is gone."""
+        self._timer.stop()
+        self._fade.stop()
+        self.hide()
+
     def _leave(self):
         if not self.style().styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration):
             self.hide()
@@ -1333,10 +1384,10 @@ class EmptyState(QWidget):
         buttons.addStretch()
         self.open_button = QPushButton(icons.icon("folder-open", "void"), " Open")
         self.open_button.setObjectName("primary")
-        self.open_button.setToolTip("Open patches or a ZIP bundle (Ctrl+O)")
+        hint(self.open_button, Hint("Open patches or a ZIP bundle", "open"))
         self.open_button.clicked.connect(self.open_requested)
         self.folder_button = QPushButton(icons.icon("folder"), " Open folder")
-        self.folder_button.setToolTip("Open every patch in a folder (Ctrl+Shift+O)")
+        hint(self.folder_button, Hint("Open every patch in a folder", "open_folder"))
         self.folder_button.clicked.connect(self.folder_requested)
         self.add_button = QPushButton(icons.icon("folder-plus"), " Add repository")
         self.add_button.clicked.connect(self.add_requested)
@@ -1541,7 +1592,7 @@ class NotesView(QScrollArea):
             card = Card("Commit message", "commit", "signal")
             copy = QPushButton(icons.icon("copy", "signal"), " Copy")
             copy.setObjectName("ghost")
-            copy.setToolTip("Copy commit message (Ctrl+Shift+C)")
+            hint(copy, Hint("Copy commit message", "copy_commit"))
             copy.clicked.connect(self.copy_commit)
             card.head.addWidget(copy)
             box = QLabel(notes.commit)
@@ -1594,7 +1645,7 @@ class CommitPanel(QWidget):
         self.reset.clicked.connect(lambda: self.editor.setPlainText(self._original))
         self.copy = QPushButton(icons.icon("copy", "signal"), " Copy")
         self.copy.setObjectName("ghost")
-        self.copy.setToolTip("Copy the commit message (Ctrl+Shift+C)")
+        hint(self.copy, Hint("Copy the commit message", "copy_commit"))
         self.copy.clicked.connect(self.copy_requested)
         message_head.addWidget(self.reset)
         message_head.addWidget(self.copy)
@@ -1640,7 +1691,7 @@ class CommitPanel(QWidget):
         self.result.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         bottom.addWidget(self.result, 1)
         self.button = QPushButton(icons.icon("commit", "signal"), " Commit")
-        self.button.setToolTip("Commit the applied files (Ctrl+Enter)")
+        hint(self.button, Hint("Commit the applied files", "apply"))
         self.button.clicked.connect(self.commit_requested)
         bottom.addWidget(self.button)
         layout.addLayout(bottom)

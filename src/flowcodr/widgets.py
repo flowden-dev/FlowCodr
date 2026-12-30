@@ -16,6 +16,7 @@ from PySide6.QtGui import (
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
+    QTextFormat,
     QTextLayout,
     QTextOption,
 )
@@ -34,6 +35,8 @@ from . import icons
 from .components import IconLabel, Splitter
 from .diff import Rendered, character_index, colors_of, utf16_length
 from .formatted import FormattedView
+from .glide import COMPLETE, MOVED, next_view, on_screen, start_over
+from .keys import named
 from .lines import ADDED, EQUAL, GAP, REMOVED, Colors, Lines
 from .overview import OVERVIEW_WIDTH, ChangeOverview, OverviewData
 from .pictureview import PictureView
@@ -286,6 +289,14 @@ class CodeEditor(QPlainTextEdit):
             selection.format.setBackground(QColor(color))
         return selection
 
+    def line_mark(self, row: int, color: str):
+        """An extra selection for a whole line, also for an empty one."""
+        selection = QTextEdit.ExtraSelection()
+        selection.cursor = QTextCursor(self.document().findBlockByNumber(row))
+        selection.format.setBackground(QColor(color))
+        selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
+        return selection
+
     def show_words(self, words: list):
         if words or self._words:
             self._words = words
@@ -361,7 +372,7 @@ def nearest_number(lines: Lines, row: int) -> int | None:
 
 
 class CompareEditor(CodeEditor):
-    """One side of the comparison: names react to the mouse, lines take comments."""
+    """One side of the comparison: names react to the mouse, lines take annotations."""
 
     pointed = Signal(int, int)
     # what, row, column, and whether Shift asks for the other tab
@@ -438,6 +449,11 @@ class CompareEditor(CodeEditor):
         first = self.firstVisibleBlock().blockNumber()
         height = max(1, round(self.blockBoundingRect(self.firstVisibleBlock()).height()))
         return first, first + self.viewport().height() // height
+
+    def whole_rows(self) -> tuple[int, int]:
+        """The first row on screen, and how many are completely visible."""
+        first, end = self.visible_rows()
+        return first, max(1, end - first)
 
     # mouse
 
@@ -532,7 +548,7 @@ class CompareEditor(CodeEditor):
             Qt.CursorShape.PointingHandCursor if row >= 0 else Qt.CursorShape.ArrowCursor
         )
         self.gutter.setToolTip(
-            self.remarks.get(row) or ("Comment on this line" if row >= 0 else "")
+            self.remarks.get(row) or (named("Annotate", "remark") if row >= 0 else "")
         )
         self.gutter.update()
 
@@ -809,6 +825,15 @@ class DiffView(QWidget):
         column.addWidget(self.formatted, 1)
         return page
 
+    def setFocus(self, *reason):
+        """The view on screen gets it, because this one reacts to no key."""
+        front = self._search_editor
+        if self.shows_formatted:
+            front = self.formatted
+        elif self.shows_picture:
+            front = self.picture
+        front.setFocus(*reason)
+
     @property
     def shows_formatted(self) -> bool:
         return self.rendered.formatted is not None and not self.raw_text
@@ -983,9 +1008,73 @@ class DiffView(QWidget):
             text = editor.lines.text_of(row)
             begin = utf16_length(text[:column])
             size = utf16_length(text[column : column + length])
-            editor.show_words([editor.word_mark(row, begin, size, C.SIGNAL_LINE)])
+            mark = editor.word_mark(row, begin, size, C.SIGNAL_LINE)
+            editor.show_words([mark])
+            # selected too, ready to be copied or annotated
+            editor.setTextCursor(mark.cursor)
         editor.setFocus()
         return True
+
+    def point_out(self, first: int, last: int, after: bool, start: int = -1, end: int = -1):
+        """Highlight lines of the file, or only a part from a character to another one."""
+        editor = self.right if after else self.left
+        rows = [row for n in range(first, last + 1) if (row := editor.lines.row_of(n)) is not None]
+        marks = []
+        for row in rows:
+            text = editor.lines.text_of(row)
+            begin = utf16_length(text[:start]) if start >= 0 and row == rows[0] else 0
+            stop = utf16_length(text[:end]) if end >= 0 and row == rows[-1] else utf16_length(text)
+            whole = begin == 0 and stop == utf16_length(text)
+            marks.append(
+                editor.line_mark(row, C.AMBER_SOFT_OVER)
+                if whole
+                else editor.word_mark(row, begin, stop - begin, C.AMBER_SOFT_OVER)
+            )
+        for side in self.editors():
+            side.show_words(marks if side is editor else [])
+
+    def look_on(self, direction: int) -> str:
+        """Scroll to the next changes that are not on screen yet, or back to the ones before.
+        Tells whether it started over or everything was visible already, see glide.py."""
+        if self.shows_picture or not self.changes:
+            return ""
+        if self.shows_formatted:
+            view, tops = self.formatted, self.formatted.tops()
+            spans = [(int(tops[a]), int(tops[b])) for a, b in self.rendered.formatted.changes]
+            line = view.fontMetrics().lineSpacing()
+            bar, room, lead, repeat = view.verticalScrollBar(), view.viewport().height(), line, line
+            top = bar.value()
+        else:
+            spans, lead, repeat = self.blocks, 3, 2
+            bar = self.right.verticalScrollBar()
+            top, room = self.right.whole_rows()
+        seen = set(on_screen(spans, top, room))
+        found = next_view(spans, top, room, direction, lead, repeat)
+        if found.state == MOVED:
+            bar.setValue(found.top)
+            if bar.value() == top:
+                # the end of the file
+                found = start_over(spans, room, direction, lead)
+        self.change_index = found.change
+        if self.shows_formatted:
+            view.active = found.change
+        elif found.state != COMPLETE:
+            for editor in self.editors():
+                sideways = editor.horizontalScrollBar().value()
+                editor.setTextCursor(
+                    QTextCursor(editor.document().findBlockByNumber(spans[found.change][0]))
+                )
+                editor.horizontalScrollBar().setValue(sideways)
+        if found.state != COMPLETE:
+            bar.setValue(found.top)
+            now = bar.value() if self.shows_formatted else self.right.whole_rows()[0]
+            seen.update(on_screen(spans, now, room))
+        if self.shows_formatted:
+            view.viewport().update()
+        self._update_change_count()
+        for index in sorted(seen - {found.change}):
+            self.visited.emit(index)
+        return found.state
 
     def _scrolled(self, *_):
         self.pointed.emit(True, -1, -1)
@@ -1162,21 +1251,23 @@ class DiffView(QWidget):
             self._search_editor = watched
         return super().eventFilter(watched, event)
 
-    def find(self, text: str) -> bool:
+    def find(self, text: str, back: bool = False) -> bool:
         if not text:
             return False
+        flags = QTextDocument.FindFlag.FindBackward if back else QTextDocument.FindFlag(0)
+        end = QTextCursor.MoveOperation.End if back else QTextCursor.MoveOperation.Start
         if self.shows_formatted:
-            if self.formatted.find(text):
+            if self.formatted.find(text, flags):
                 return True
-            self.formatted.moveCursor(QTextCursor.MoveOperation.Start)
-            return self.formatted.find(text)
+            self.formatted.moveCursor(end)
+            return self.formatted.find(text, flags)
         other = self.right if self._search_editor is self.left else self.left
         for editor in (self._search_editor, other):
-            if editor.find(text):
+            if editor.find(text, flags):
                 self._search_editor = editor
                 return True
-            editor.moveCursor(QTextCursor.MoveOperation.Start)
-            if editor.find(text):
+            editor.moveCursor(end)
+            if editor.find(text, flags):
                 self._search_editor = editor
                 return True
         return False

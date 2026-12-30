@@ -59,7 +59,7 @@ def test_names_are_found_in_a_patch_from_the_history(qtbot, tmp_path, repo, hist
     short = run(repo, "rev-parse", "--short", "HEAD~1").decode().strip()
     assert tab.status_label.text() == f"Already applied in {short}, changed since then"
     assert tab.review is None and tab.nothing_left()
-    assert tab.declaration_button.isEnabled() and tab.references_button.isEnabled()
+    assert tab.tools.reads_code() and tab.remark_button.isEnabled()
     show(qtbot, window, "hub.cpp")
     page = look_up(qtbot, tab, "declaration", "Hub::record", name="record")
     # the state of the patch, not the one of today

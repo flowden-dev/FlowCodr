@@ -5,14 +5,13 @@ import json
 import pytest
 from conftest import run
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QLabel
+from PySide6.QtWidgets import QApplication
 from test_review_workflow import two_file_patch, wait_idle
 from test_ui import make_window, ready
 
 from flowcodr.components import SearchField, primary_text
-from flowcodr.dialogs import SettingsDialog, ShortcutsDialog
+from flowcodr.dialogs import SettingsDialog
 from flowcodr.integration import MENU_TEXT
-from flowcodr.keys import shortcut_columns
 from flowcodr.notes import REPORT_NAME
 from flowcodr.theme import stylesheet
 from flowcodr.window import OPTIONS
@@ -168,7 +167,7 @@ def test_editing_the_search_removes_the_no_match_mark(qtbot, tmp_path, repo, pat
     tab = ready(qtbot, window)
     tab.find_text.setText("sdddd")
     tab._find()
-    assert tab.find_text.property("missing") is True
+    qtbot.waitUntil(lambda: tab.find_text.property("missing") is True, timeout=10000)
     qtbot.mouseClick(tab.find_text.clear_button, LEFT)
     assert tab.find_text.text() == ""
     assert tab.find_text.property("missing") is False
@@ -176,11 +175,20 @@ def test_editing_the_search_removes_the_no_match_mark(qtbot, tmp_path, repo, pat
     assert tab.find_text.property("missing") is False
 
 
-def test_edit_comes_before_reviewed(qtbot, tmp_path, repo, patch):
+def test_the_buttons_above_the_code_keep_their_order(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
     QApplication.processEvents()
-    assert tab.edit_result_button.x() < tab.mark_button.x() < tab.editor_button.x()
+    names = [b.accessibleName() for b in sorted(tab.file_buttons, key=lambda b: b.x())]
+    assert names == [
+        "Mark file reviewed",
+        "Raw text",
+        "Annotate",
+        "Remove new code comments from this file",
+        "Edit the result",
+        "Open in editor",
+        "Open folder",
+    ]
 
 
 def test_button_texts_have_no_mnemonic_marker():
@@ -196,18 +204,3 @@ def test_settings_have_the_switches_of_the_menu(qtbot, tmp_path, repo, patch):
     qtbot.addWidget(dialog)
     for key, _, _ in OPTIONS:
         assert dialog.values()[key] is False
-
-
-def test_shortcut_rows_line_up(qtbot, tmp_path, repo, patch, styled):
-    window = make_window(qtbot, tmp_path, repo, patch)
-    ready(qtbot, window)
-    dialog = ShortcutsDialog(window, shortcut_columns())
-    qtbot.addWidget(dialog)
-    dialog.show()
-    QApplication.processEvents()
-    groups = shortcut_columns()
-    keys = dialog.findChildren(QLabel, "keycap")
-    assert len(keys) == sum(len(rows) for column in groups for _, rows in column)
-    # one right edge per column, and no text is cut
-    assert len({label.geometry().right() for label in keys}) == len(groups)
-    assert all(w.width() >= w.sizeHint().width() for w in dialog.findChildren(QLabel))

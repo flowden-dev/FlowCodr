@@ -18,7 +18,7 @@ Open **Settings → Commit** and choose what follows an apply. Everything that w
 
 ### Builds
 
-Press <kbd>Ctrl</kbd>+<kbd>B</kbd>. Every repository with a Visual Studio solution is listed with its release build. Click **Build**, or change it under **Setup** first.
+Open **Builds** at the bottom left. Every repository with a Visual Studio solution is listed with its release build. Click **Build**, or change it under **Setup** first.
 
 ![The setup of a build](images/build-setup.png)
 
@@ -28,7 +28,7 @@ Patches for these repositories are compiled before they are applied, and the rea
 
 ![The three steps in the window](images/steps.png)
 
-1. Click **Next change** until every file has a green check.
+1. Go through the files with <kbd>↓</kbd> and through their changes with <kbd>→</kbd>, or click **Next change**, until every file has a green check.
 2. Tick **Changes reviewed**.
 3. Click the main button.
 
@@ -54,12 +54,17 @@ In a hurry, click the yellow **Patch all** and press <kbd>Enter</kbd>. Every ope
 
 | Keys | Action |
 | --- | --- |
+| <kbd>↑</kbd> <kbd>↓</kbd> | File above and below |
+| <kbd>←</kbd> <kbd>→</kbd> | Changes that are not on screen, a screen at a time |
 | <kbd>F1</kbd> <kbd>F2</kbd> | Previous and next patch |
 | <kbd>F3</kbd> | Patch all |
 | <kbd>F4</kbd> | Apply, commit and push this patch |
 | <kbd>F5</kbd> <kbd>F6</kbd> | Previous and next change |
 | <kbd>F7</kbd> <kbd>F8</kbd> | Previous and next file |
-| <kbd>F9</kbd> | Test the patch, or build |
+| <kbd>Ctrl</kbd>+<kbd>&lt;</kbd> | Annotate. <kbd>Ctrl</kbd>+<kbd>`</kbd> on American keyboards |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Copy the annotations |
+| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Test the patch, or build |
+| <kbd>Alt</kbd>+<kbd>Q</kbd> <kbd>W</kbd> <kbd>E</kbd> | Patches, builds, history |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | The main button |
 
-<kbd>Ctrl</kbd>+<kbd>F1</kbd> shows all of them. The [user guide](user-guide.md) covers the rest.
+**Settings**, **Hotkeys** has all of them and changes them. The [user guide](user-guide.md) covers the rest.

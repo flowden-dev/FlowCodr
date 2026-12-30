@@ -5,7 +5,8 @@ import zipfile
 
 import pytest
 from conftest import run
-from PySide6.QtCore import QPoint, Qt
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt
+from PySide6.QtGui import QTextCursor, QTextFormat
 from PySide6.QtWidgets import QApplication, QDialog, QMenu
 from test_commit import make_patch
 from test_mouse_flow import report
@@ -14,8 +15,10 @@ from test_ui import make_window, ready
 
 from flowcodr import codetools, dialogs, inspector
 from flowcodr.dialogs import CleanupDialog, ProblemDialog
+from flowcodr.feedback import load_remarks
 from flowcodr.patch import Patch
 from flowcodr.review import TAB_COMPARE, TAB_LOG
+from flowcodr.search import find_matches
 from flowcodr.storage import Store
 from flowcodr.window import KEYS, MainWindow
 
@@ -119,7 +122,7 @@ def test_a_name_opens_an_inspector_behind_the_log(qtbot, window):
     qtbot.keyClick(page.code, Qt.Key.Key_Escape)
     assert tab.tabs.currentIndex() == TAB_COMPARE
     assert tab.current_change().path == "hub.cpp"
-    qtbot.keyClick(window, Qt.Key.Key_I, Qt.KeyboardModifier.ControlModifier)
+    qtbot.keyClick(window, Qt.Key.Key_T, Qt.KeyboardModifier.ControlModifier)
     assert tab.tabs.currentWidget() is page
     assert page.found.name == "total"
 
@@ -483,6 +486,188 @@ def test_bar_names_the_function(qtbot, window):
 # review comments
 
 
+def select(tab, needle, after=True):
+    row, column = spot(tab, needle, after)
+    editor = tab.diff.right if after else tab.diff.left
+    cursor = QTextCursor(editor.document().findBlockByNumber(row))
+    cursor.movePosition(QTextCursor.MoveOperation.Right, n=column)
+    cursor.movePosition(
+        QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, len(needle)
+    )
+    editor.setTextCursor(cursor)
+    return editor, row
+
+
+def highlighted(editor) -> list[str]:
+    return [selection.cursor.selectedText() for selection in editor.extraSelections()]
+
+
+def test_an_annotation_leads_back_to_the_marked_code(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    editor, row = select(tab, "total = 0")
+    window.current_tab().tools.ask_remark()
+    popup = tab.tools._remark_popup
+    # the code is marked while the text is written
+    assert highlighted(editor) == ["total = 0"]
+    popup.editor.setPlainText("start with one?")
+    popup.close()
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    assert highlighted(editor) == []
+    (remark,) = tab.tools.remarks
+    assert remark.marked == "total = 0" and remark.line == remark.last
+    show(qtbot, window, "notes.txt")
+    tab.tools._go_to_remark(0)
+    qtbot.waitUntil(lambda: highlighted(tab.diff.right) == ["total = 0"], timeout=10000)
+    assert tab.current_change().path == "hub.cpp"
+    first, last = tab.diff.right.visible_rows()
+    assert first <= row <= last
+    # it comes back from the database with the same place
+    window.save_later(lambda: None)
+    window.writer.settle()
+    assert load_remarks(window.store.remarks(tab.patch.digest)) == [remark]
+
+
+def test_an_annotation_on_whole_and_on_empty_lines(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    editor = tab.diff.right
+    empty = next(i for i, x in enumerate(editor.lines) if x.number and not x.text.strip())
+    editor.setTextCursor(QTextCursor(editor.document().findBlockByNumber(empty)))
+    tab.tools.write_remark(True, empty)
+    tab.tools._remark_popup.editor.setPlainText("something is missing here")
+    tab.tools._remark_popup.close()
+    (remark,) = tab.tools.remarks
+    assert (remark.code.strip(), remark.start, remark.end) == ("", -1, -1)
+    QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+    tab.tools._go_to_remark(0)
+    (mark,) = editor.extraSelections()
+    full = QTextFormat.Property.FullWidthSelection
+    assert mark.cursor.blockNumber() == empty and mark.format.boolProperty(full)
+    tab.tools.copy_remarks()
+    text = QApplication.clipboard().text()
+    assert '<target empty="true"/>' in text and "<lines_before>" in text
+    # a line that is marked from its first to its last character is meant as a whole
+    tab.tools._remove(remark)
+    text = "total = 0;"
+    line = editor.lines[spot(tab, text)[0]].text.strip()
+    editor, row = select(tab, line)
+    tab.tools.write_remark(True, row)
+    tab.tools._remark_popup.editor.setPlainText("whole")
+    tab.tools._remark_popup.close()
+    assert tab.tools.remarks[0].marked == ""
+
+
+def test_the_format_is_chosen_and_kept(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    tab.tools.write_remark(True, spot(tab, "total = 0;")[0])
+    tab.tools._remark_popup.editor.setPlainText("why this?")
+    tab.tools._remark_popup.close()
+    tab.tools.show_remarks(tab.remarks_button)
+    popup = tab.tools._list_popup
+    agents, people = popup.form_button.menu().actions()
+    assert agents.isChecked() and not people.isChecked()
+    people.trigger()
+    text = QApplication.clipboard().text()
+    assert text.startswith("1. hub.cpp, line 6\n") and text.endswith("   why this?\n")
+    # the button and the hotkey use it from now on
+    QApplication.clipboard().clear()
+    qtbot.keyClick(
+        window,
+        Qt.Key.Key_C,
+        Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier,
+    )
+    assert QApplication.clipboard().text() == text
+    window.writer.settle()
+    assert window.store.get("annotation_format") == "readable"
+
+
+# search
+
+
+def test_the_search_goes_through_all_files(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    qtbot.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier)
+    assert not tab.find_all_button.isChecked() and tab.find_all_button.isVisible()
+    assert tab.find_text.placeholderText() == "Find in file"
+    shift = Qt.KeyboardModifier.ShiftModifier
+    qtbot.keyClick(window, Qt.Key.Key_F, Qt.KeyboardModifier.ControlModifier | shift)
+    assert tab.find_all_button.isChecked()
+    assert tab.find_text.placeholderText() == "Find in all files"
+    tab.find_text.setText("RECORD")
+    seen = []
+
+    def enter(modifier=Qt.KeyboardModifier.NoModifier):
+        before = tab.find_text.note
+        qtbot.keyClick(tab.find_text, Qt.Key.Key_Return, modifier)
+        qtbot.waitUntil(
+            lambda: (
+                tab.find_text.note != before
+                and window.idle()
+                and tab._active_render is None
+                and not tab.tools._jobs
+            ),
+            timeout=10000,
+        )
+        seen.append((tab.current_change().path, tab.find_text.note))
+        assert highlighted(tab.diff.right) + highlighted(tab.diff.left) != []
+        # typing goes on in the field
+        assert QApplication.focusWidget() is tab.find_text
+
+    enter()
+    count = int(seen[0][1].split(" / ")[1])
+    # it starts where the reader is
+    assert count > 2 and seen[0][0] == "hub.cpp"
+    for _ in range(count - 1):
+        enter()
+    assert {path for path, _ in seen} == {"hub.cpp", "hub.hpp", "notes.txt"}
+    assert len({number for _, number in seen}) == count
+    enter()
+    assert seen[-1] == seen[0]
+    enter(shift)
+    assert seen[-1] == seen[-3]
+    tab.find_text.setText("nothing like it")
+    assert tab.find_text.note == ""
+    qtbot.keyClick(tab.find_text, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: tab.find_text.property("missing"), timeout=10000)
+    window.writer.settle()
+    assert window.store.get("find_in_all") is True
+
+
+def test_the_search_in_one_file_counts_too(qtbot, window):
+    tab = show(qtbot, window, "hub.cpp")
+    tab.focus_find()
+    tab.find_text.setText("total")
+    seen = []
+    for _ in range(12):
+        before = tab.find_text.note
+        qtbot.keyClick(tab.find_text, Qt.Key.Key_Return)
+        qtbot.waitUntil(lambda before=before: tab.find_text.note != before, timeout=10000)
+        assert tab.current_change().path == "hub.cpp"
+        if tab.find_text.note in seen:
+            break
+        seen.append(tab.find_text.note)
+    assert len(seen) == int(seen[0].split(" / ")[1]) > 1
+    assert window.notice.text() == "First match"
+    # another file is searched anew
+    show(qtbot, window, "hub.hpp")
+    qtbot.keyClick(tab.find_text, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: tab._hits is not None and tab._hits[0][1] == tab._current, timeout=9000)
+    assert tab.current_change().path == "hub.hpp"
+
+
+def test_removed_lines_are_found_once_and_in_order(window):
+    tab = window.current_tab()
+    hits = find_matches(tab.tools.workspace(), tab.patch, "record")
+    for path in {hit.path for hit in hits}:
+        lines = [hit.line for hit in hits if hit.path == path and hit.after]
+        assert lines == sorted(lines)
+    places = [(h.path, h.line, h.after, h.column) for h in hits]
+    assert len(places) == len(set(places))
+    # a line that did not change is only found in the new version
+    old = tab.tools.workspace().before["hub.cpp"].decode().split("\n")
+    new = tab.tools.workspace().after["hub.cpp"].decode().split("\n")
+    assert all(old[h.line - 1] not in new for h in hits if h.path == "hub.cpp" and not h.after)
+
+
 def test_comments_are_written_copied_and_kept(qtbot, window, tmp_path, repo):
     tab = show(qtbot, window, "hub.cpp")
     row, _ = spot(tab, "total = 0;")
@@ -498,9 +683,10 @@ def test_comments_are_written_copied_and_kept(qtbot, window, tmp_path, repo):
     assert tab.copy_remarks_button.isVisible()
     tab.tools.copy_remarks()
     text = QApplication.clipboard().text()
-    assert text.startswith("`hub.cpp:6`, in `Hub::record`\n```cpp\n  4  ")
-    assert "\n> 6  " in text and "total = 0;" in text
-    assert text.endswith("```\nComment: why this?\n")
+    assert text.startswith('<annotations count="1" patch="sample.patch" repository="')
+    assert '<annotation id="1" file="hub.cpp" lines="6" version="patched"' in text
+    assert "total = 0;" in text.split("<target>")[1].split("</target>")[0]
+    assert "<note>\nwhy this?\n</note>" in text
     # they are back after the patch was closed
     window.close_tab(tab)
     window.open_path(str(tmp_path / "sample.patch"))
@@ -705,7 +891,7 @@ def test_palette_follows_the_state(qtbot, tmp_path, repo, hub):
     window = make_window(qtbot, tmp_path, repo, hub)
     tab = ready(qtbot, window)
     wait_idle(qtbot, window)
-    for button in (*tab.code_buttons, tab.cleanup_button):
+    for button in (tab.remark_button, tab.cleanup_file_button, tab.cleanup_button):
         assert button.isEnabled()
         assert button.toolTip()
         assert not button.icon().isNull()
@@ -714,7 +900,7 @@ def test_palette_follows_the_state(qtbot, tmp_path, repo, hub):
     qtbot.waitUntil(lambda: tab._applied and window.idle(), timeout=10000)
     # an applied patch cannot be changed any more
     assert not tab.cleanup_button.isEnabled() and not tab.cleanup_file_button.isEnabled()
-    assert tab.references_button.isEnabled()
+    assert tab.remark_button.isEnabled()
     assert KEYS["cleanup"] in tab.cleanup_button.toolTip()
 
 

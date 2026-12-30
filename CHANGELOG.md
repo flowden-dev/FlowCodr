@@ -1,5 +1,35 @@
 # Changelog
 
+## 2.3.0 (2026-12-30)
+
+### Added
+
+- **Patches**, **Builds** and **History** are three views of the same window, with a button each at the bottom left. The history is no longer a window of its own
+- The list of repositories under **Builds** is a side panel like the one of the patches. It can be hidden, docked left or right, or float, and keeps its own place
+- <kbd>→</kbd> goes to the next changes of a file that are not on screen yet, a screen at a time. <kbd>←</kbd> goes back. At the end it starts over and says so. <kbd>↑</kbd> and <kbd>↓</kbd> change the file, and all four also work with the focus in the code
+- **Settings**, **Hotkeys** has every hotkey. Click one and press the new keys. It replaces the window with the shortcuts
+- The hotkeys fit the keyboard in use, for example <kbd>Ctrl</kbd>+<kbd>&lt;</kbd> on a German one, and change with it
+- The search shows how many matches there are and goes through all files of a patch with the button beside it or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>. <kbd>Shift</kbd>+<kbd>Enter</kbd> goes back
+- Annotations can be copied in a format for agents or one for people. The arrow beside **Copy all** has both
+- A click on an annotation in the list highlights exactly the code that was marked for it
+- **Settings**, **Repositories** has a limit for the list, up to 50
+
+### Changed
+
+- Your comments are now called **Annotations**
+- Many hotkeys moved to where the left hand reaches them: <kbd>Alt</kbd>+<kbd>Q</kbd> <kbd>W</kbd> <kbd>E</kbd> for the views, <kbd>Ctrl</kbd>+<kbd>B</kbd> for the side panel, <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> to build, <kbd>Ctrl</kbd>+<kbd>&lt;</kbd> to annotate, <kbd>Ctrl</kbd>+<kbd>G</kbd> to filter files, <kbd>Ctrl</kbd>+<kbd>R</kbd> for the raw text, <kbd>Ctrl</kbd>+<kbd>D</kbd> to remove new comments, <kbd>Ctrl</kbd>+<kbd>T</kbd> for the inspector. F1 to F8 are as before
+- The buttons above the code are in the order of the work, and **Raw text** is one of them. Declaration and references are in the menu of a right-click
+- The squares show the 20 most relevant repositories, sorted by how well they fit. The number beside them stands for the rest
+- A repository never disappears from a full list because another one is added
+- The program always starts with its side panel
+- A patch that comes to the front gives its file list the focus
+
+### Fixed
+
+- A click on the bubble beside an annotated line opened a tiny window that closed again at once
+- After a change to another patch, the arrow keys could choose another repository
+- Settings could not be saved on a computer without Git
+
 ## 2.2.2 (2026-12-30)
 
 ### Added

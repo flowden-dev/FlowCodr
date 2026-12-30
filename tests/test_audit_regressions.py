@@ -72,7 +72,7 @@ def test_find_deleted_code_after_focusing_search(qtbot, tmp_path, repo, patch):
     tab.find_text.setText("return 1")
     tab.find_text.setFocus()
     tab._find()
-    assert tab.diff.left.textCursor().selectedText() == "return 1"
+    qtbot.waitUntil(lambda: tab.diff.left.textCursor().selectedText() == "return 1", timeout=10000)
 
 
 @pytest.mark.parametrize("location", ["nested", "info", "global", "relative", "index"])

@@ -1,6 +1,6 @@
 # User guide
 
-[Open](#open-patches) · [Layout](#layout) · [Review](#review) · [Pictures](#pictures) · [Names](#look-up-names) · [Comments](#comments) · [Edit](#edit-a-patch) · [Apply](#apply-commit-and-push) · [Secrets](#secret-check) · [Builds](#builds) · [Projects](#project-settings) · [Build guard](#build-guard) · [History](#history) · [Settings](#settings)
+[Open](#open-patches) · [Repositories](#repositories) · [Layout](#layout) · [Review](#review) · [Pictures](#pictures) · [Names](#look-up-names) · [Annotations](#annotations) · [Edit](#edit-a-patch) · [Apply](#apply-commit-and-push) · [Secrets](#secret-check) · [Builds](#builds) · [Projects](#project-settings) · [Build guard](#build-guard) · [History](#history) · [Hotkeys](#hotkeys) · [Settings](#settings)
 
 ## Open patches
 
@@ -10,21 +10,47 @@ A ZIP is read without unpacking it. If it has a `__README.html` report from the 
 
 ![The Notes page with a summary and a to-do list](images/notes.png)
 
-All saved repositories are checked with Git, and the squares in the sidebar show the result: green fits, amber is applied already, gray does not fit. Click a square to choose its repository.
+## Repositories
+
+A patch is compared with every repository on your list. The squares in the side panel show the result: green fits, amber is applied already, gray does not fit. Click a square to choose its repository.
+
+There are 20 squares, for the most relevant repositories in this order:
+
+1. The patch fits
+2. The patch is applied already
+3. The folder has the name of the patch, such as `app` for `01-app.patch` or `app-2.patch`
+4. It has the most files of the patch
+5. It was used last
+
+A number such as `+14` stands for the rest. It is compared too, and a click opens the whole list. The repository you choose always has a square.
+
+**Settings**, **Repositories** has the limit of the list. It is 20 at first and can be 50.
 
 ## Layout
 
-Drag the **Files** line of the side panel to move it. Near the left or right edge it docks, anywhere else it becomes a window of its own. The arrow in the line has the same places, and a double click switches between docked and floating.
+The buttons at the bottom left change between **Patches**, **Builds** and **History**. The gears open the settings.
 
-<kbd>Ctrl</kbd>+<kbd>L</kbd> or the button below the menu hides the panel and brings it back in the same size. The layout stays for the next start. **Reset layout** in the menu restores the original one.
+Patches and builds have a side panel each. Drag its top line to move it. Near the left or right edge it docks, anywhere else it becomes a window of its own. The arrow in the line has the same places, and a double click switches between docked and floating.
+
+<kbd>Ctrl</kbd>+<kbd>B</kbd> or the button below the menu hides the panel and brings it back in the same size. The next start has it at the same place, and never hidden. **Reset layout** in the menu restores the original one.
 
 ## Review
 
 The left side is your current file, the right side is the result with the line endings and encoding of your repository. The scrollbars show where the changes are.
 
-**Next change** walks through the changes, then the files, then the patches. A file counts as reviewed once all its changes were on screen. You can also click its circle.
+The arrow keys are the quick way through a patch:
 
-Markdown opens formatted, with the changes marked. <kbd>Alt</kbd>+<kbd>M</kbd> switches to the raw text.
+| Key | Goes to |
+| --- | --- |
+| <kbd>↑</kbd> <kbd>↓</kbd> | The file above or below |
+| <kbd>→</kbd> | The next changes that are not on screen yet. A long change comes a screen at a time |
+| <kbd>←</kbd> | The changes before, with as much of the code above them as fits |
+
+At the last change, <kbd>→</kbd> starts over and a short note says so. **Next change** goes one change at a time, then to the next file and the next patch. A file counts as reviewed once all its changes were on screen. You can also click its circle.
+
+Markdown opens formatted, with the changes marked. <kbd>Ctrl</kbd>+<kbd>R</kbd> switches to the raw text.
+
+<kbd>Ctrl</kbd>+<kbd>F</kbd> searches the file. The two sheets beside the field, or <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>F</kbd>, search every file of the patch. <kbd>Enter</kbd> goes to the next match, <kbd>Shift</kbd>+<kbd>Enter</kbd> back.
 
 ![A README shown formatted, before and after the patch](images/markdown.png)
 
@@ -44,11 +70,11 @@ Pictures and PDF files are shown side by side instead of their bytes. The button
 | Move the slider | Drag, or <kbd>←</kbd> <kbd>→</kbd> |
 | Other pages of a PDF or TIFF, sizes of an icon, frames of a GIF | Arrows above the picture |
 
-These formats work: PNG, JPEG, GIF, BMP, ICO, CUR, ICNS, SVG, WebP, AVIF, TIFF, TGA, DDS (BC1 to BC7), BLP, PSD, PCX, QOI, SGI, JPEG 2000, PPM, XBM, XPM and PDF. The line above the picture has the size and format, its tooltip the number of mipmaps, pages or sizes. **Same pixels** means that only other data in the file changed. An SVG also has its text, <kbd>Alt</kbd>+<kbd>M</kbd> switches to it.
+These formats work: PNG, JPEG, GIF, BMP, ICO, CUR, ICNS, SVG, WebP, AVIF, TIFF, TGA, DDS (BC1 to BC7), BLP, PSD, PCX, QOI, SGI, JPEG 2000, PPM, XBM, XPM and PDF. The line above the picture has the size and format, its tooltip the number of mipmaps, pages or sizes. **Same pixels** means that only other data in the file changed. An SVG also has its text, <kbd>Ctrl</kbd>+<kbd>R</kbd> switches to it.
 
 ## Look up names
 
-Hover a name for its declaration, value, comment and what it was before the patch. The buttons for names and comments are above the code.
+Hover a name for its declaration, value, comment and what it was before the patch. A right-click on it has the same entries as the table.
 
 ![The card over an enum value](images/hover.png)
 
@@ -64,23 +90,48 @@ Answers open in an inspector tab with its own history. With <kbd>Ctrl</kbd> as w
 
 This works for C, C++, C#, Java, JavaScript, TypeScript, Go, Rust, Python, AutoIt, assembler, SQL, shell and CMake. The code is read without a compiler, so names built by macros are not found.
 
-## Comments
+## Annotations
 
-Click beside a line number to write a comment for the author of the patch. **Copy comments** puts all of them on the clipboard, each with its place and the lines around it:
+Click beside a line number, or mark some code and press <kbd>Ctrl</kbd>+<kbd>&lt;</kbd> (<kbd>Ctrl</kbd>+<kbd>`</kbd> on American keyboards), to write a note for the author of the patch. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> saves it.
 
-````text
-`src/hub.cpp:6`, in `Hub::record`
-```cpp
-  4  void Hub::record(int value)
-  5  {
-> 6      total = 0;
-  7      last = value;
-  8  }
+![Writing an annotation on a line](images/comments.png)
+
+The bubbles in the bar at the left list all of them. A click on one goes to its file and highlights the code that was marked. On an empty line, the line itself is highlighted.
+
+![The list of annotations](images/annotations.png)
+
+**Copy all** puts them on the clipboard. The arrow beside it has two formats, and the one you pick is used from then on:
+
+| Format | For |
+| --- | --- |
+| For agents | Claude and other agents. Every note is between tags, with its file, lines and function. The code is exact, so an agent can search for it, and the marked part has a tag of its own |
+| For people | Chats, tickets and mails. Numbered blocks with line numbers and a line between them |
+
+```text
+<annotations count="1" patch="hub.patch" repository="sensor-hub">
+<annotation id="1" file="src/hub.cpp" lines="6" version="patched" function="Hub::record">
+<lines_before>
+void Hub::record(int value)
+{
+</lines_before>
+<target>
+    total = 0;
+</target>
+<lines_after>
+    last = value;
+}
+</lines_after>
+<selected>
+total = 0
+</selected>
+<note>
+Why is it reset here?
+</note>
+</annotation>
+</annotations>
 ```
-Comment: Why is it reset here?
-````
 
-![Writing a comment on a line](images/comments.png)
+## Code comments
 
 The crossed-out bubble removes code comments that the patch adds. Above the code it does that for the file on screen, in the bar at the left for all files. The code itself stays exactly the same.
 
@@ -136,16 +187,16 @@ Known formats are recognized reliably, for example keys of GitHub, AWS, Google, 
 
 ## Builds
 
-<kbd>Ctrl</kbd>+<kbd>B</kbd> or the hammer at the left shows every repository with a Visual Studio solution, and Python projects below them. A right-click removes one from the list, **+** adds one. A solution that is only an example or a library in a repository does not count, but **+** and **Setup** still offer it.
+The hammer at the bottom left (<kbd>Alt</kbd>+<kbd>W</kbd>) shows every repository with a Visual Studio solution, and Python projects below them. A right-click removes one from the list, **+** adds one. A solution that is only an example or a library in a repository does not count, but **+** and **Setup** still offer it.
 
 ![A build with its output and the memory it uses](images/build.png)
 
-**Build** (<kbd>F9</kbd>) builds what is chosen under **Setup**. The arrow beside it has **Rebuild**, **Clean**, single configurations, the full log and earlier builds. **Problems** lists errors with their code, and a double click opens the line in your editor.
+**Build** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>) builds what is chosen under **Setup**. The arrow beside it has **Rebuild**, **Clean**, single configurations, the full log and earlier builds. **Problems** lists errors with their code, and a double click opens the line in your editor.
 
 | Setup | Meaning |
 | --- | --- |
 | Visual Studio, Toolset | Found automatically. 2017 to 2026 and the Build Tools work |
-| Build button | What **Build** and <kbd>F9</kbd> build. The names come from the solution, so your own configurations are there too |
+| Build button | What **Build** and its hotkey build. The names come from the solution, so your own configurations are there too |
 | One patch | Whether a patch is tested before it is applied, whether the real folder is built afterwards, and with which configuration |
 | Quick apply | The same for **Apply, commit, push** in one click and for **Patch all** |
 | Program | Runs after each build. `{output}` `{folder}` `{repository}` `{configuration}` `{platform}` are filled in. **Runs for** limits it to some configurations |
@@ -195,19 +246,28 @@ A single file with a huge table can make the compiler fill all memory. Every bui
 
 ## History
 
-<kbd>Ctrl</kbd>+<kbd>H</kbd> lists every applied patch with its commit. Open one again, undo it, or search for a file.
+The clock at the bottom left (<kbd>Alt</kbd>+<kbd>E</kbd>) lists every applied patch with its commit. Open one again, undo it, or search for a file.
 
 ![The history of applied patches](images/history.png)
+
+## Hotkeys
+
+**Settings**, **Hotkeys** lists every action. Click its keys and press the new ones. <kbd>Esc</kbd> cancels, <kbd>Backspace</kbd> removes them, and the arrow brings the default back. If another action had the same keys, it loses them, and a line at the bottom says which one.
+
+![The hotkeys in the settings](images/hotkeys.png)
+
+The defaults are made for the left hand, with the right one at the mouse. They follow the keyboard that Windows uses, which is named at the top. Keys that depend on their place, such as the ones for the views, are where they are on every keyboard. Your own choices stay as you made them.
 
 ## Settings
 
 | Page | What is there |
 | --- | --- |
 | General | Theme (system, dark, light), Git, code font, how pictures are compared, editor |
+| Hotkeys | The keys of every action |
 | Commit | What follows a review and an apply, secret check |
 | Build | Which repositories test and build their patches, memory limit, compilers at once, MSBuild, variables for every build, folder of the test copies |
 | Code-Patcher | How reports are used |
-| Repositories | Update check and **Only apply** per repository |
+| Repositories | Update check and **Only apply** per repository, and how many the list takes |
 | System | Explorer menu, data folder |
 
 ![FlowCodr with the light theme](images/light.png)

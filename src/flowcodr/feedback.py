@@ -1,10 +1,10 @@
-"""Texts for the author of a patch: review comments, and what an agent needs to fix a problem."""
+"""Texts for the author of a patch: annotations, and what an agent needs to fix a problem."""
 
 from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 
 from . import cancel
@@ -19,8 +19,11 @@ MAX_MESSAGE = 60_000
 MAX_ERROR = 12_000
 WHOLE_FILE = 160
 AROUND = 14
-# lines around a commented place
+# lines around an annotated place
 NEARBY = 2
+AGENT, READABLE = "agent", "readable"
+FORMATS = ((AGENT, "For agents"), (READABLE, "For people"))
+_RULE = "─" * 60
 MAX_PLACES = 12
 
 _LANGUAGES = {
@@ -60,7 +63,7 @@ _LOOKS_BROKEN = re.compile(
 
 @dataclass(frozen=True)
 class Remark:
-    """A review comment on lines of one side of the comparison."""
+    """An annotation on lines of one side of the comparison."""
 
     path: str
     line: int
@@ -69,6 +72,18 @@ class Remark:
     after: bool = True
     code: str = ""
     scope: str = ""
+    # the marked part: from this character of the first line to this one of the last. Without
+    # them the whole lines are meant
+    start: int = -1
+    end: int = -1
+
+    @property
+    def marked(self) -> str:
+        """The marked part of the code, or nothing when whole lines are meant."""
+        if self.start < 0 or self.end < 0:
+            return ""
+        *most, final = self.code.split("\n")
+        return "\n".join([*most, final[: self.end]])[self.start :]
 
     @property
     def place(self) -> str:
@@ -120,6 +135,8 @@ def load_remarks(rows) -> list[Remark]:
                     row.get("after") is not False,
                     str(row.get("code", "")),
                     str(row.get("scope", "")),
+                    int(row.get("start", -1)),
+                    int(row.get("end", -1)),
                 )
             )
         except (KeyError, TypeError, ValueError, AttributeError):
@@ -135,9 +152,7 @@ def moved(remark: Remark, lines: list[str]) -> Remark:
     if not spots:
         return remark
     first = min(spots, key=lambda i: abs(i + 1 - remark.line)) + 1
-    return Remark(
-        remark.path, first, first + size - 1, remark.text, remark.after, remark.code, remark.scope
-    )
+    return replace(remark, line=first, last=first + size - 1)
 
 
 def language(path: str) -> str:
@@ -150,32 +165,103 @@ def fenced(text: str, kind: str = "") -> str:
     return f"{fence}{kind}\n{text.rstrip()}\n{fence}"
 
 
-def remarks_message(remarks: list[Remark], content=None) -> str:
-    """The place, the code and the text of every review comment, and nothing else.
+def remarks_message(
+    remarks: list[Remark], content=None, form: str = AGENT, subject: Subject | None = None
+) -> str:
+    """The place, the code and the text of every annotation, and nothing else.
 
     `content` returns the text of a file before or after the patch. With it the code has the
-    lines around the place, which a comment on an empty line needs."""
-    return "\n\n".join(_remark(remark, content) for remark in remarks) + "\n"
+    lines around the place, which an annotation on an empty line needs."""
+    if form == READABLE:
+        blocks = [_readable(i, remark, content) for i, remark in enumerate(remarks, 1)]
+        return f"\n\n{_RULE}\n\n".join(blocks) + "\n"
+    facts = {"count": len(remarks)}
+    if subject is not None:
+        facts |= {"patch": subject.patch, "repository": subject.repository}
+    return "\n".join(
+        (
+            f"<annotations{_attributes(facts)}>",
+            *(_for_agents(i, remark, content) for i, remark in enumerate(remarks, 1)),
+            "</annotations>\n",
+        )
+    )
 
 
-def _remark(remark: Remark, content) -> str:
-    side = "" if remark.after else ", before the patch"
-    head = f"`{remark.place}`{side}" + (f", in `{remark.scope}`" if remark.scope else "")
-    shown, first, last = remark.code.split("\n"), remark.line, remark.last
+def _around(remark: Remark, content) -> tuple[list[str], list[str], list[str]]:
+    """The lines before, at and after a place. The ones around it are only there while the file
+    still has the annotated code at this place."""
+    shown = remark.code.split("\n")
     text = content(remark.path, remark.after) if content else None
     lines = text.removesuffix("\n").split("\n") if text else []
-    if lines[first - 1 : first - 1 + len(shown)] == shown:
-        start, end = max(1, first - NEARBY), min(len(lines), last + NEARBY)
-        shown = lines[start - 1 : end]
-        code = _numbered(lines, [(start, end)], range(first, last + 1))
-    else:
-        # the file is different by now, so only the commented lines are certain
-        code = "\n".join(f"> {n}  {row}".rstrip() for n, row in enumerate(shown, first))
-    parts = [head]
+    first = remark.line - 1
+    if lines[first : first + len(shown)] != shown:
+        return [], shown, []
+    end = first + len(shown)
+    return lines[max(0, first - NEARBY) : first], shown, lines[end : end + NEARBY]
+
+
+def _attributes(facts: dict) -> str:
+    def quoted(value) -> str:
+        text = str(value).replace("&", "&amp;").replace('"', "&quot;").replace("<", "&lt;")
+        return text.replace("\n", " ")
+
+    return "".join(f' {name}="{quoted(value)}"' for name, value in facts.items() if value)
+
+
+def _element(name: str, text: str) -> str:
+    """Code goes in as it is, so an agent can search for it. Only its own end tag would break."""
+    if f"</{name}>" in text:
+        text = "<![CDATA[" + text.replace("]]>", "]]]]><![CDATA[>") + "]]>"
+    return f"<{name}>\n{text}\n</{name}>"
+
+
+def _for_agents(number: int, remark: Remark, content) -> str:
+    before, shown, after = _around(remark, content)
+    lines = str(remark.line) if remark.line == remark.last else f"{remark.line}-{remark.last}"
+    facts = {
+        "id": number,
+        "file": remark.path,
+        "lines": lines,
+        "version": "patched" if remark.after else "before patch",
+        "function": remark.scope,
+    }
+    parts = [f"<annotation{_attributes(facts)}>"]
+    if any(row.strip() for row in before):
+        parts.append(_element("lines_before", "\n".join(before)))
     if any(row.strip() for row in shown):
-        parts.append(fenced(code, language(remark.path)))
-    parts.append(f"Comment: {remark.text.strip()}")
+        parts.append(_element("target", "\n".join(shown)))
+    else:
+        parts.append('<target empty="true"/>')
+    if any(row.strip() for row in after):
+        parts.append(_element("lines_after", "\n".join(after)))
+    if remark.marked:
+        parts.append(_element("selected", remark.marked))
+    parts += [_element("note", remark.text.strip()), "</annotation>"]
     return "\n".join(parts)
+
+
+def _readable(number: int, remark: Remark, content) -> str:
+    before, shown, after = _around(remark, content)
+    side = "" if remark.after else ", before the patch"
+    where = remark.where.removeprefix("old ")
+    head = [f"{number}. {PurePosixPath(remark.path).name}, {where}{side}"]
+    details = remark.path + (f", in {remark.scope}" if remark.scope else "")
+    if details != PurePosixPath(remark.path).name:
+        head.append(f"   {details}")
+    rows = [*before, *shown, *after]
+    if any(row.strip() for row in rows):
+        first = remark.line - len(before)
+        width = len(str(first + len(rows) - 1))
+        head.append("")
+        for line, row in enumerate(rows, first):
+            mark = ">" if remark.line <= line <= remark.last else " "
+            head.append(f" {mark} {line:>{width}}  {row.expandtabs(4)}".rstrip())
+            if remark.marked and line == remark.line == remark.last:
+                indent = len(row[: remark.start].expandtabs(4))
+                size = len(row[: remark.end].expandtabs(4)) - indent
+                head.append(" " * (width + 5 + indent) + "^" * max(1, size))
+    note = "\n".join(f"   {line}".rstrip() for line in remark.text.strip().split("\n"))
+    return "\n".join([*head, "", note])
 
 
 def _state(subject: Subject) -> str:

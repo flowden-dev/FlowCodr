@@ -1,4 +1,4 @@
-"""The History window opens at once and fills up in the background."""
+"""The history is there at once and fills up in the background."""
 
 import json
 import threading
@@ -14,7 +14,7 @@ from test_review_workflow import two_file_patch, wait_idle
 from test_ui import make_window, ready
 
 from flowcodr.components import FileRow
-from flowcodr.history import SEARCHED, HistoryDialog, fate
+from flowcodr.history import SEARCHED, HistoryView, fate
 from flowcodr.storage import HistoryEntry, Store
 
 
@@ -26,10 +26,9 @@ def window(qtbot, tmp_path, repo):
     return window
 
 
-def open_history(qtbot, window) -> HistoryDialog:
-    dialog = HistoryDialog(window)
-    qtbot.addWidget(dialog)
-    dialog.show()
+def open_history(qtbot, window) -> HistoryView:
+    window.show_history()
+    dialog = window.history_view
     qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
     return dialog
 
@@ -53,9 +52,8 @@ def test_the_window_does_not_wait_for_the_disk(qtbot, window, monkeypatch):
         return real(self)
 
     monkeypatch.setattr(Store, "history", slow)
-    dialog = HistoryDialog(window)
-    qtbot.addWidget(dialog)
-    dialog.show()
+    window.show_history()
+    dialog = window.history_view
     assert dialog.isVisible()
     assert dialog.list.topLevelItemCount() == 0
     release.set()
@@ -65,28 +63,27 @@ def test_the_window_does_not_wait_for_the_disk(qtbot, window, monkeypatch):
 def test_closing_does_not_wait_for_a_running_read(qtbot, window, monkeypatch):
     release = threading.Event()
     monkeypatch.setattr(Store, "history", lambda self: release.wait(20) and [])
-    dialog = HistoryDialog(window)
-    dialog.show()
+    window.show_history()
     started = time.monotonic()
-    dialog.reject()
-    dialog.deleteLater()
+    window.show_patches()
     assert time.monotonic() - started < 2
     assert window._retired
     release.set()
     qtbot.waitUntil(lambda: not window._retired, timeout=10000)
 
 
-def test_buttons_are_above_the_patch_and_its_files(qtbot, window):
+def test_the_details_are_beside_the_list(qtbot, window):
     applied(qtbot, window, window.current_tab())
     dialog = open_history(qtbot, window)
     assert dialog.search.placeholderText() == "Search patch, repository, commit or file"
 
-    def top(widget):
-        return widget.mapTo(dialog, widget.rect().topLeft()).y()
+    def place(widget):
+        return widget.mapTo(dialog, widget.rect().topLeft())
 
-    for button in dialog.buttons:
-        assert top(dialog.list) < top(button) < top(dialog.detail) < top(dialog.files)
-    assert "sample.patch" in dialog.detail.text()
+    assert place(dialog.list).x() < place(dialog.files).x()
+    assert place(dialog.title).y() < place(dialog.detail).y() < place(dialog.files).y()
+    assert all(place(button).y() > place(dialog.files).y() for button in dialog.buttons)
+    assert dialog.title.text() == "sample.patch"
     rows = dialog.files.rows
     assert [row.path for row in rows] == [c.path for c in window.current_tab().patch.files]
     assert all(row.kind and row.counts for row in rows)
@@ -142,10 +139,9 @@ def test_the_import_can_be_interrupted(qtbot, window, patch, monkeypatch):
         release.wait(20)
 
     monkeypatch.setattr(storage, "_from_backup", slow)
-    dialog = HistoryDialog(window)
-    dialog.show()
+    window.show_history()
     qtbot.waitUntil(begun.is_set, timeout=10000)
-    dialog.reject()
+    window.show_patches()
     release.set()
     qtbot.waitUntil(lambda: not window._retired, timeout=10000)
     # it starts again next time
@@ -170,15 +166,27 @@ def test_only_searched_entries_claim_that_no_commit_exists(qtbot, window):
     assert fate(HistoryEntry(0, "a", "b"), False)[2] == "Applied"
 
 
-def test_the_size_is_kept(qtbot, window):
+def test_the_width_of_the_details_is_kept(qtbot, window):
     dialog = open_history(qtbot, window)
-    dialog.resize(900, 640)
-    dialog.parts.setSizes([300, 200])
-    lower = dialog.parts.sizes()[1]
-    dialog.reject()
-    again = open_history(qtbot, window)
-    assert (again.width(), again.height()) == (900, 640)
-    assert abs(again.parts.sizes()[1] - lower) <= 2
+    dialog.parts.moveSplitter(dialog.parts.width() - 333, 1)
+    wide = dialog.parts.sizes()[1]
+    assert abs(wide - 333) <= 2 and window.place("history_split", 1) == (wide,)
+    dialog.parts.setSizes([600, 300])
+    dialog.divide()
+    assert dialog.parts.sizes()[1] == wide
+
+
+def test_the_keyboard_is_enough(qtbot, window):
+    applied(qtbot, window, window.current_tab())
+    add(window.store, 1)
+    view = open_history(qtbot, window)
+    assert view.search.hasFocus()
+    qtbot.keyClicks(view.search, "sample")
+    qtbot.keyClick(view.search, Qt.Key.Key_Down)
+    assert view.list.hasFocus() and view.current().patch == "sample.patch"
+    qtbot.waitUntil(lambda: view.open_button.isEnabled(), timeout=10000)
+    qtbot.keyClick(view.list, Qt.Key.Key_Return)
+    assert window.shows_patches()
 
 
 def test_many_files_stay_readable(qtbot):
@@ -201,7 +209,6 @@ def test_an_undo_goes_on_when_the_history_is_closed(qtbot, window, repo):
     window.close_tab(tab)
     dialog = open_history(qtbot, window)
     dialog._undo()
-    dialog.reject()
-    dialog.deleteLater()
+    window.show_patches()
     qtbot.waitUntil(window.idle, timeout=10000)
     assert run(repo, "status", "--porcelain") == b""

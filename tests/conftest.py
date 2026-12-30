@@ -6,6 +6,8 @@ import pytest
 
 from flowcodr.engine import Engine
 from flowcodr.git import Git
+from flowcodr.keyboard import Keyboard
+from flowcodr.keys import KEYS
 from flowcodr.theme import load_fonts
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -15,6 +17,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 def no_countdown(monkeypatch):
     """Closing after Patch all counts down, and no test has to sit through that."""
     monkeypatch.setattr("flowcodr.batchview.CLOSE_SECONDS", 0)
+
+
+@pytest.fixture(autouse=True)
+def american_keyboard(monkeypatch):
+    """The hotkeys depend on the keyboard, so it is the same one on every system."""
+    monkeypatch.setattr("flowcodr.keyboard.detect", Keyboard)
+    KEYS.use({}, Keyboard())
 
 
 @pytest.fixture(scope="session")

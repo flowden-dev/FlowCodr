@@ -1,10 +1,12 @@
 from pathlib import Path
+from xml.etree import ElementTree
 
 import pytest
 from conftest import run
 
 from flowcodr import feedback
 from flowcodr.feedback import (
+    READABLE,
     Remark,
     Subject,
     dump_remarks,
@@ -22,38 +24,65 @@ from flowcodr.patch import Patch
 KNOWN = ["src/hub.cpp", "src/ui/main.cpp", "tools/main.cpp", "app/run.py", "größe/ü x.cpp"]
 
 
-def test_remarks_become_one_message():
-    remarks = [
-        Remark("src/hub.cpp", 4, 5, "Why this?", code="    a();\n    b();", scope="Hub::run"),
-        Remark("app/run.py", 9, 9, "Rename it.\nTo `load`.", after=False, code="def x():"),
-    ]
-    assert remarks_message(remarks) == (
-        "`src/hub.cpp:4-5`, in `Hub::run`\n"
-        "```cpp\n> 4      a();\n> 5      b();\n```\n"
-        "Comment: Why this?\n\n"
-        "`app/run.py:9`, before the patch\n"
-        "```python\n> 9  def x():\n```\n"
-        "Comment: Rename it.\nTo `load`.\n"
+NOTES = [
+    Remark("src/hub.cpp", 4, 5, "Why this?", code="    a();\n    b();", scope="Hub::run"),
+    Remark("app/run.py", 9, 9, "Rename it.\nTo `load`.", False, "def x():", start=4, end=5),
+]
+
+
+def test_annotations_for_an_agent():
+    subject = Subject("0001.patch", 'my "repo"')
+    assert remarks_message(NOTES, subject=subject) == (
+        '<annotations count="2" patch="0001.patch" repository="my &quot;repo&quot;">\n'
+        '<annotation id="1" file="src/hub.cpp" lines="4-5" version="patched"'
+        ' function="Hub::run">\n'
+        "<target>\n    a();\n    b();\n</target>\n<note>\nWhy this?\n</note>\n</annotation>\n"
+        '<annotation id="2" file="app/run.py" lines="9" version="before patch">\n'
+        "<target>\ndef x():\n</target>\n<selected>\nx\n</selected>\n"
+        "<note>\nRename it.\nTo `load`.\n</note>\n</annotation>\n</annotations>\n"
     )
 
 
-def test_a_remark_has_the_lines_around_it():
+def test_annotations_for_people():
+    assert remarks_message(NOTES, form=READABLE) == (
+        "1. hub.cpp, lines 4-5\n   src/hub.cpp, in Hub::run\n\n"
+        " > 4      a();\n > 5      b();\n\n   Why this?\n\n"
+        + "─"
+        * 60
+        + "\n\n2. run.py, line 9, before the patch\n   app/run.py\n\n"
+        " > 9  def x():\n          ^\n\n   Rename it.\n   To `load`.\n"
+    )
+
+
+def test_an_annotation_has_the_lines_around_it():
     text = "import io\n\nfrom PIL import Image\n\nfrom .git import Git\n"
     remark = Remark("a.py", 4, 4, "test")
-    assert remarks_message([remark], lambda path, after: text) == (
-        "`a.py:4`\n```python\n"
-        "  2\n  3  from PIL import Image\n> 4\n  5  from .git import Git\n"
-        "```\nComment: test\n"
-    )
-    # without the file there is no code for an empty line
-    assert remarks_message([remark]) == "`a.py:4`\nComment: test\n"
+    message = remarks_message([remark], lambda path, after: text)
+    assert (
+        "<lines_before>\n\nfrom PIL import Image\n</lines_before>\n"
+        '<target empty="true"/>\n'
+        "<lines_after>\nfrom .git import Git\n</lines_after>\n"
+    ) in message
+    shown = remarks_message([remark], lambda path, after: text, READABLE)
+    assert "   3  from PIL import Image\n > 4\n   5  from .git import Git\n" in shown
+    # without the file nothing around it is certain
+    assert "lines_before" not in remarks_message([remark])
     changed = Remark("a.py", 4, 4, "test", code="gone()")
-    assert "> 4  gone()\n```" in remarks_message([changed], lambda *_: text)
+    message = remarks_message([changed], lambda *_: text)
+    assert "<target>\ngone()\n</target>" in message and "lines_before" not in message
 
 
-def test_code_with_fences_stays_intact():
-    text = remarks_message([Remark("a.md", 1, 1, "x", code="```\ncode\n```")])
-    assert "````markdown" in text or "````" in text
+def test_code_with_the_own_tags_stays_intact():
+    code = "a</target>b]]>c"
+    message = remarks_message([Remark("a.xml", 1, 1, "x", code=code)])
+    (target,) = ElementTree.fromstring(message).iter("target")
+    assert target.text == f"\n{code}\n"
+
+
+def test_the_marked_part_over_several_lines():
+    remark = Remark("a.py", 1, 3, "x", code="one(two,\n    three,\n    four)", start=4, end=8)
+    assert remark.marked == "two,\n    three,\n    four"
+    assert Remark("a.py", 1, 1, "x", code="one").marked == ""
 
 
 def test_remarks_survive_storage_and_broken_rows():

@@ -88,7 +88,7 @@ def test_it_can_be_kept_open(qtbot, parts, answer, seconds, tmp_path, way):  # n
         assert not view.counting and view.title.text() == "Done"
         return
     # the time starts again when somebody can see it
-    window.leave_builds()
+    window.show_patches()
     assert window.isVisible() and window.stack.currentWidget() is view
     qtbot.waitUntil(lambda: not window.isVisible(), timeout=5000)
 

@@ -8,11 +8,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
-    QDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -24,9 +23,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import cancel, icons
-from .components import FileList, FileRow, SearchField, Splitter, mono
+from .components import FileList, FileRow, SearchField, Splitter, StatusBanner, mono
 from .desktop import reveal
 from .engine import read_recovery
+from .hints import Hint, hint
 from .jobs import Job
 from .overview import counts_html
 from .patch import Patch, PatchError
@@ -36,7 +36,7 @@ from .theme import C
 COLUMNS = ("When", "Patch", "Repository", "Commit")
 SEARCHED = 200
 SHOWN = 1000
-SIZE = QSize(1180, 780)
+DETAIL_WIDTH = 420
 
 
 def when_text(moment: float, now: datetime | None = None) -> str:
@@ -89,86 +89,134 @@ def look_at(entry: HistoryEntry) -> Look:
     return Look(kept, Path(entry.repository).is_dir(), files)
 
 
-class HistoryDialog(QDialog):
-    """Opens at once. Everything that needs the disk or Git comes in from background jobs."""
+class HistoryView(QWidget):
+    """The view of the history. It is there at once, and everything that needs the disk or Git
+    comes in from background jobs."""
 
     commit_found = Signal(object)
 
     def __init__(self, window):
-        super().__init__(window)
+        super().__init__(window.stack)
         self.host = window
         self.entries: list[HistoryEntry] = []
         self._items: dict[int, QTreeWidgetItem] = {}
         self._looks: dict[int, Look] = {}
         self._job: Job | None = None
         self._look_job: Job | None = None
-        self._closed = False
         self._searched = False
         # only the newest entries are looked up in their repositories
         self._near: set[int] = set()
-        self.setWindowTitle("History")
-        self.setMinimumSize(760, 480)
+        self._divided = False
         self.commit_found.connect(self._update_entry)
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(18, 16, 18, 14)
-        layout.setSpacing(12)
-        head = QHBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        bar = QWidget()
+        bar.setObjectName("header")
+        bar.setFixedHeight(40)
+        head = QHBoxLayout(bar)
+        head.setContentsMargins(12, 0, 12, 0)
         head.setSpacing(10)
         self.search = SearchField("search", "Search patch, repository, commit or file")
-        self.search.textChanged.connect(self._filter)
+        self.search.setMaximumWidth(460)
+        self.search.textChanged.connect(self._filter_soon)
         head.addWidget(self.search, 1)
         self.count = QLabel()
         self.count.setObjectName("count")
         head.addWidget(self.count)
-        layout.addLayout(head)
-        self.parts = Splitter(Qt.Orientation.Vertical)
+        head.addStretch(1)
+        layout.addWidget(bar)
+        self.parts = Splitter(Qt.Orientation.Horizontal)
         self.parts.setChildrenCollapsible(False)
-        self.parts.setHandleWidth(9)
-        self.parts.setObjectName("gap")
+        self.parts.setHandleWidth(1)
         self.parts.addWidget(self._build_list())
         self.parts.addWidget(self._build_detail())
-        self.parts.setStretchFactor(0, 3)
-        self.parts.setStretchFactor(1, 2)
-        layout.addWidget(self.parts, 1)
-        foot = QHBoxLayout()
-        foot.setSpacing(12)
-        foot.addWidget(
-            self._button(
-                "lifebuoy",
-                "Recovery folder",
-                "Open the folder with all recovery copies",
-                window.open_backups,
-            )
+        self.parts.setStretchFactor(0, 1)
+        self.parts.setStretchFactor(1, 0)
+        self.parts.splitterMoved.connect(
+            lambda *_: self.host.keep_place("history_split", [self.parts.sizes()[1]])
         )
-        self.note = QLabel()
-        self.note.setObjectName("dim")
-        self.note.setTextFormat(Qt.TextFormat.PlainText)
-        self.note.setWordWrap(True)
-        foot.addWidget(self.note, 1)
-        layout.addLayout(foot)
+        layout.addWidget(self.parts, 1)
+        layout.addWidget(self._build_dock())
+        self.status = StatusBanner(self)
+        layout.addWidget(self.status)
+        # a long list is only filled again when nobody types for a moment
+        self._typed = QTimer(self)
+        self._typed.setSingleShot(True)
+        self._typed.setInterval(120)
+        self._typed.timeout.connect(self._filter)
         # keeps the buttons as they are while the next entry is looked up in a moment
         self._late = QTimer(self)
         self._late.setSingleShot(True)
         self._late.setInterval(150)
         self._late.timeout.connect(self._show_look)
-        saved = window.place("history", 3)
-        self.resize(QSize(*saved[:2]) if saved else SIZE)
-        self._lower = saved[2] if saved else 0
-        self._selected()
-        self.load()
+        self.status.set("Ready")
+
+    # view
+
+    def opened(self):
+        """The view comes to the front. Patches and commits may be new since the last time."""
+        self._searched = False
+        self.status.set("Ready")
+        self.load(self.current().id if self.current() else 0)
         self.search.setFocus()
+
+    def leave(self):
+        """Nobody waits for the jobs any more. They end in the background."""
+        self._stop("_job")
+        self._stop("_look_job")
+        self._late.stop()
+        self._typed.stop()
+
+    def primary(self):
+        self._open()
+
+    def keyPressEvent(self, event):
+        """What the search leaves over: the way down into the list."""
+        keys = (Qt.Key.Key_Down, Qt.Key.Key_Return, Qt.Key.Key_Enter)
+        if event.key() in keys and self.search.hasFocus():
+            if self._typed.isActive():
+                self._filter()
+            self.list.setFocus()
+            return
+        super().keyPressEvent(event)
+
+    def focus_find(self):
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def divide(self):
+        """The list gets the room, the details keep the width the user gave them."""
+        saved = self.host.place("history_split", 1)
+        room = self.parts.width() - self.parts.handleWidth()
+        wide = saved[0] if saved else max(DETAIL_WIDTH, room * 34 // 100)
+        wide = max(self.parts.widget(1).minimumWidth(), min(wide, room * 60 // 100))
+        self.parts.setSizes([room - wide, wide])
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        # the real width is only known now
+        if not self._divided and self.isVisible():
+            self._divided = True
+            self.divide()
 
     def showEvent(self, event):
         super().showEvent(event)
-        if event.spontaneous():
-            return
-        # the real height is only known now
-        room = self.parts.height() - self.parts.handleWidth()
-        lower = self._lower or room * 40 // 100
-        self.parts.setSizes([room - lower, lower])
+        if not self._divided:
+            self._divided = True
+            QTimer.singleShot(0, self, self.divide)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.StyleChange and self._items:
+            # the rows and the line above the files have their colors in them
+            for number, item in self._items.items():
+                self._fill_item(item, next(e for e in self.entries if e.id == number))
+            self._show_look()
 
     def _build_list(self) -> QTreeWidget:
         self.list = QTreeWidget()
+        self.list.setObjectName("history")
         self.list.setHeaderLabels(COLUMNS)
         self.list.setRootIsDecorated(False)
         self.list.setUniformRowHeights(True)
@@ -187,20 +235,49 @@ class HistoryDialog(QDialog):
         ):
             header.setSectionResizeMode(column, mode)
         self.list.currentItemChanged.connect(self._selected)
-        self.list.itemDoubleClicked.connect(lambda *_: self._open())
+        # a double click or Enter
+        self.list.itemActivated.connect(lambda *_: self._open())
         return self.list
 
     def _build_detail(self) -> QWidget:
         page = QWidget()
+        page.setObjectName("sidebar")
         column = QVBoxLayout(page)
-        column.setContentsMargins(0, 4, 0, 0)
-        column.setSpacing(10)
-        row = QHBoxLayout()
+        column.setContentsMargins(12, 12, 0, 0)
+        column.setSpacing(4)
+        self.title = QLabel()
+        self.title.setObjectName("noteTitle")
+        self.title.setTextFormat(Qt.TextFormat.PlainText)
+        self.title.setWordWrap(True)
+        column.addWidget(self.title)
+        self.detail = QLabel()
+        self.detail.setObjectName("patchLine")
+        self.detail.setTextFormat(Qt.TextFormat.RichText)
+        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.detail.setWordWrap(True)
+        column.addWidget(self.detail)
+        column.addSpacing(6)
+        self.files = FileList()
+        self.files.setObjectName("historyFiles")
+        column.addWidget(self.files, 1)
+        page.setMinimumWidth(280)
+        return page
+
+    def _build_dock(self) -> QWidget:
+        dock = QWidget()
+        dock.setObjectName("dock")
+        row = QHBoxLayout(dock)
+        row.setContentsMargins(12, 8, 12, 8)
         row.setSpacing(8)
-        self.undo_button = self._button(
-            "undo", "Undo", "Put back the files from before", self._undo
+        row.addWidget(
+            self._button(
+                "lifebuoy",
+                "Recovery folder",
+                "Open the folder with all recovery copies",
+                self.host.open_backups,
+            )
         )
-        self.open_button = self._button("patch", "Open patch", "Open the patch again", self._open)
+        row.addStretch()
         self.commit_button = self._button("copy", "Commit ID", "Copy the commit ID", self._copy)
         self.folder_button = self._button(
             "folder", "Repository", "Open the repository folder", self._folder
@@ -208,31 +285,29 @@ class HistoryDialog(QDialog):
         self.backup_button = self._button(
             "lifebuoy", "Recovery copy", "Show the ZIP with the original files", self._backup
         )
+        self.undo_button = self._button(
+            "undo", "Undo", "Put back the files from before", self._undo, "warn"
+        )
+        self.open_button = self._button(
+            "patch", "Open patch", Hint("Open the patch again", "apply"), self._open, "void"
+        )
+        self.open_button.setObjectName("primary")
+        self.open_button.setIconSize(QSize(16, 16))
         self.buttons = (
-            self.undo_button,
-            self.open_button,
             self.commit_button,
             self.folder_button,
             self.backup_button,
+            self.undo_button,
+            self.open_button,
         )
         for button in self.buttons:
             row.addWidget(button)
-        row.addStretch()
-        column.addLayout(row)
-        self.detail = QLabel()
-        self.detail.setObjectName("patchLine")
-        self.detail.setTextFormat(Qt.TextFormat.RichText)
-        self.detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        column.addWidget(self.detail)
-        self.files = FileList()
-        column.addWidget(self.files, 1)
-        page.setMinimumHeight(170)
-        return page
+        return dock
 
-    def _button(self, icon_name, text, tip, slot) -> QPushButton:
-        button = QPushButton(icons.icon(icon_name), f" {text}")
-        button.setToolTip(tip)
-        button.setAutoDefault(False)
+    @staticmethod
+    def _button(icon_name, text, tip, slot, tone="dim") -> QPushButton:
+        button = QPushButton(icons.icon(icon_name, tone), f" {text}")
+        hint(button, tip)
         button.clicked.connect(slot)
         return button
 
@@ -275,7 +350,7 @@ class HistoryDialog(QDialog):
 
         def done(found, error):
             if error is not None:
-                self.note.setText("History not readable")
+                self.status.set("History not readable", "error")
                 return
             self.entries, complete = found
             self._near = {entry.id for entry in self.entries[:SEARCHED]}
@@ -290,10 +365,10 @@ class HistoryDialog(QDialog):
 
     def _import(self):
         """Earlier versions had no history, but their recovery copies tell the same."""
-        self.note.setText("Reading the recovery copies of earlier versions…")
+        self.status.set_background("Reading the recovery copies of earlier versions")
 
         def done(count, error):
-            self.note.clear()
+            self.status.set_background("")
             if count:
                 entry = self.current()
                 self.load(entry.id if entry else 0)
@@ -304,7 +379,14 @@ class HistoryDialog(QDialog):
 
     # entries
 
+    def _filter_soon(self, *_):
+        if len(self.entries) > 200:
+            self._typed.start()
+        else:
+            self._filter()
+
     def _filter(self, *_, selected: int = 0):
+        self._typed.stop()
         words = self.search.text().casefold().split()
         found = [e for e in self.entries if e.matches(words)] if words else self.entries
         keep = selected or (self.current().id if self.current() else 0)
@@ -357,7 +439,6 @@ class HistoryDialog(QDialog):
 
     def _selected(self, *_):
         entry = self.current()
-        self.note.clear()
         if entry is None or entry.id in self._looks:
             self._stop("_look_job")
             self._late.stop()
@@ -379,7 +460,8 @@ class HistoryDialog(QDialog):
             for button in self.buttons:
                 button.setEnabled(False)
             self.files.show_rows(())
-            self.detail.setText(
+            self.detail.clear()
+            self.title.setText(
                 ""
                 if self._job is not None
                 else "No patch matches this search."
@@ -398,12 +480,12 @@ class HistoryDialog(QDialog):
         self.commit_button.setEnabled(bool(entry.commit_id))
         self.folder_button.setEnabled(look.repository)
         files = "1 file" if len(look.files) == 1 else f"{len(look.files):,} files"
-        branch = f" on {_escape(entry.branch)}" if entry.branch else ""
-        self.detail.setText(
-            f'<span style="color:{C.TEXT}; font-weight:600">{_escape(entry.patch)}</span>'
-            f"{branch}&nbsp;&nbsp;&nbsp; {files}&nbsp;&nbsp;&nbsp; "
-            f"{counts_html(entry.removed, entry.added)}"
-        )
+        self.title.setText(entry.title or entry.patch)
+        facts = [entry.patch] if entry.title else []
+        if entry.branch:
+            facts.append(entry.branch)
+        lines = "".join(f"{_escape(fact)}<br>" for fact in facts)
+        self.detail.setText(f"{lines}{files}&nbsp;&nbsp; {counts_html(entry.removed, entry.added)}")
         self.files.show_rows(look.files)
 
     # commits made in other programs
@@ -452,31 +534,20 @@ class HistoryDialog(QDialog):
 
         self._start("_job", work, lambda *_: None)
 
-    def done(self, result):
-        self._closed = True
-        # the jobs end in the background, so the window closes at once
-        self._stop("_job")
-        self._stop("_look_job")
-        self._late.stop()
-        self.host.keep_place("history", [self.width(), self.height(), self.parts.sizes()[1]])
-        super().done(result)
-
     # actions
-
-    def _problem(self, text: str):
-        self.note.setText(text)
 
     def _undo(self):
         entry = self.current()
         if entry is not None:
 
             def finished(problem: str):
-                # an undo goes on when the history is closed
-                if self._closed:
-                    return
-                self.load(entry.id)
+                # an undo goes on while another view is on screen
+                if self.host.shows_history():
+                    self.load(entry.id)
                 if problem:
-                    self._problem(problem)
+                    self.status.set(problem, "error")
+                else:
+                    self.status.set("Undone", "ok")
 
             self.host.undo_entry(entry, finished)
 
@@ -486,15 +557,13 @@ class HistoryDialog(QDialog):
             return
         problem = self.host.open_entry(entry)
         if problem:
-            self._problem(problem)
-        else:
-            self.accept()
+            self.status.set(problem, "error")
 
     def _copy(self):
         entry = self.current()
         if entry is not None and entry.commit_id:
             QApplication.clipboard().setText(entry.commit_id)
-            self.note.setText(f"Copied {entry.commit_id}")
+            self.status.note(f"Copied {entry.commit_id}", "ok")
 
     def _folder(self):
         entry = self.current()

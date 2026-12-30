@@ -34,17 +34,26 @@ from .buildmodel import Report, Setup, State
 from .builds import Ticket
 from .buildsetup import Facts, SetupPage, look_at, small_button
 from .buildview import OutputView, ProblemsView
-from .components import ROLE_INFO, IconLabel, SearchField, Splitter, StatusBanner, mono
+from .components import (
+    ROLE_INFO,
+    IconLabel,
+    SearchField,
+    Splitter,
+    StatusBanner,
+    mono,
+    rule,
+)
+from .hints import Hint, hint
 from .history import when_text
 from .jobs import Job
-from .keys import PAGE_KEY
+from .keys import in_menu, named, page_tip
 from .projectpage import ProjectPage
+from .sidepanel import MIN_WIDTH, PanelHeader
 from .solution import Mode
 from .storage import path_key
 from .theme import C
 
 PAGE_PROBLEMS, PAGE_OUTPUT, PAGE_SETUP, PAGE_PROJECT = range(4)
-SIDEBAR_WIDTH = 300
 
 
 def mode_words(modes) -> str:
@@ -219,21 +228,19 @@ class BuildView(QWidget):
         self.stack.addWidget(self._build_empty())
         side = QWidget()
         side.setObjectName("sidebar")
-        side.setMinimumWidth(220)
+        side.setMinimumWidth(MIN_WIDTH)
+        self.sidebar = side
         column = QVBoxLayout(side)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
-        head = QHBoxLayout()
-        head.setContentsMargins(12, 10, 8, 0)
-        self.list_title = QLabel("Repositories")
-        self.list_title.setObjectName("cardTitle")
-        self.list_title.setMinimumHeight(24)
-        head.addWidget(self.list_title, 1)
+        self.panel_header = PanelHeader(self.host.build_panels, self, "Repositories")
+        self.list_title = self.panel_header.title
         self.more_button = small_button("plus", "Add to the list", self._show_more)
         # it is the first button of the view and would take the focus when the view opens
         self.more_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        head.addWidget(self.more_button)
-        column.addLayout(head)
+        self.panel_header.add_button(self.more_button)
+        column.addWidget(self.panel_header)
+        column.addWidget(rule())
         self.list = QListWidget()
         self.list.setObjectName("buildRepos")
         self.list.setItemDelegate(RepoDelegate(self.list))
@@ -279,7 +286,7 @@ class BuildView(QWidget):
         self.pages.currentChanged.connect(self._page_changed)
         self.splitter.addWidget(self.pages)
         self.splitter.setStretchFactor(1, 1)
-        self.splitter.setSizes([SIDEBAR_WIDTH, 1140])
+        self.host.build_panels.add(self)
         layout.addWidget(self._build_dock())
         self.status = StatusBanner(self)
         self.status.ticked.connect(self._spin)
@@ -306,7 +313,6 @@ class BuildView(QWidget):
         return page
 
     def _build_dock(self) -> QWidget:
-        keys = self.host.KEYS
         dock = QWidget()
         dock.setObjectName("dock")
         row = QHBoxLayout(dock)
@@ -317,7 +323,7 @@ class BuildView(QWidget):
         row.addWidget(self.meter)
         self.agent_button = QPushButton(icons.icon("agent", "signal"), " Copy for Claude")
         self.agent_button.setObjectName("batch")
-        self.agent_button.setToolTip(f"Copy the errors with their code ({keys['agent']})")
+        hint(self.agent_button, Hint("Copy the errors with their code", "agent"))
         self.agent_button.clicked.connect(self.copy_for_agent)
         row.addWidget(self.agent_button)
         row.addStretch()
@@ -325,7 +331,7 @@ class BuildView(QWidget):
         self.discard_button.clicked.connect(self.project_page.discard)
         row.addWidget(self.discard_button)
         self.stop_button = QPushButton(icons.icon("stop", "error"), " Stop")
-        self.stop_button.setToolTip(f"Stop ({keys['stop_build']})")
+        hint(self.stop_button, Hint("Stop", "stop_build"))
         self.stop_button.clicked.connect(self.stop)
         row.addWidget(self.stop_button)
         self.main_button = QPushButton(icons.icon("hammer", "void"), " Build")
@@ -349,6 +355,29 @@ class BuildView(QWidget):
         row.addLayout(joined)
         self.dock = dock
         return dock
+
+    # side panel
+
+    @property
+    def beside(self) -> QWidget:
+        """What the side panel is docked to."""
+        return self.pages
+
+    def focus_panel(self):
+        self.list.setFocus()
+
+    def focus_beside(self):
+        self.pages.currentWidget().setFocus()
+
+    def show_panel(self):
+        """The panel belongs to the list, so a view without repositories has none."""
+        shown = self.host.shows_builds() and self.stack.currentIndex() == 0
+        if (self.host.build_panels.front is self) != shown:
+            self.host.build_panels.show(self if shown else None)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.host.build_panels.fit(self)
 
     # repositories
 
@@ -466,6 +495,7 @@ class BuildView(QWidget):
                 self._repo_picked()
         else:
             self.root = ""
+        self.show_panel()
         self._controls()
 
     def _left_out(self) -> list[str]:
@@ -576,7 +606,7 @@ class BuildView(QWidget):
         self.pages.setTabText(PAGE_PROBLEMS, f"Problems  {count}" if count else "Problems")
         for i in range(self.pages.count()):
             name = self.pages.tabText(i).split("  ")[0]
-            self.pages.setTabToolTip(i, f"{name} ({PAGE_KEY}+{i + 1})")
+            self.pages.setTabToolTip(i, page_tip(name, i + 1))
 
     def _look_at(self, again: bool = False):
         """Read the solution of the repository in the background."""
@@ -681,13 +711,13 @@ class BuildView(QWidget):
 
     def _fill_menu(self):
         self.menu.clear()
-        setup, keys = self.setup(), self.host.KEYS
+        setup = self.setup()
         free = bool(self.root) and self.builds.ticket(self.root) is None
         add = self.menu.addAction
         actions = ()
         if not setup.python:
             actions = (
-                add(icons.icon("refresh"), f"Rebuild\t{keys['rebuild']}", self.rebuild),
+                add(icons.icon("refresh"), in_menu("Rebuild", "rebuild"), self.rebuild),
                 add(icons.icon("trash"), "Clean", lambda: self.build("Clean")),
             )
         for action in actions:
@@ -826,7 +856,7 @@ class BuildView(QWidget):
         self.discard_button.setVisible(reviewing)
         self.stop_button.setVisible(ticket is not None)
         self.meter.setVisible(ticket is not None and bool(ticket.state.limit))
-        tip = f"Build ({self.host.KEYS['build']})"
+        tip = named("Build", "build")
         if ticket is not None:
             text = "Running…" if setup.python else "Building…"
             state, enabled = "working", False
@@ -847,6 +877,10 @@ class BuildView(QWidget):
             self.main_button.setProperty("state", state)
             self.main_button.style().unpolish(self.main_button)
             self.main_button.style().polish(self.main_button)
+
+    def hotkeys_changed(self):
+        self._name_pages()
+        self._controls()
 
     def set_page(self, index: int):
         if index < self.pages.count():

@@ -29,9 +29,10 @@ Everything
 - No command goes through a shell. Text from patches and reports is data, never a command
 - The only network access is the update check, updates and pushes
 - ZIP files are read in memory with size limits and never extracted
-- Messages for an agent only go to the clipboard. Paths are relative and the home folder is replaced. Copied review comments hold place, code and text, with no instructions around them
+- Messages for an agent only go to the clipboard. Paths are relative and the home folder is replaced. Copied annotations hold place, code and text, with no instructions around them
 - The UI thread never waits for Git, the disk or a comparison. Use jobs, `helpers.py` and the `writer`
 - Code on screen is a `lines.Lines`. Never keep one object per line, or Python stops the window while it cleans up
+- Never show a widget before it has a parent. It opens as a window of its own and closes the popup it belongs to
 - Reads can be cancelled. Work that writes always finishes
 - A failure to save settings or recovery data stays visible
 - `sources.py` and `notes.py` read the ZIP layout and report format of the code-patcher skill (github.com/flowden-dev/skills). Keep reading its published versions
@@ -40,7 +41,7 @@ Everything
 
 - Tests and samples put example keys together from parts, so that no scanner reports them
 - Run `python -m ruff check .`, `python -m ruff format --check .` and `python -m pytest -q`, with `QT_QPA_PLATFORM=offscreen` on a system without a screen
-- Colors belong in `theme.py` for both themes, icons in `icons.py`, hotkeys in `keys.py` with an entry in the shortcut window
+- Colors belong in `theme.py` for both themes, icons in `icons.py`, hotkeys in `keys.py`, where every action also gets its place in the settings. Tooltips get theirs through `hints.py`, never as text
 - Labels have one to three words. No sentences in the window, except for warnings about loss and errors
 - After visible changes run `python scripts/demo.py`, look at the pictures, and update the docs and CHANGELOG.md
 - Windows behavior needs a test on Windows. Never claim that a stand-in proves it

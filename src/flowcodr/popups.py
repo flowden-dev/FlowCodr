@@ -1,4 +1,4 @@
-"""Small windows over the code. The ones in here write and list review comments."""
+"""Small windows over the code. The ones in here write and list annotations."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -20,7 +21,9 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
-from .feedback import Remark
+from .feedback import AGENT, FORMATS, Remark
+from .hints import Hint, hint, pressed
+from .keys import key_name
 from .theme import MONO_FAMILY, UI_FAMILY, C
 
 GAP = 6
@@ -33,8 +36,7 @@ def tool_button(icon_name: str, tip: str, slot=None, tone: str = "dim") -> QTool
     button.setObjectName("ghost")
     button.setIcon(icons.icon(icon_name, tone))
     button.setIconSize(QSize(16, 16))
-    button.setToolTip(tip)
-    button.setAccessibleName(tip.split(" (")[0])
+    hint(button, tip)
     button.setCursor(Qt.CursorShape.PointingHandCursor)
     button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
     if slot:
@@ -78,7 +80,7 @@ class Panel(QWidget):
 
 
 class RemarkPopup(Panel):
-    """Writes or changes a comment on some lines. Clicking elsewhere keeps the text."""
+    """Writes or changes an annotation. Clicking elsewhere keeps the text."""
 
     saved = Signal(str)
     deleted = Signal()
@@ -100,12 +102,13 @@ class RemarkPopup(Panel):
         label.setTextFormat(Qt.TextFormat.PlainText)
         head.addWidget(icon)
         head.addWidget(label, 1)
-        self.delete_button = tool_button("trash", "Delete the comment", self._delete)
-        self.delete_button.setVisible(bool(text))
+        self.delete_button = tool_button("trash", "Delete annotation", self._delete)
         self.close_button = tool_button("x", "Cancel (Esc)", self.cancel)
         head.addWidget(self.delete_button)
         head.addWidget(self.close_button)
         layout.addLayout(head)
+        # not before it has a parent: it would open as a window of its own and close this one
+        self.delete_button.setVisible(bool(text))
         self.editor = QPlainTextEdit(text)
         self.editor.setObjectName("commitEditor")
         self.editor.setPlaceholderText("Ask a question or say what to change")
@@ -113,9 +116,11 @@ class RemarkPopup(Panel):
         layout.addWidget(self.editor, 1)
         foot = QHBoxLayout()
         foot.addStretch()
-        self.save_button = QPushButton(icons.icon("check", "signal"), " Save")
+        keys = key_name("save_remark")
+        self.save_button = QPushButton(
+            icons.icon("check", "signal"), " Save" + (f"   {keys}" if keys else "")
+        )
         self.save_button.setObjectName("batch")
-        self.save_button.setToolTip("Save the comment (Ctrl+Enter)")
         self.save_button.clicked.connect(self.close)
         foot.addWidget(self.save_button)
         layout.addLayout(foot)
@@ -150,8 +155,7 @@ class RemarkPopup(Panel):
             if event.key() == Qt.Key.Key_Escape:
                 self.cancel()
                 return True
-            enter = event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
-            if enter and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            if pressed(event, "save_remark"):
                 self.close()
                 return True
         return super().eventFilter(watched, event)
@@ -183,7 +187,7 @@ class RemarkRow(QFrame):
         label.setToolTip(remark.path)
         row.addWidget(label, 1)
         row.addWidget(
-            tool_button("trash", "Delete the comment", self.deleted.emit),
+            tool_button("trash", "Delete annotation", self.deleted.emit),
             0,
             Qt.AlignmentFlag.AlignTop,
         )
@@ -194,14 +198,15 @@ class RemarkRow(QFrame):
 
 
 class RemarksPopup(Panel):
-    """All comments of a patch."""
+    """All annotations of a patch."""
 
     picked = Signal(int)
     deleted = Signal(int)
-    copy_requested = Signal()
+    # the format, or nothing for the usual one
+    copy_requested = Signal(str)
     clear_requested = Signal()
 
-    def __init__(self, parent, remarks: list[Remark]):
+    def __init__(self, parent, remarks: list[Remark], form: str = AGENT):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         layout = QVBoxLayout(self.frame)
@@ -211,16 +216,32 @@ class RemarksPopup(Panel):
         head.setObjectName("popupHead")
         row = QHBoxLayout(head)
         row.setContentsMargins(12, 7, 7, 7)
-        title = QLabel(f"<b>Comments</b>&nbsp;&nbsp;{len(remarks)}")
+        title = QLabel(f"<b>Annotations</b>&nbsp;&nbsp;{len(remarks)}")
         title.setObjectName("popupTitle")
         row.addWidget(title, 1)
-        self.clear_button = tool_button("trash", "Delete all comments", self._clear)
+        self.clear_button = tool_button("trash", "Delete all annotations", self._clear)
         self.copy_button = QPushButton(icons.icon("copy", "signal"), " Copy all")
         self.copy_button.setObjectName("batch")
-        self.copy_button.setToolTip("Copy all comments as one message (Ctrl+Shift+M)")
-        self.copy_button.clicked.connect(self._copy)
+        self.copy_button.setProperty("joined", True)
+        hint(self.copy_button, Hint("Copy all annotations", "copy_remarks"))
+        self.copy_button.clicked.connect(lambda: self._copy())
+        self.form_button = QToolButton()
+        self.form_button.setObjectName("options")
+        self.form_button.setIcon(icons.icon("chevron-down", "text"))
+        hint(self.form_button, "Format")
+        self.form_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        menu = QMenu(self.form_button)
+        for name, text in FORMATS:
+            action = menu.addAction(text, lambda name=name: self._copy(name))
+            action.setCheckable(True)
+            action.setChecked(name == form)
+        self.form_button.setMenu(menu)
+        joined = QHBoxLayout()
+        joined.setSpacing(0)
+        joined.addWidget(self.copy_button)
+        joined.addWidget(self.form_button)
         row.addWidget(self.clear_button)
-        row.addWidget(self.copy_button)
+        row.addLayout(joined)
         layout.addWidget(head)
         self.rows = []
         body = QWidget()
@@ -245,9 +266,9 @@ class RemarksPopup(Panel):
         self.close()
         signal.emit(index)
 
-    def _copy(self):
+    def _copy(self, form: str = ""):
         self.close()
-        self.copy_requested.emit()
+        self.copy_requested.emit(form)
 
     def _clear(self):
         self.close()

@@ -14,7 +14,6 @@ from test_ui import make_window, ready
 from flowcodr.diff import render
 from flowcodr.engine import FileState, repository_image
 from flowcodr.formatted import FormattedView
-from flowcodr.keys import shortcut_columns
 from flowcodr.markdown import changed_words, compare, is_markdown, preview
 from flowcodr.patch import Patch
 
@@ -271,10 +270,10 @@ def test_switching_never_marks_unseen_changes(qtbot, tmp_path, repo):
         assert not tab._reviewed
 
 
-def test_code_files_have_no_raw_button_and_new_tabs_follow_the_switch(qtbot, tmp_path, repo, patch):
+def test_code_files_cannot_be_raw_and_new_tabs_follow_the_switch(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
-    assert not tab.raw_button.isVisible()
+    assert not tab.raw_button.isEnabled()
     window.set_raw_markdown(True)
     other = tmp_path / "guide.patch"
     other.write_bytes(markdown_patch(repo).data)
@@ -358,14 +357,12 @@ def test_images_fit_their_column(qtbot, tmp_path, repo):
 def test_removed_hints_are_gone(qtbot, tmp_path, repo, patch):
     from PySide6.QtWidgets import QLabel
 
-    from flowcodr.dialogs import SettingsDialog, ShortcutsDialog
+    from flowcodr.dialogs import SettingsDialog
 
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
     settings = SettingsDialog(window)
-    shortcuts = ShortcutsDialog(window, shortcut_columns())
-    for dialog in (settings, shortcuts):
-        qtbot.addWidget(dialog)
-        words = " ".join(label.text() for label in dialog.findChildren(QLabel))
-        for hint in ("Every action also", "main button will read", "Forgetting a repository"):
-            assert hint not in words
+    qtbot.addWidget(settings)
+    words = " ".join(label.text() for label in settings.findChildren(QLabel))
+    for hint in ("Every action also", "main button will read", "Forgetting a repository"):
+        assert hint not in words

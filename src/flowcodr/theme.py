@@ -352,6 +352,8 @@ QSpinBox#stepperBox {{ padding: 3px 2px; }}
 
 QTreeWidget, QListWidget {{ background: {C.CODE}; border: 1px solid {C.LINE}; border-radius: 0; outline: 0; }}
 QTreeWidget#files {{ background: {C.PANEL}; border: 0; }}
+QTreeWidget#history {{ border: 0; }}
+QListWidget#historyFiles {{ background: {C.PANEL}; border: 0; }}
 QTreeWidget::item, QListWidget::item {{ border: 0; padding: 4px; }}
 QTreeWidget::item:selected, QListWidget::item:selected {{ border: 0; padding: 4px; background: {C.SIGNAL_SOFT}; color: {C.SIGNAL}; }}
 QTreeWidget::item:hover:!selected, QListWidget::item:hover:!selected {{ border: 0; padding: 4px; background: {C.ROW}; }}
@@ -384,7 +386,6 @@ QTabBar::tear {{ width: 0; border: 0; image: none; }}
 QTabBar::tab:disabled {{ color: {C.LINE_STRONG}; }}
 QTabBar#patches::tab {{ font-size: 9pt; padding: 9px 6px 9px 10px; min-width: 60px; max-width: 240px; }}
 QTabBar#patches::tab:selected {{ background: {C.PANEL}; }}
-QTabBar#patches[behind="true"]::tab:selected {{ background: transparent; color: {C.DIM}; border-bottom-color: transparent; }}
 QTabBar#patches::tab:hover:!selected {{ background: {C.ROW}; }}
 QTabBar#patches::close-button {{ image: url("{_asset("close.svg")}"); subcontrol-position: right; width: 12px; height: 12px; margin: 0 2px 0 4px; }}
 QTabBar#patches::close-button:hover {{ background: {C.HOVER}; border-radius: 3px; }}
@@ -486,7 +487,13 @@ QPushButton#batchShow {{ color: {C.SIGNAL}; background: {C.SIGNAL_SOFT}; font-we
 QPushButton#batchShow:hover {{ background: {C.SIGNAL_SOFT_OVER}; }}
 QPushButton#batchShow[state="failed"] {{ color: {C.REMOVED}; background: {C.REMOVED_SOFT}; }}
 QPushButton#batchShow[state="failed"]:hover {{ background: {C.REMOVED_STRONG}; color: {C.TEXT}; }}
-QLabel#keycap {{ font-family: {m}; font-size: 9pt; color: {C.DIM}; }}
+QWidget#hotkeyRow {{ background: transparent; border-radius: 4px; }}
+QWidget#hotkeyRow:hover {{ background: {C.ROW}; }}
+QPushButton#keyField {{ font-family: {m}; font-size: 9pt; color: {C.TEXT}; background: transparent; border: 1px solid transparent; text-align: right; padding: 4px 8px; }}
+QPushButton#keyField[empty="true"] {{ color: {C.FAINT}; }}
+QPushButton#keyField:hover {{ background: {C.HOVER}; }}
+QPushButton#keyField:focus {{ border-color: {C.OUTLINE}; }}
+QPushButton#keyField:checked {{ color: {C.SIGNAL}; background: {C.SIGNAL_SOFT}; border-color: {C.SIGNAL}; }}
 QLabel#link {{ color: {C.SIGNAL}; }}
 QDialogButtonBox QPushButton {{ min-width: 72px; }}
 QDialogButtonBox QPushButton:default {{ background: {C.SIGNAL}; color: {C.ON_SIGNAL}; border-color: {C.SIGNAL}; font-weight: 600; }}

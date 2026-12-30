@@ -568,10 +568,15 @@ def validate_boundaries(repo: RepoState, paths: tuple[str, ...]) -> None:
                 )
 
 
+# a repository that cannot be read comes after all others
+RELEVANCE = {"ready": 0, "applied": 1, "ambiguous": 2, "conflict": 3}
+
+
 def named_after(patch: Patch, root) -> bool:
-    """Whether a patch like 01-app.patch carries the name of the repository folder."""
+    """Whether a patch like 01-app.patch or app-2.patch has the name of the repository folder."""
     stem, folder = Path(patch.name).stem.casefold(), Path(root).name.casefold()
-    return folder in (stem, re.sub(r"^\d+[-_. ]+", "", stem))
+    bare = re.sub(r"^\d+[-_. ]+", "", stem)
+    return folder in (stem, bare, re.sub(r"[-_. ]+v?\d+(?:[._]\d+)*$", "", bare))
 
 
 class Engine:
@@ -801,7 +806,11 @@ class Engine:
             return Candidate(folder, "blocked", str(exc), -1)
 
     def detect(self, folders: list[str], patch: Patch) -> tuple[Candidate, ...]:
-        unique = list({path_key(f): f for f in reversed(folders)}.values())[::-1][:50]
+        """How a patch fits every repository, the most relevant one first: where it fits, where
+        it is applied already, the one with the name of the patch, those with the most files of
+        it, and then the ones used last, which is the order of `folders`."""
+        unique = list({path_key(f): f for f in reversed(folders)}.values())[::-1]
+        recent = {path_key(folder): i for i, folder in enumerate(unique)}
         result = []
         with ThreadPoolExecutor(max_workers=4, thread_name_prefix="repo-check") as pool:
             jobs = [pool.submit(copy_context().run, self.probe, Path(f), patch) for f in unique]
@@ -811,9 +820,10 @@ class Engine:
             sorted(
                 result,
                 key=lambda c: (
-                    c.status != "ready",
+                    RELEVANCE.get(c.status, len(RELEVANCE)),
                     not named_after(patch, c.root),
                     -c.score,
+                    recent.get(path_key(c.root), len(recent)),
                     str(c.root),
                 ),
             )

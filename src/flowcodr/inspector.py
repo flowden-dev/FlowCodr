@@ -31,7 +31,9 @@ from PySide6.QtWidgets import (
 from . import icons
 from .components import Splitter, file_tag, fit_chip, mono, paint_tag
 from .diff import Rendered, character_index, utf16_length
+from .hints import Hint, pressed
 from .hover import kind_icon, place_html
+from .keys import in_menu
 from .lines import Lines
 from .lookup import Found, Place, Reference
 from .overview import OverviewData
@@ -194,8 +196,8 @@ class Inspector(QWidget):
         row = QHBoxLayout(head)
         row.setContentsMargins(8, 4, 8, 4)
         row.setSpacing(6)
-        self.back_button = tool_button("arrow-left", "Back (Alt+Left)", self.back)
-        self.forward_button = tool_button("arrow-right", "Forward (Alt+Right)", self.forward)
+        self.back_button = tool_button("arrow-left", Hint("Back", "back"), self.back)
+        self.forward_button = tool_button("arrow-right", Hint("Forward", "forward"), self.forward)
         self.history_button = tool_button("history", "Searches")
         self.history_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.history_button)
@@ -229,9 +231,9 @@ class Inspector(QWidget):
         self.find_text.returnPressed.connect(self._find)
         self.find_text.installEventFilter(self)
         self.find_text.hide()
-        self.find_button = tool_button("search", "Search file (Ctrl+F)", self.focus_find)
+        self.find_button = tool_button("search", Hint("Search file", "find"), self.focus_find)
         self.go_button = tool_button("columns", "Show in Compare (Enter)", self.go, "signal")
-        self.editor_button = tool_button("code", "Open in editor (Ctrl+E)", self.open_editor)
+        self.editor_button = tool_button("code", Hint("Open in editor", "editor"), self.open_editor)
         for part in (self.find_text, self.find_button, self.go_button, self.editor_button):
             row.addWidget(part)
         return head
@@ -693,7 +695,7 @@ class Inspector(QWidget):
         action = menu.addAction(icons.icon("copy"), "Copy\tCtrl+C")
         action.setEnabled(self.code.textCursor().hasSelection())
         action.triggered.connect(self.code.copy)
-        action = menu.addAction(icons.icon("code"), "Open in editor\tCtrl+E")
+        action = menu.addAction(icons.icon("code"), in_menu("Open in editor", "editor"))
         action.setEnabled(self.current() is not None)
         action.triggered.connect(self.open_editor)
         menu.exec(point)
@@ -774,11 +776,10 @@ class Inspector(QWidget):
             if enter:
                 self.go()
                 return True
-            alt = event.modifiers() & Qt.KeyboardModifier.AltModifier
-            if event.key() == Qt.Key.Key_Backspace or alt and event.key() == Qt.Key.Key_Left:
+            if event.key() == Qt.Key.Key_Backspace or pressed(event, "back"):
                 self.back()
                 return True
-            if alt and event.key() == Qt.Key.Key_Right:
+            if pressed(event, "forward"):
                 self.forward()
                 return True
         if event.type() == QEvent.Type.MouseButtonPress:
@@ -799,17 +800,15 @@ def text_of(text: str, start: int, length: int) -> str:
 
 def add_lookups(menu: QMenu, named: bool, ask, elsewhere: str = ""):
     """The entries for a name. `elsewhere` names the second place where they can open."""
-    from .keys import KEYS
-
     for icon, text, _, mode in MODES:
-        action = menu.addAction(icons.icon(icon, "signal"), f"{text}\t{KEYS[mode]}")
+        action = menu.addAction(icons.icon(icon, "signal"), in_menu(text, mode))
         action.setEnabled(named)
         action.triggered.connect(partial(ask, mode, False))
     if elsewhere:
         menu.addSeparator()
         for icon, _, short, mode in MODES:
-            keys = KEYS[f"{mode}_other"]
-            action = menu.addAction(icons.icon(icon, "dim"), f"{short} {elsewhere}\t{keys}")
+            text = in_menu(f"{short} {elsewhere}", f"{mode}_other")
+            action = menu.addAction(icons.icon(icon, "dim"), text)
             action.setEnabled(named)
             action.triggered.connect(partial(ask, mode, True))
 
@@ -838,7 +837,7 @@ class Inspectors(QObject):
         page = Inspector(self.tools)
         self.pages.append(page)
         index = self.tabs.addTab(page, icons.icon("inspect", "signal"), "Inspector")
-        close = tool_button("x", "Close (Ctrl+W)", partial(self.close, page))
+        close = tool_button("x", Hint("Close", "close_tab"), partial(self.close, page))
         close.setIconSize(QSize(12, 12))
         close.setFixedSize(20, 16)
         close.setObjectName("closePage")
@@ -929,7 +928,7 @@ class Inspectors(QObject):
 
     def _tab_menu(self, page: Inspector, point: QPoint):
         menu = QMenu(self.tabs)
-        menu.addAction("Close\tCtrl+W", partial(self.close, page))
+        menu.addAction(in_menu("Close", "close_tab"), partial(self.close, page))
         others = menu.addAction("Close other inspectors", partial(self.close_others, page))
         others.setEnabled(len(self.pages) > 1)
         menu.addAction("Close all inspectors", self.close_others)

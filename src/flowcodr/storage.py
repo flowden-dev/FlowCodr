@@ -23,7 +23,8 @@ from . import cancel
 from .patch import PatchError
 
 HISTORY_LIMIT = 5000
-REPOSITORY_LIMIT = 50
+# how many repositories the list takes, and how many the user can allow
+REPOSITORY_LIMIT, MAX_REPOSITORIES = 20, 50
 HISTORY_FILES = 400
 # seconds until the settings file is looked at again
 LOOK_AGAIN = 3.0
@@ -119,6 +120,10 @@ def _from_backup(file: Path) -> HistoryEntry | None:
     except (OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile) as exc:
         logging.getLogger("flowcodr").info("History from %s: %s", file.name, exc)
         return None
+
+
+class ListFull(ValueError):
+    """The list of repositories has as many as the user allows."""
 
 
 class Store:
@@ -270,8 +275,25 @@ class Store:
         with self._known:
             self._repos = None
 
-    def remember(self, path: Path | str) -> None:
+    def repository_limit(self) -> int:
+        """Repositories that are on the list already always fit."""
+        chosen = self.get("repository_limit", REPOSITORY_LIMIT)
+        limit = chosen if type(chosen) is int else REPOSITORY_LIMIT
+        return min(MAX_REPOSITORIES, max(1, limit, len(self.repos())))
+
+    def used(self, path: Path | str) -> None:
+        """A repository was chosen for a patch. The list has the last used ones first."""
+        try:
+            self.remember(path)
+        except ListFull:
+            pass
+
+    def remember(self, path: Path | str, limit: int = 0) -> None:
         resolved = Path(path).resolve()
+        known = {path_key(repo) for repo in self.repos()}
+        limit = limit or self.repository_limit()
+        if path_key(resolved) not in known and len(known) >= limit:
+            raise ListFull(f"Limit of {limit} repositories reached")
         with self.connect() as db:
             db.execute(
                 "INSERT OR REPLACE INTO repositories VALUES (?, ?, ?)",
@@ -280,7 +302,7 @@ class Store:
             db.execute(
                 "DELETE FROM repositories WHERE path_key NOT IN "
                 "(SELECT path_key FROM repositories ORDER BY used DESC LIMIT ?)",
-                (REPOSITORY_LIMIT,),
+                (MAX_REPOSITORIES,),
             )
         self._forget_repos()
 
@@ -411,7 +433,9 @@ class Store:
                     pass
         except FileNotFoundError:
             pass
-        for repo in reversed(repos[:50]):
+        if len(repos) > REPOSITORY_LIMIT:
+            self.set("repository_limit", min(MAX_REPOSITORIES, len(repos)))
+        for repo in reversed(repos[:MAX_REPOSITORIES]):
             if isinstance(repo, str) and Path(repo).is_absolute():
                 self.remember(repo)
         if isinstance(git, str) and git and not self.get("git"):

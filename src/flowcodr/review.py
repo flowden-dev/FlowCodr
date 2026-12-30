@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import time
+from bisect import bisect_left
 from pathlib import Path, PurePosixPath
 
 from PySide6.QtCore import QEvent, QSignalBlocker, QSize, Qt, QTimer, QUrl, Signal
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QLineEdit,
     QMenu,
     QMessageBox,
     QPlainTextEdit,
@@ -97,10 +99,12 @@ from .feedback import (
     problem_message,
 )
 from .formatted import FormattedView, decode_images
+from .glide import COMPLETE, WRAPPED
 from .helpers import Turn
+from .hints import Hint, hint, pressed
 from .inspector import Inspector
 from .jobs import Job
-from .keys import PAGE_KEY
+from .keys import named, page_tip
 from .leaks import Leak
 from .lookup import source_text
 from .markdown import is_markdown, preview
@@ -110,6 +114,7 @@ from .pictures import drawn
 from .pictureview import draw_svg
 from .preview import Preview
 from .schedule import same_root
+from .search import MAX_HITS, find_matches
 from .sidepanel import MIN_WIDTH, PanelHeader
 from .sources import Source, save_patch
 from .storage import path_key
@@ -257,7 +262,11 @@ class ReviewTab(QWidget):
         self._unmatched = self._unmatched_shown = ""
         self._misfit = ""
         self._history_id = 0
-        self._pending_line: tuple[int, bool, int, int] | None = None
+        self._pending_line: tuple | None = None
+        # what was searched with its matches, and the one on screen
+        self._hits: tuple | None = None
+        self._hit = -1
+        self._glides: tuple = ()
         self._left_shown = ""
         self._dock_fits = False
         # the test build or the build before a commit that this patch waits for
@@ -304,8 +313,7 @@ class ReviewTab(QWidget):
             button.setText(f" {text}")
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
             button.setProperty("labelled", True)
-        button.setToolTip(tip)
-        button.setAccessibleName(tip.split(" (")[0])
+        hint(button, tip)
         button.setObjectName(object_name)
         button.setCursor(Qt.CursorShape.PointingHandCursor)
         if slot:
@@ -323,7 +331,6 @@ class ReviewTab(QWidget):
 
     def _build_repository(self, side: QVBoxLayout):
         """Which repository, at the top of the sidebar."""
-        keys = self.host.KEYS
         column = QVBoxLayout()
         column.setContentsMargins(12, 12, 12, 10)
         column.setSpacing(8)
@@ -346,10 +353,10 @@ class ReviewTab(QWidget):
             "folder", "Open the repository folder", self._open_repo, "dim", "", ""
         )
         self.check_button = self._tool(
-            "shield-check", f"Check again ({keys['check']})", self.check, "dim", "", ""
+            "shield-check", Hint("Check again", "check"), self.check, "dim", "", ""
         )
         self.detect_button = self._tool(
-            "scan", f"Scan all repositories ({keys['scan']})", self.detect, "dim", "", ""
+            "scan", Hint("Scan all repositories", "scan"), self.detect, "dim", "", ""
         )
         self.repo_buttons = (
             self.add_button,
@@ -362,6 +369,7 @@ class ReviewTab(QWidget):
         row.addStretch()
         self.scan_strip = ScanStrip()
         self.scan_strip.picked.connect(self._pick_repo)
+        self.scan_strip.more_wanted.connect(lambda: self.repos.showPopup())
         self.update_button = QPushButton("")
         self.update_button.setObjectName("updates")
         self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -400,7 +408,6 @@ class ReviewTab(QWidget):
         side.addLayout(column)
 
     def _build_files(self, side: QVBoxLayout):
-        keys = self.host.KEYS
         head = QHBoxLayout()
         head.setContentsMargins(12, 10, 12, 6)
         head.setSpacing(8)
@@ -417,7 +424,8 @@ class ReviewTab(QWidget):
         meter_row.setContentsMargins(12, 0, 12, 8)
         meter_row.addWidget(self.meter)
         side.addLayout(meter_row)
-        self.file_filter = SearchField("filter", f"Filter files ({keys['goto_file']})")
+        self.file_filter = SearchField("filter", "Filter files")
+        hint(self.file_filter, Hint("Filter files", "goto_file"))
         self.file_filter.textChanged.connect(self._filter_files)
         self.file_filter.returnPressed.connect(self._filter_accept)
         self.file_filter.hide()
@@ -449,7 +457,6 @@ class ReviewTab(QWidget):
 
     def _build_file_bar(self, parent):
         """The file on one line: what happened to it, its name and what can be done with it."""
-        keys = self.host.KEYS
         bar = QWidget(parent)
         bar.setObjectName("fileBar")
         row = QHBoxLayout(bar)
@@ -469,55 +476,38 @@ class ReviewTab(QWidget):
         row.addWidget(self.diff.summary)
         row.addStretch(1)
         self.mark_button = self._tool(
-            "check-circle", f"Mark file reviewed ({keys['mark']})", self._toggle_mark
+            "check-circle", Hint("Mark file reviewed", "mark"), self._toggle_mark
         )
         self.mark_button.setCheckable(True)
-        self.edit_result_button = self._tool(
-            "edit", f"Edit the result ({keys['edit_result']})", self.edit_result
-        )
-        self.editor_button = self._tool(
-            "code", f"Open in editor ({keys['editor']})", self._open_in_editor
-        )
-        self.reveal_button = self._tool(
-            "folder-search", f"Show in Explorer ({keys['reveal']})", self._reveal_file
-        )
-        self.copy_path_button = self._tool("copy", "Copy the file path", self._copy_path)
-        self.declaration_button = self._tool(
-            "declaration",
-            f"Show declaration ({keys['declaration']} or Ctrl+Click)",
-            lambda: self.tools.ask("declaration"),
-        )
-        self.references_button = self._tool(
-            "references",
-            f"Find references ({keys['references']})",
-            lambda: self.tools.ask("references"),
-        )
+        self.raw_button = self._tool("markdown", Hint("Raw text", "raw_text"), None)
+        self.raw_button.setCheckable(True)
+        self.raw_button.toggled.connect(self.host.set_raw_markdown)
         self.remark_button = self._tool(
-            "comment-plus",
-            f"Comment on this line ({keys['remark']})",
-            lambda: self.tools.ask_remark(),
+            "comment-plus", Hint("Annotate", "remark"), lambda: self.tools.ask_remark()
         )
         self.cleanup_file_button = self._tool(
             "comment-off",
-            f"Remove new code comments in this file ({keys['cleanup_file']})",
+            Hint("Remove new code comments from this file", "cleanup_file"),
             self.remove_file_comments,
         )
-        self.code_buttons = (
-            self.declaration_button,
-            self.references_button,
-            self.remark_button,
-            self.cleanup_file_button,
+        self.edit_result_button = self._tool(
+            "edit", Hint("Edit the result", "edit_result"), self.edit_result
+        )
+        self.editor_button = self._tool(
+            "code", Hint("Open in editor", "editor"), self._open_in_editor
+        )
+        self.reveal_button = self._tool(
+            "folder-search", Hint("Open folder", "reveal"), self._reveal_file
         )
         self.file_buttons = (
-            self.edit_result_button,
             self.mark_button,
+            self.raw_button,
+            self.remark_button,
+            self.cleanup_file_button,
+            self.edit_result_button,
             self.editor_button,
             self.reveal_button,
-            self.copy_path_button,
         )
-        for button in self.code_buttons:
-            row.addWidget(button)
-        row.addSpacing(12)
         for button in self.file_buttons:
             row.addWidget(button)
         # its own width never decides about the window
@@ -527,28 +517,28 @@ class ReviewTab(QWidget):
 
     def _build_view_bar(self):
         """How the comparison is shown, at the right end of the line with the pages."""
-        keys = self.host.KEYS
         bar = QWidget(self.tabs)
         bar.setObjectName("viewBar")
         row = QHBoxLayout(bar)
         row.setContentsMargins(0, 0, 8, 0)
         row.setSpacing(4)
-        self.find_text = SearchField("search", "Find in code")
+        self.find_text = SearchField("search", "")
         self.find_text.setFixedWidth(220)
         self.find_text.returnPressed.connect(self._find)
-        self.find_text.textChanged.connect(lambda: self._show_missing(False))
+        self.find_text.textChanged.connect(self._forget_hits)
         self.find_text.installEventFilter(self)
         self.find_text.hide()
         row.addWidget(self.find_text)
-        self.find_button = self._tool("search", f"Find in code ({keys['find']})", self.focus_find)
+        self.find_all_button = self._tool("files", Hint("Find in all files", "find_all"), None)
+        self.find_all_button.setCheckable(True)
+        self.find_all_button.setChecked(self.host.find_in_all)
+        self.find_all_button.toggled.connect(self._scope_changed)
+        self.find_all_button.hide()
+        row.addWidget(self.find_all_button)
+        self.find_button = self._tool("search", Hint("Find", "find"), self.focus_find)
         row.addWidget(self.find_button)
-        self.raw_button = self._tool("markdown", f"Raw text ({keys['raw_text']})", None)
-        self.raw_button.setCheckable(True)
-        self.raw_button.toggled.connect(self.host.set_raw_markdown)
-        self.raw_button.hide()
-        row.addWidget(self.raw_button)
         self.whitespace_button = self._tool(
-            "pilcrow", f"Show spaces and tabs ({keys['whitespace']})", None
+            "pilcrow", Hint("Show spaces and tabs", "whitespace"), None
         )
         self.whitespace_button.setCheckable(True)
         self.whitespace_button.toggled.connect(self.host.set_whitespace)
@@ -602,6 +592,10 @@ class ReviewTab(QWidget):
         comparison.addWidget(self._build_file_bar(compare))
         self.compare_stack.addWidget(self.diff)
         self.compare_stack.addWidget(self._build_edit_page())
+        # the list of files and the code, where the arrow keys go through files and changes
+        self._glides = (self.files, *self.diff.editors(), self.diff.formatted)
+        for view in self._glides[1:]:
+            view.installEventFilter(self)
         self.tools = CodeTools(self, self.diff)
         self.tools.remarks_changed.connect(self._remarks_changed)
         comparison.addWidget(self.compare_stack, 1)
@@ -660,15 +654,14 @@ class ReviewTab(QWidget):
         return self.splitter
 
     def _build_palette(self):
-        keys = self.host.KEYS
         self.palette_bar = ToolPalette()
         add = self.palette_bar.add
         self.remarks_button = add(
-            "comments", "Your comments", lambda: self.tools.show_remarks(self.remarks_button)
+            "comments", "Annotations", lambda: self.tools.show_remarks(self.remarks_button)
         )
         self.cleanup_button = add(
             "comment-off",
-            f"Remove all new code comments ({keys['cleanup']})",
+            Hint("Remove new code comments from all files", "cleanup"),
             lambda: self.remove_comments(),
         )
 
@@ -687,7 +680,7 @@ class ReviewTab(QWidget):
         self.edit_label.setTextFormat(Qt.TextFormat.PlainText)
         row.addWidget(self.edit_label, 1)
         self.save_edit_button = self._button("Save to patch", self.save_edit, "save", "signal")
-        self.save_edit_button.setToolTip("Save to patch (Ctrl+S)")
+        hint(self.save_edit_button, Hint("Save to patch", "save_edit"))
         self.cancel_edit_button = self._button("Cancel", self.cancel_edit, "x")
         self.cancel_edit_button.setToolTip("Cancel (Esc)")
         row.addWidget(self.save_edit_button)
@@ -717,22 +710,21 @@ class ReviewTab(QWidget):
         return page
 
     def _build_dock(self):
-        keys = self.host.KEYS
         dock = QWidget()
         dock.setObjectName("dock")
         bottom = QHBoxLayout(dock)
         bottom.setContentsMargins(12, 8, 12, 8)
         bottom.setSpacing(8)
         self.undo_button = self._button("Undo apply", self.undo_apply, "undo", "warn")
-        self.undo_button.setToolTip(f"Undo apply ({keys['undo']})")
+        hint(self.undo_button, Hint("Undo apply", "undo"))
         self.copy_remarks_button = self._button(
-            "Copy comments", self.tools.copy_remarks, "comments", "amber"
+            "Copy annotations", self.tools.copy_remarks, "comments", "amber"
         )
-        self.copy_remarks_button.setToolTip(f"Copy your comments ({keys['copy_remarks']})")
+        hint(self.copy_remarks_button, Hint("Copy annotations", "copy_remarks"))
         self.test_button = self._button("Test", self.test_build, "test")
-        self.test_button.setToolTip(f"Test in a copy ({keys['build']})")
+        hint(self.test_button, Hint("Test in a copy", "build"))
         self.stop_button = self._button("Stop", self.stop_build, "stop", "error")
-        self.stop_button.setToolTip(f"Stop ({keys['stop_build']})")
+        hint(self.stop_button, Hint("Stop", "stop_build"))
         for button in (
             self.undo_button,
             self.copy_remarks_button,
@@ -744,7 +736,7 @@ class ReviewTab(QWidget):
         self._build_steps(bottom)
         self.ack = QCheckBox("Changes reviewed")
         self.ack.setObjectName("ack")
-        self.ack.setToolTip("Confirm the review (Alt+R)")
+        hint(self.ack, Hint("Confirm the review", "confirm"))
         self.ack.stateChanged.connect(self._ack_changed)
         bottom.addWidget(self.ack)
         bottom.addSpacing(8)
@@ -754,9 +746,7 @@ class ReviewTab(QWidget):
         self.once_button = QPushButton(icons.icon("upload", "signal"), "")
         self.once_button.setObjectName("once")
         self.once_button.setIconSize(QSize(16, 16))
-        self.once_button.setToolTip(
-            f"Apply, commit and push now ({keys['through'].replace('Return', 'Enter')})"
-        )
+        self.once_button.setToolTip(named("Apply, commit and push now", "through"))
         self.once_button.clicked.connect(self.go_through)
         self.apply_button = QPushButton(icons.icon("bolt", "void"), " Apply patch")
         self.apply_button.setObjectName("primary")
@@ -793,14 +783,13 @@ class ReviewTab(QWidget):
         # these lose their text first when the window gets narrow
         self._shrinking = (
             (self.undo_button, "Undo apply"),
-            (self.copy_remarks_button, "Copy comments"),
+            (self.copy_remarks_button, "Copy annotations"),
             (self.test_button, "Test"),
         )
         return dock
 
     def _build_steps(self, bottom: QHBoxLayout):
         """Walking through the changes, close to the button that applies them."""
-        keys = self.host.KEYS
         self.steps_bar = QWidget()
         self.steps_bar.setObjectName("steps")
         row = QHBoxLayout(self.steps_bar)
@@ -808,7 +797,7 @@ class ReviewTab(QWidget):
         row.setSpacing(4)
         self.prev_change = self._tool(
             "chevron-up",
-            f"Previous change ({keys['prev_change']})",
+            Hint("Previous change", "prev_change"),
             lambda: self._step_change(-1),
             "dim",
             "Previous",
@@ -816,7 +805,7 @@ class ReviewTab(QWidget):
         )
         self.next_change = self._tool(
             "chevron-down",
-            f"Next change ({keys['next_change']})",
+            Hint("Next change", "next_change"),
             lambda: self._step_change(1),
             "signal",
             NEXT_LABELS[0],
@@ -854,6 +843,29 @@ class ReviewTab(QWidget):
                 button.setText("")
 
     # state
+
+    @property
+    def beside(self) -> QWidget:
+        """What the side panel is docked to."""
+        return self.tabs
+
+    def focus_panel(self):
+        self.files.setFocus()
+
+    def focus_beside(self):
+        self.diff.setFocus()
+
+    def take_focus(self):
+        """For the arrow keys, which must never land in the choice of the repository. A text
+        that is being written keeps the focus."""
+        focused = QApplication.focusWidget()
+        writes = isinstance(focused, (QLineEdit, QPlainTextEdit)) and not focused.isReadOnly()
+        if writes and self.isAncestorOf(focused):
+            return
+        if self.sidebar.isVisible() and self.sidebar.window() is self.window():
+            self.focus_panel()
+        else:
+            self.focus_beside()
 
     @property
     def engine(self):
@@ -1208,7 +1220,7 @@ class ReviewTab(QWidget):
         )
         self.save_edit_button.setEnabled(editing and not busy)
         self.cancel_edit_button.setEnabled(editing and not busy)
-        for button in (self.editor_button, self.reveal_button, self.copy_path_button):
+        for button in (self.editor_button, self.reveal_button):
             button.setEnabled(file_ready and self.repos.currentIndex() >= 0)
         self.commit_panel.button.setVisible(self.can_commit() and self.commits_elsewhere())
         self.commit_panel.button.setEnabled(not locked)
@@ -1216,11 +1228,8 @@ class ReviewTab(QWidget):
         self.source_view.setReadOnly(
             busy or not self._draft_editable or not self._source_editing or self._applied
         )
-        named = self.view is not None and not editing and file_ready
-        code = named and self.tools.reads_code()
-        self.declaration_button.setEnabled(code)
-        self.references_button.setEnabled(code)
-        self.remark_button.setEnabled(named and not self.diff.shows_picture)
+        readable = self.view is not None and not editing and file_ready
+        self.remark_button.setEnabled(readable and not self.diff.shows_picture)
         self.remarks_button.setEnabled(bool(self.tools.remarks))
         cleans = (
             not locked
@@ -1262,9 +1271,9 @@ class ReviewTab(QWidget):
             icon = "bolt"
             text = primary_text(commit_next and self.has_message(), push_next)
             enabled = ready and self.ack.isChecked()
-            tip = "Apply (Ctrl+Enter)"
+            tip = named("Apply", "apply")
             if ready and self.wants_test():
-                tip = "Test, then apply (Ctrl+Enter)"
+                tip = named("Test, then apply", "apply")
                 if self.failed_test() is not None:
                     icon, text = "test", "Test again"
         elif stage == "applied" and elsewhere:
@@ -1273,12 +1282,16 @@ class ReviewTab(QWidget):
         elif stage == "applied":
             icon, text = "commit", "Commit and push" if push_next else "Commit"
             enabled = bool(self.review) and not (self._plan and self._plan.problem)
-            tip = self._plan.problem if self._plan and self._plan.problem else "Commit (Ctrl+Enter)"
+            tip = (
+                self._plan.problem
+                if self._plan and self._plan.problem
+                else named("Commit", "apply")
+            )
         elif stage == "committed" and self.can_push():
             icon, text, enabled = "upload", "Push", True
             count = f"{self._ahead} commits on " if self._ahead > 1 else ""
             place = self._plan.upstream if self._plan and self._plan.upstream else "its upstream"
-            tip = f"Push {count}{self._commit.branch} to {place} (Ctrl+Enter)"
+            tip = named(f"Push {count}{self._commit.branch} to {place}", "apply")
         else:
             icon, done, enabled = "check", True, False
             text = (
@@ -1299,10 +1312,10 @@ class ReviewTab(QWidget):
             state = "working"
         if (
             self.apply_button.property("state") != state
-            or self.apply_button.property("icon") != icon
+            or self.apply_button.property("picture") != icon
         ):
             self.apply_button.setProperty("state", state)
-            self.apply_button.setProperty("icon", icon)
+            self.apply_button.setProperty("picture", icon)
             if icon == "working":
                 self._spin(0)
             else:
@@ -1339,7 +1352,7 @@ class ReviewTab(QWidget):
             self.finish_button.style().polish(self.finish_button)
         last = self.host.tab_count() <= 1
         self.finish_button.setToolTip(
-            f"Close {'FlowCodr' if last else 'this patch'} ({self.host.KEYS['finish']})"
+            named(f"Close {'FlowCodr' if last else 'this patch'}", "finish")
         )
         self.finish_button.setVisible(ready)
         for part in (self.apply_button, self.options_button):
@@ -1617,7 +1630,7 @@ class ReviewTab(QWidget):
         self.scan_strip.set_results(
             [
                 c
-                for c in self.scan_strip.cells
+                for c in self.scan_strip.results
                 if not any(path_key(p) == path_key(c[0]) for p in paths)
             ],
             current or "",
@@ -1733,7 +1746,7 @@ class ReviewTab(QWidget):
         engine = self.engine
 
         def done(repo):
-            if not self.host.save(lambda: self.store.remember(repo.root)):
+            if not self.host.remember_repo(repo.root):
                 return
             self._refresh_repos(repo.root, self._candidates)
             self.host.repos_changed(self)
@@ -1892,7 +1905,7 @@ class ReviewTab(QWidget):
         self._needs_target = False
         self._misfit = ""
         if not keep_progress:
-            self.host.save_later(lambda: self.store.remember(review.repo.root))
+            self.host.save_later(lambda: self.store.used(review.repo.root))
         self.tools.inspectors.refresh()
         # a legacy history entry may name a subfolder; bind the selector to Git's root
         with QSignalBlocker(self.repos):
@@ -2291,8 +2304,7 @@ class ReviewTab(QWidget):
                     name = " ".join(("Inspector", page.heading())).strip()
                 else:
                     name = "Notes" if i == TAB_NOTES else self.tabs.tabText(i)
-                keys = f" ({PAGE_KEY}+{number})" if number < 10 else ""
-                self.tabs.setTabToolTip(i, name + keys)
+                self.tabs.setTabToolTip(i, page_tip(name, number))
 
     def switch_inspector(self):
         self.tools.inspectors.toggle()
@@ -2676,8 +2688,10 @@ class ReviewTab(QWidget):
         editing = self._editing is not None
         picture = not markdown and not editing and self.diff.has_forms
         available = picture or (markdown and (editing or self.diff.rendered.formatted is not None))
-        self.raw_button.setVisible(markdown or picture)
-        self.raw_button.setIcon(icons.icon("code" if picture else "markdown"))
+        icon = "code" if picture else "markdown"
+        if self.raw_button.property("picture") != icon:
+            self.raw_button.setProperty("picture", icon)
+            self.raw_button.setIcon(icons.icon(icon))
         self.raw_button.setEnabled(available)
         self.whitespace_button.setEnabled(not self.diff.other_form or editing)
 
@@ -2698,13 +2712,16 @@ class ReviewTab(QWidget):
         self.tools.refresh()
         self.update_next_label()
 
-    def show_line(self, path: str, line: int, after=True, column: int = -1, length: int = 0):
-        """Show a line of any file of the patch in the comparison."""
+    def show_line(
+        self, path: str, line: int, after=True, column: int = -1, length: int = 0, then=None
+    ):
+        """Show a line of any file of the patch in the comparison. `then` runs once it is
+        on screen."""
         index = self.index_of(path, after)
         if index < 0 or not self.view or self._editing is not None:
             return
         self.tabs.setCurrentIndex(TAB_COMPARE)
-        self._pending_line = (line, after, column, length)
+        self._pending_line = (line, after, column, length, then)
         if index == self._current and self._active_render is None:
             self._go_to_pending_line()
             return
@@ -2717,8 +2734,10 @@ class ReviewTab(QWidget):
             return
         if self.diff.other_form and self.diff.has_forms:
             self.host.set_raw_markdown(True)
-        line, after, column, length = wanted
+        line, after, column, length, then = wanted
         self.diff.show_line(line, after, column, length)
+        if then is not None:
+            then()
 
     def _cache(self, key, rendered):
         # keep a small bounded cache rather than a second full patch in memory
@@ -2825,6 +2844,29 @@ class ReviewTab(QWidget):
         elif wrapped:
             self.host.notice.say("First change" if direction > 0 else "Last change", "wrap")
 
+    def look_on(self, direction: int):
+        """The quick way through a file: what is not on screen yet, a screen at a time."""
+        if not self.can_read() or self._active_render is not None:
+            return
+        self.tabs.setCurrentIndex(TAB_COMPARE)
+        state = self.diff.look_on(direction)
+        if not state:
+            self.host.notice.say("No changes")
+        elif state == COMPLETE:
+            self.host.notice.say("All changes visible", "check")
+        elif state == WRAPPED:
+            self.host.notice.say("First change" if direction > 0 else "Last change", "wrap")
+
+    def _go_beside(self, direction: int):
+        """The file above or below in the list, which has an end at both sides."""
+        rows = self._visible_rows()
+        if self._editing is not None or self._current not in rows:
+            return
+        self.tabs.setCurrentIndex(TAB_COMPARE)
+        at = rows.index(self._current) + direction
+        if 0 <= at < len(rows):
+            self._select_file(rows[at])
+
     def step_file(self, direction: int):
         rows = self._visible_rows()
         if not rows or not self.patch:
@@ -2853,7 +2895,7 @@ class ReviewTab(QWidget):
             self.next_change.setText(f" {label}")
             # the button leads through all files, the plain hotkeys stay in one
             keys = {"Next change": "next_change", "Next file": "next_file"}.get(label, "next_step")
-            self.next_change.setToolTip(f"{label} ({self.host.KEYS[keys]})")
+            hint(self.next_change, Hint(label, keys))
 
     def start_review(self):
         """Continue here after the previous patch: first unreviewed file, first change."""
@@ -2897,15 +2939,40 @@ class ReviewTab(QWidget):
             page.focus_find()
             return
         self.tabs.setCurrentIndex(TAB_COMPARE)
-        self.find_text.show()
-        self.find_button.hide()
+        chosen = self.diff.focused_editor().textCursor().selectedText()
+        if chosen.strip() and len(chosen) < 200 and "\u2029" not in chosen:
+            self.find_text.setText(chosen)
+        self._show_find(True)
         self.find_text.setFocus()
         self.find_text.selectAll()
 
+    def switch_find_scope(self):
+        """The hotkey opens the search for all files, and changes back while it is open."""
+        shown = self.find_text.isVisible()
+        self.focus_find()
+        if self.find_text.isVisible():
+            self.find_all_button.setChecked(not (shown and self.find_all_button.isChecked()))
+
+    def _show_find(self, shown: bool):
+        self.find_text.setVisible(shown)
+        self.find_all_button.setVisible(shown)
+        self.find_button.setVisible(not shown)
+        self._name_scope()
+
+    def _name_scope(self):
+        everywhere = self.find_all_button.isChecked()
+        self.find_text.setPlaceholderText("Find in all files" if everywhere else "Find in file")
+
+    def _scope_changed(self, everywhere: bool):
+        self.host.set_find_scope(everywhere)
+        self._name_scope()
+        self._forget_hits()
+        if self.find_text.isVisible():
+            self.find_text.setFocus()
+
     def _close_find(self):
         self.find_text.clear()
-        self.find_text.hide()
-        self.find_button.show()
+        self._show_find(False)
         self.diff.setFocus()
 
     def _show_filter(self, wanted: bool = False):
@@ -2915,10 +2982,72 @@ class ReviewTab(QWidget):
 
     def _find(self):
         text = self.find_text.text()
-        self._show_missing(bool(text) and not self.diff.find(text))
+        back = bool(QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier)
+        everywhere = self.find_all_button.isChecked()
+        if not everywhere and (self.diff.other_form or self.encoding.currentIndex() > 0):
+            # what is on screen is not the text of the file
+            self._show_missing(bool(text) and not self.diff.find(text, back))
+            return
+        self._find_matches(text, back, None if everywhere else self._current)
+
+    def _forget_hits(self, *_):
+        self._hits, self._hit = None, -1
+        self.tools.drop("find")
+        self.find_text.set_note("")
+        self._show_missing(False)
+
+    def _find_matches(self, text: str, back: bool, only: int | None):
+        """Enter goes from match to match. The first time the files are searched, in the
+        background."""
+        view, patch = self.view, self.patch
+        if not text or view is None or patch is None or self._editing is not None:
+            return
+        place = view, only
+        if self._hits is not None and self._hits[0] == place:
+            self._step_hit(back)
+            return
+        self._hits, self._hit = None, -1
+        workspace = self.tools.workspace()
+
+        def done(hits):
+            if self.view is view and self.find_text.text() == text:
+                self._hits = place, hits
+                self._step_hit(back)
+
+        def failed(problem):
+            self._status(f"Search failed: {problem}", "error")
+
+        self.tools.run("find", lambda: find_matches(workspace, patch, text, only), done, failed)
+
+    def _step_hit(self, back: bool):
+        hits = self._hits[1]
+        self._show_missing(not hits)
+        if not hits:
+            self.find_text.set_note("")
+            return
+        before = self._hit
+        if before < 0:
+            # the search starts where the reader is
+            here = self._current, self.diff.line_number(True)
+            self._hit = bisect_left([(hit.file, hit.line) for hit in hits], here)
+            self._hit = (self._hit - back) % len(hits)
+        else:
+            self._hit = (before + (-1 if back else 1)) % len(hits)
+            if len(hits) > 1 and (self._hit < before) != back:
+                self.host.notice.say("Last match" if back else "First match", "wrap")
+        hit = hits[self._hit]
+        more = "+" if len(hits) >= MAX_HITS else ""
+        files = len({hit.file for hit in hits})
+        self.find_text.set_note(
+            f"{self._hit + 1:,} / {len(hits):,}{more}",
+            f"{len(hits):,}{more} matches" + (f" in {files:,} files" if files > 1 else ""),
+        )
+        self.show_line(
+            hit.path, hit.line, hit.after, hit.column, hit.length, self.find_text.setFocus
+        )
 
     def _show_missing(self, missing: bool):
-        self.find_text.setToolTip("No match in either pane" if missing else "")
+        self.find_text.setToolTip("No match" if missing else "")
         self.find_text.setProperty("missing", missing)
         self.find_text.style().unpolish(self.find_text)
         self.find_text.style().polish(self.find_text)
@@ -3026,7 +3155,7 @@ class ReviewTab(QWidget):
         mark.triggered.connect(lambda: self._set_reviewed(index, not reviewed))
         menu.addSeparator()
         menu.addAction(icons.icon("code"), "Open in editor", self._open_in_editor)
-        menu.addAction(icons.icon("folder-search"), "Show in Explorer", self._reveal_file)
+        menu.addAction(icons.icon("folder-search"), "Open folder", self._reveal_file)
         menu.addAction(icons.icon("copy"), "Copy path", self._copy_path)
         menu.exec(self.files.viewport().mapToGlobal(point))
 
@@ -3418,7 +3547,7 @@ class ReviewTab(QWidget):
                 "agent",
                 "Copy for Claude",
                 self.copy_for_agent,
-                f"Copy the error with its code ({self.host.KEYS['agent']})",
+                named("Copy the error with its code", "agent"),
             )
 
     def copy_for_agent(self):
@@ -3565,7 +3694,7 @@ class ReviewTab(QWidget):
             "agent",
             "Copy for Claude",
             self.copy_for_agent,
-            f"Copy the table with its code ({self.host.KEYS['agent']})",
+            named("Copy the table with its code", "agent"),
         )
 
     # secrets
@@ -3843,7 +3972,7 @@ class ReviewTab(QWidget):
             "agent",
             "Copy for Claude",
             self.copy_for_agent,
-            f"Copy the errors with their code ({self.host.KEYS['agent']})",
+            named("Copy the errors with their code", "agent"),
         )
 
     def _build_over(self, chained: bool):
@@ -4411,6 +4540,16 @@ class ReviewTab(QWidget):
             if event.key() == Qt.Key.Key_Space and not event.modifiers():
                 self._toggle_mark()
                 return True
+        if event.type() == QEvent.Type.KeyPress and watched in self._glides:
+            for name, work, direction in (
+                ("look_on", self.look_on, 1),
+                ("look_back", self.look_on, -1),
+                ("file_below", self._go_beside, 1),
+                ("file_above", self._go_beside, -1),
+            ):
+                if pressed(event, name):
+                    work(direction)
+                    return True
         if watched is self.file_filter and event.type() == QEvent.Type.KeyPress:
             if event.key() == Qt.Key.Key_Down:
                 self._filter_accept()
