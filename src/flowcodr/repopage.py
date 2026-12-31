@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 from dataclasses import replace
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import (
@@ -13,17 +15,14 @@ from PySide6.QtCore import (
     QSize,
     Qt,
     QTimer,
-    QUrl,
 )
 from PySide6.QtGui import (
     QActionGroup,
     QColor,
-    QDesktopServices,
     QPainter,
     QPen,
 )
 from PySide6.QtWidgets import (
-    QApplication,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -38,8 +37,10 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
+from .actionbar import DAYS, ActionBar, Activity, BarButton, Figure
+from .buildpage import mode_words
 from .buildsetup import Dropdown, small_button
-from .commits import Commit
+from .commits import WORK, Commit
 from .commitview import (
     SHOWN,
     ChangesPage,
@@ -59,10 +60,19 @@ from .components import (
     fit_chip,
     rule,
 )
-from .hints import Hint, hint
-from .keys import named, page_tip
+from .days import day_begins
+from .hints import Hint
+from .keys import in_menu, named, page_tip
 from .repolist import PROBLEMS, REST, UPDATES, RepoList, Row, counted, names_of, since
-from .repos import Pulled
+from .repomenu import (
+    add_places,
+    show_folder,
+    show_page,
+    show_solution,
+    show_terminal,
+    solution_of,
+)
+from .repos import Pulled, Pushed
 from .sidepanel import MIN_WIDTH, PanelHeader
 from .storage import MAX_REPOSITORIES, path_key
 from .theme import C
@@ -72,6 +82,19 @@ ORDERS = (("updates", "Updates first"), ("name", "Name"), ("latest", "Latest com
 LIMITS = (10, 20, 30, 40, MAX_REPOSITORIES)
 DETAIL_WIDTH = 380
 EVERYTHING = ""
+# the numbers in the bar: what they count, their color and their tooltip
+FIGURES = (
+    ("updates", "Updates", "signal", "Repositories with new commits on the server"),
+    ("unpushed", "Not pushed", "warn", "Repositories with commits that are only here"),
+    ("changed", "Changed", "text", "Repositories with files that are not committed"),
+    ("problems", "Problems", "error", "Repositories that need you"),
+)
+# what a number shows in the list of commits
+COUNTED = {
+    "updates": lambda commit: commit.incoming,
+    "unpushed": lambda commit: commit.outgoing,
+    "changed": lambda commit: False,
+}
 
 
 class RepositoriesView(QWidget):
@@ -82,6 +105,9 @@ class RepositoriesView(QWidget):
         # none stands for all of them
         self.chosen: list[str] = []
         self._author = ""
+        # the number whose repositories are on the list, nothing for all of them
+        self._figure = ""
+        self._today = date.today()
         self._order = host.store.get("repo_order", "updates")
         if self._order not in dict(ORDERS):
             self._order = "updates"
@@ -95,11 +121,13 @@ class RepositoriesView(QWidget):
         self._finding = None
         # a commit whose files were asked for before they were read
         self._opening: Commit | None = None
+        self._push_problems: dict[str, str] = {}
         self._build()
         self.repos.changed.connect(self._changed)
         self.repos.progressed.connect(self._progressed)
         self.repos.settled.connect(self._settled)
         self.repos.pulled.connect(self._pulled)
+        self.repos.pushed.connect(self._pushed)
         host.builds.looked.connect(self._solutions_found)
 
     # construction
@@ -108,6 +136,7 @@ class RepositoriesView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        layout.addWidget(self._build_bar())
         self.stack = QStackedWidget()
         layout.addWidget(self.stack, 1)
         self.splitter = Splitter(Qt.Orientation.Horizontal)
@@ -132,7 +161,6 @@ class RepositoriesView(QWidget):
         self.splitter.addWidget(self.parts)
         self.splitter.setStretchFactor(1, 1)
         self.host.repo_panels.add(self)
-        layout.addWidget(self._build_dock())
         self.status = StatusBanner(self)
         self.status.ticked.connect(self._spin)
         self.status.set("Ready")
@@ -160,15 +188,13 @@ class RepositoriesView(QWidget):
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(0)
         self.panel_header = PanelHeader(self.host.repo_panels, self, "Repositories")
-        self.check_button = small_button("refresh", "", self.check_chosen)
-        hint(self.check_button, Hint("Check for updates", "check"))
         self.add_button = small_button("plus", "Add repositories", self.add)
         self.more_button = small_button("sliders", "List", None)
         self.more_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         menu = QMenu(self.more_button)
         menu.aboutToShow.connect(lambda: self._fill_list_menu(menu))
         self.more_button.setMenu(menu)
-        for button in (self.check_button, self.add_button, self.more_button):
+        for button in (self.add_button, self.more_button):
             # the first buttons of the view would take the focus when it opens
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             self.panel_header.add_button(button)
@@ -199,7 +225,7 @@ class RepositoriesView(QWidget):
         self.problem.hide()
         column.addWidget(self.problem)
         self.commit_stack = QStackedWidget()
-        self.commits = CommitList()
+        self.commits = CommitList(self.host.avatars)
         self.commits.picked.connect(self._commit_picked)
         self.commits.opened.connect(lambda _: self._open_changes())
         self.commits.older_wanted.connect(self._older)
@@ -277,38 +303,83 @@ class RepositoriesView(QWidget):
         column.addStretch(4)
         return page
 
-    def _build_dock(self) -> QWidget:
-        dock = self.dock = QWidget()
-        dock.setObjectName("dock")
-        row = QHBoxLayout(dock)
-        row.setContentsMargins(12, 8, 12, 8)
-        row.setSpacing(8)
-        self.folder_button = QPushButton(icons.icon("folder"), " Folder")
-        hint(self.folder_button, Hint("Open folder", "reveal"))
-        self.folder_button.clicked.connect(self.open_folder)
-        self.build_button = QPushButton(icons.icon("hammer"), " Builds")
-        self.build_button.setToolTip("Show the builds")
-        self.build_button.clicked.connect(lambda: self.host.show_builds(self.chosen[0]))
-        self.options_button = QPushButton(icons.icon("sliders"), " Options")
-        self.options_button.setToolTip("Options of the repository")
-        self.options_button.clicked.connect(self._show_options)
-        for button in (self.folder_button, self.build_button, self.options_button):
-            row.addWidget(button)
-        row.addStretch()
-        self.stop_button = QPushButton(icons.icon("stop", "error"), " Stop")
-        self.stop_button.setToolTip("Leave out the repositories that wait")
-        self.stop_button.clicked.connect(self._stop_pulls)
-        row.addWidget(self.stop_button)
-        self.all_button = QPushButton(icons.icon("download", "signal"), " Pull all")
-        self.all_button.setObjectName("batch")
-        self.all_button.clicked.connect(self.pull_all)
-        row.addWidget(self.all_button)
-        self.main_button = QPushButton(icons.icon("download", "void"), " Pull")
-        self.main_button.setObjectName("primary")
-        self.main_button.setIconSize(QSize(16, 16))
-        self.main_button.clicked.connect(self.primary)
-        row.addWidget(self.main_button)
-        return dock
+    def _build_bar(self) -> QWidget:
+        """What can be done with the chosen repositories, and how all of them are doing."""
+        bar = self.bar = ActionBar()
+        self.main_button = BarButton("download", "Pull all", self.primary, main=True)
+        self.all_button = BarButton("download", "Pull all", self.pull_all)
+        self.push_button = BarButton("upload", "Push", self.push)
+        self.check_button = BarButton(
+            "refresh", "Check", self.check_chosen, Hint("Check for updates", "check")
+        )
+        self.stop_button = BarButton(
+            "stop", "Stop", self._stop_pulls, "Leave out the repositories that wait"
+        )
+        bar.add(self.main_button, self.all_button, self.push_button, self.check_button)
+        bar.add(self.stop_button)
+        bar.add_divider()
+        self.folder_button = BarButton(
+            "folder", "Folder", self.open_folder, Hint("Open folder", "reveal")
+        )
+        one = self._with_one
+        self.terminal_button = BarButton(
+            "terminal", "Terminal", one(show_terminal, self.host), "Open terminal"
+        )
+        self.studio_button = BarButton(
+            "studio", "Solution", one(show_solution, self.host), "Open in Visual Studio"
+        )
+        self.web_button = BarButton(
+            "globe", "Browser", one(show_page, self.host), "Open in browser"
+        )
+        self.build_button = BarButton("hammer", "Build", one(self.build))
+        self.options_button = BarButton("sliders", "Options", None, "Options of the repository")
+        self.options_menu = QMenu(self)
+        self.options_menu.setToolTipsVisible(True)
+        self.options_menu.aboutToShow.connect(self._fill_options)
+        self.options_button.set_menu(self.options_menu)
+        self.places = (
+            self.folder_button,
+            self.terminal_button,
+            self.studio_button,
+            self.web_button,
+            self.build_button,
+        )
+        bar.add(*self.places, self.options_button)
+        bar.add_stretch()
+        self.activity = Activity()
+        self.activity.picked.connect(self._show_day)
+        bar.add(self.activity)
+        self.figures = {}
+        for name, text, tone, tip in FIGURES:
+            figure = self.figures[name] = Figure(text, tone, tip)
+            figure.clicked.connect(lambda on, name=name: self._filter_list(name if on else ""))
+            bar.add(figure)
+        bar.spare = [
+            self.activity,
+            self.terminal_button,
+            self.web_button,
+            self.figures["changed"],
+            self.studio_button,
+            self.figures["unpushed"],
+            self.build_button,
+            self.folder_button,
+            self.figures["problems"],
+        ]
+        return bar
+
+    def build(self, root: str):
+        """Build it, and show how that goes."""
+        self.host.show_builds(root)
+        self.host.build_view.build_all([root])
+
+    def _with_one(self, show, *before):
+        """A button that needs exactly one repository."""
+
+        def call():
+            if len(self.chosen) == 1:
+                show(*before, self.chosen[0])
+
+        return call
 
     # side panel
 
@@ -373,6 +444,9 @@ class RepositoriesView(QWidget):
             timer.stop()
 
     def _tick(self):
+        if self._today != date.today():
+            # after midnight today is yesterday
+            self._show_commits()
         self.commits.viewport().update()
         self._update_rows()
         self._say_state()
@@ -390,18 +464,29 @@ class RepositoriesView(QWidget):
         behind, ahead = self.repos.behind(root), self.repos.ahead(root)
         outcome, running = self.repos.outcomes.get(path_key(root)), self.repos.pulling(root)
         name = self.names.get(root) or Path(root).name
-        row = Row(root, name, branch=found.branch if found is not None else "")
+        pull = running in ("running", "waiting") or self.repos.can_pull(root)
+        marks = frozenset(self._marks(found, pull, ahead))
+        row = Row(root, name, branch=found.branch if found is not None else "", marks=marks)
         if running:
-            words = ("Pulling", "signal") if running == "running" else ("Waiting", "dim")
-            return replace(
-                row, icon="download", words=(words,), turning=running == "running", group=UPDATES
-            )
+            words = {
+                "running": ("Pulling", "signal"),
+                "pushing": ("Pushing", "signal"),
+                "waiting": ("Waiting", "dim"),
+            }[running]
+            group = REST if running == "pushing" else UPDATES
+            turning = running != "waiting"
+            return replace(row, icon="download", words=(words,), turning=turning, group=group)
         if found is None:
             return row
         if found.problem:
             words = "Folder missing" if found.missing else "Not readable"
             return replace(
-                row, icon="x-circle", tone="error", words=((words, "error"),), group=PROBLEMS
+                row,
+                icon="x-circle",
+                tone="error",
+                words=((words, "error"),),
+                group=PROBLEMS,
+                marks=marks | {"problems"},
             )
         words, icon, tone, group = [], "ring", "dim", REST
         if outcome is not None and outcome.problem:
@@ -438,19 +523,28 @@ class RepositoriesView(QWidget):
         if len(words) < 2 and found.commits:
             words.append((ago(found.commits[0].when), "dim"))
         pull = behind if self.repos.can_pull(root) else 0
-        return replace(row, icon=icon, tone=tone, words=tuple(words), pull=pull, group=group)
+        if group == PROBLEMS:
+            marks |= {"problems"}
+        return replace(
+            row, icon=icon, tone=tone, words=tuple(words), pull=pull, group=group, marks=marks
+        )
+
+    @staticmethod
+    def _marks(found, pull: bool, ahead: int) -> set[str]:
+        """The numbers above the list that count a repository."""
+        marks = {"updates"} if pull else set()
+        if ahead:
+            marks.add("unpushed")
+        if found is not None and found.changed:
+            marks.add("changed")
+        return marks
 
     def _all_row(self, rows: list[Row]) -> Row:
-        updates = sum(bool(row.pull) for row in rows)
-        problems = sum(row.group == PROBLEMS for row in rows)
-        words = [(counted(updates, "update"), "signal")] if updates else []
-        if problems:
-            words.append((counted(problems, "problem"), "warn"))
-        if not words:
-            words = [(counted(len(rows), "repository"), "dim")]
-        return Row(
-            EVERYTHING, icon="layers", tone="signal" if updates else "dim", words=tuple(words)
-        )
+        """The numbers are in the bar already."""
+        words = counted(len(rows), "repository")
+        if self._figure:
+            words = f"{sum(self._figure in row.marks for row in rows)} of {len(rows)}"
+        return Row(EVERYTHING, icon="layers", words=((words, "dim"),))
 
     def tip(self, row: Row) -> str:
         if not row.root:
@@ -530,8 +624,9 @@ class RepositoriesView(QWidget):
                 self._select(self.chosen, kept)
             bar.setValue(top)
         self._update_rows()
+        self._hide_rows()
         self.stack.setCurrentIndex(0 if self.host.saved_repos() else 1)
-        self.dock.setVisible(self.stack.currentIndex() == 0)
+        self.bar.setVisible(self.stack.currentIndex() == 0)
         self.show_panel()
         self._controls()
 
@@ -633,8 +728,7 @@ class RepositoriesView(QWidget):
     def _found(self) -> list[Commit]:
         """The commits of the chosen repositories, the latest first. The same repository can be
         there twice, in two folders."""
-        roots = self.chosen or self.host.saved_repos()
-        looks = [found for root in roots if (found := self.repos.look_of(root)) is not None]
+        looks = [found for root in self._roots() if (found := self.repos.look_of(root)) is not None]
         if len(looks) == 1:
             return list(looks[0].commits)
         once: dict[str, Commit] = {}
@@ -645,6 +739,7 @@ class RepositoriesView(QWidget):
 
     def _show_commits(self, *_):
         self._stale = False
+        self._today = date.today()
         self._typed.stop()
         found = self._found()
         fresh = sum(commit.new for commit in found)
@@ -665,17 +760,45 @@ class RepositoriesView(QWidget):
         if words:
             shown = [commit for commit in shown if commit.matches(words)]
         filtered = shown is not found
-        single = len(self.chosen or self.host.saved_repos()) == 1
-        root = (self.chosen or self.host.saved_repos() or [""])[0]
-        look = self.repos.look_of(root) if single else None
-        older = root if look is not None and look.more and not self.new_button.isChecked() else ""
-        self.commits.show_rows(with_heads(shown[:SHOWN], single, older), not single)
-        if not shown and not older:
+        roots = self._roots()
+        single = len(roots) == 1
+        look = self.repos.look_of(roots[0]) if single else None
+        counted_only = "" if self.chosen else self._figure
+        older = roots[0] if look is not None and look.more else ""
+        if self.new_button.isChecked() or counted_only:
+            older = ""
+        work = ()
+        if not filtered and (single or counted_only == "changed"):
+            looks = map(self.repos.look_of, roots)
+            work = [own for f in looks if f is not None and (own := f.work) is not None]
+        if counted_only in COUNTED:
+            shown = [commit for commit in shown if COUNTED[counted_only](commit)]
+        self._show_activity(found, roots)
+        delegate = self.commits.itemDelegate()
+        delegate.pages = {
+            root: f.server for root in roots if (f := self.repos.look_of(root)) is not None
+        }
+        rows = with_heads(shown[:SHOWN], single, older, work, self._today)
+        self.commits.show_rows(rows, not single)
+        if not rows:
             self._say_nothing(filtered, single)
-        self.commit_stack.setCurrentIndex(0 if shown or older else 1)
+        self.commit_stack.setCurrentIndex(0 if rows else 1)
         self._fit_filters()
         self.search.set_note(f"{len(shown):,}" if words else "")
         self._show_problem()
+
+    def _show_activity(self, found: list[Commit], roots: list[str]):
+        """The commits of each of the last days, before any filter."""
+        first = self._today - timedelta(days=DAYS - 1)
+        begins = [day_begins(first + timedelta(days=i)) for i in range(DAYS)]
+        counts = [0] * DAYS
+        for commit in found:
+            if commit.when >= begins[0]:
+                counts[bisect_right(begins, commit.when) - 1] += 1
+        looks = [f for root in roots if (f := self.repos.look_of(root)) is not None]
+        ends = [f.commits[-1].when for f in looks if f.more and f.commits]
+        since = datetime.fromtimestamp(max(ends)).date() if ends else None
+        self.activity.show_days(counts, self._today, since)
 
     def _fit_filters(self):
         """The names of the pages stay readable, so the search and the people give way."""
@@ -692,7 +815,7 @@ class RepositoriesView(QWidget):
         self.search.setFixedWidth(max(80, min(220, room)))
 
     def _say_nothing(self, filtered: bool, single: bool):
-        roots = self.chosen or self.host.saved_repos()
+        roots = self._roots()
         reading = any(self.repos.look_of(root) is None for root in roots)
         text, icon = "No commits", "commit"
         if filtered:
@@ -741,6 +864,8 @@ class RepositoriesView(QWidget):
                 text = "" if found.missing else found.problem
             elif outcome is not None and outcome.problem:
                 text = outcome.problem
+            elif self.repos.ahead(root) and path_key(root) in self._push_problems:
+                text = self._push_problems[path_key(root)]
             elif state is not None and state.status == "failed":
                 text = state.problem
             elif found is not None and found.unfinished:
@@ -760,7 +885,9 @@ class RepositoriesView(QWidget):
     def _commit_picked(self, commit: Commit | None):
         before = self.changes.commit
         self.detail.show_commit(commit)
-        if before is not None and (commit is None or commit.oid != before.oid):
+        if before is None or commit == before:
+            return
+        if commit is None or (commit.root, commit.oid) != (before.root, before.oid):
             self.changes.clear()
             self.pages.setTabEnabled(PAGE_CHANGES, False)
 
@@ -788,6 +915,21 @@ class RepositoriesView(QWidget):
         wanted, self._opening = self._opening, None
         if wanted is not None and wanted == self.detail.commit:
             self._open_changes()
+        elif self.changes.commit is not None and self.changes.commit.oid == WORK:
+            # the files changed while one of them is on screen
+            self._follow_file(self.changes.file.path)
+
+    def _follow_file(self, path: str):
+        files = self.detail.details.files
+        at = next((i for i, file in enumerate(files) if file.path == path), None)
+        if at is None:
+            self.pages.setCurrentIndex(PAGE_COMMITS)
+            self.changes.clear()
+            self.pages.setTabEnabled(PAGE_CHANGES, False)
+            return
+        with QSignalBlocker(self.detail.files):
+            self.detail.files.setCurrentRow(at)
+        self.changes.show_file(self.detail.commit, files[at])
 
     def _older(self, root: str):
         self.repos.look_back(root)
@@ -800,7 +942,7 @@ class RepositoriesView(QWidget):
             commit_menu(self, commit, self.detail.details, place)
 
     def _mark_seen(self):
-        self.repos.mark_seen(self.chosen or self.host.saved_repos())
+        self.repos.mark_seen(self._roots())
         self._show_commits()
 
     # pages, keys and search
@@ -874,8 +1016,11 @@ class RepositoriesView(QWidget):
         roots = self.host.saved_repos() if roots is None else roots
         return [root for root in roots if self.repos.can_pull(root)]
 
+    def row_button(self, root: str):
+        self.pull([root])
+
     def primary(self):
-        self.pull(self.pullable(self.chosen or None))
+        self.pull(self.pullable(self._roots() if self.chosen else None))
 
     def pull_all(self):
         self.pull(self.pullable())
@@ -891,12 +1036,43 @@ class RepositoriesView(QWidget):
         self.repos.pull(roots)
         self._controls()
 
+    def push(self):
+        """The chosen repositories, each after its secret check."""
+        roots = [root for root in self.chosen if self.repos.can_push(root)]
+        if self.host.engine is None or not roots:
+            self.status.note("Nothing to push" if self.host.engine else "Git not found")
+            return
+        self._result, self._undo = "", None
+        self.repos.push(roots)
+        self._controls()
+
+    def _pushed(self, result: Pushed):
+        name = Path(result.root).name
+        if result.cancelled:
+            text, tone = f"{name} not pushed", "info"
+        elif result.problem:
+            text, tone = f"{name} not pushed", "error"
+        else:
+            text, tone = f"{name} pushed, {counted(result.commits, 'commit')}", "ok"
+        self._controls()
+        self._result = text
+        self.status.set(text, tone)
+        if result.problem:
+            self.status.label.setToolTip(result.problem)
+            self._push_problems[path_key(result.root)] = result.problem
+        else:
+            self._push_problems.pop(path_key(result.root), None)
+        self._show_problem()
+
     def _stop_pulls(self):
         self.repos.cancel_waiting()
         self._controls()
 
     def _spin(self, frame: int):
         self.list.itemDelegate().frame = frame
+        for button in (self.main_button, self.push_button):
+            if button.working:
+                button.turn(frame)
         for i in range(self.list.count()):
             row = self.list.item(i).data(ROLE_INFO)
             if isinstance(row, Row) and row.turning:
@@ -971,43 +1147,135 @@ class RepositoriesView(QWidget):
     def _controls(self):
         chosen, single = self.chosen, len(self.chosen) == 1
         waiting = self.repos.pulls_running()
-        due = self.pullable(chosen or None)
+        due = self.pullable(self._roots() if chosen else None)
         everything = self.pullable()
-        self.folder_button.setVisible(single)
         if single:
             # whether there is something to build is found out in the background
             self.host.builds.look(chosen)
         found = self.repos.look_of(chosen[0]) if single else None
         there = found is None or not found.missing
-        self.folder_button.setEnabled(there)
-        self.build_button.setVisible(single and self.host.builds.shown(chosen[0]))
-        self.options_button.setVisible(bool(chosen))
-        others = bool(chosen) and len(everything) > len(due)
-        self.all_button.setVisible(others and not waiting)
-        self.all_button.setText(f" Pull all  {len(everything)}")
+        bar, show = self.bar, self.bar.show_part
+        for button in (*self.places, self.options_button):
+            show(button, single)
+            button.setEnabled(there)
+        show(self.options_button, bool(chosen))
+        self.options_button.setEnabled(True)
+        show(self.studio_button, single and solution_of(self.host, chosen[0]) is not None)
+        show(self.build_button, single and self.host.builds.shown(chosen[0]))
+        if single:
+            words = mode_words(self.host.builds.plan(chosen[0]).modes)
+            self.build_button.setToolTip(named(f"Build {words}".strip(), "build"))
+        show(self.web_button, bool(found is not None and found.page))
+        # the other ones, while something was chosen
+        show(self.all_button, bool(chosen))
+        others = len(everything) if len(everything) > len(due) or not due else 0
+        self.all_button.say("Pull all", others)
+        self.all_button.setEnabled(bool(others) and not waiting)
         self.all_button.setToolTip(named("Pull every repository with an update", "apply_all"))
-        self.stop_button.setVisible(
-            any(self.repos.pulling(r) == "waiting" for r in self.host.saved_repos())
+        show(
+            self.stop_button,
+            any(self.repos.pulling(r) == "waiting" for r in self.host.saved_repos()),
         )
-        if waiting:
-            text = "Pulling…"
-        elif not chosen:
-            text = f"Pull all  {len(due)}" if due else "Pull all"
-        elif single:
-            commits = self.repos.behind(chosen[0]) if due else 0
-            text = f"Pull {counted(commits, 'commit')}" if commits else "Pull"
-        else:
-            text = f"Pull {counted(len(due), 'repository')}" if due else "Pull"
-        self.main_button.setText(f" {text}")
+        count = self.repos.behind(chosen[0]) if single and due else len(due)
+        self.main_button.say("Pull" if chosen else "Pull all", count)
+        self.main_button.set_working(any(self._doing("running", "waiting")))
         self.main_button.setEnabled(bool(due) and not waiting)
+        noun = "commit" if single else "repository"
         self.main_button.setToolTip(
-            named("Pull", "apply") if due and not waiting else self._why_not(waiting)
+            named(f"Pull {counted(count, noun)}", "apply")
+            if due and not waiting
+            else self._why_not(waiting)
         )
+        ready = [root for root in chosen if self.repos.can_push(root)]
+        self.push_button.say("Push", sum(map(self.repos.ahead, ready)))
+        self.push_button.set_working(any(self._doing("pushing")))
+        self.push_button.setEnabled(bool(ready) and not waiting)
+        self.push_button.setToolTip(self._push_tip(ready))
+        self._count_figures()
+        bar.fit()
         if waiting:
-            left = sum(bool(self.repos.pulling(root)) for root in self.host.saved_repos())
-            self.status.work("Pulling", counted(left, "repository") + " left" if left > 1 else "")
+            pushing = sum(self._doing("pushing"))
+            left = sum(self._doing("running", "waiting"))
+            word = "Pushing" if pushing and not left else "Pulling"
+            total = left or pushing
+            self.status.work(word, counted(total, "repository") + " left" if total > 1 else "")
         elif self.status.working:
             self.status.set("Ready")
+
+    def _doing(self, *what: str) -> list[bool]:
+        return [self.repos.pulling(root) in what for root in self.host.saved_repos()]
+
+    def _push_tip(self, ready: list[str]) -> str:
+        if ready:
+            return f"Push {counted(sum(map(self.repos.ahead, ready)), 'commit')}"
+        if not self.chosen:
+            return "Choose a repository to push"
+        if len(self.chosen) == 1:
+            root = self.chosen[0]
+            found = self.repos.look_of(root)
+            if found is not None and found.branch and not found.upstream:
+                return "The branch is not on a server yet"
+            if self.repos.ahead(root) and self.repos.behind(root):
+                return "Has to be merged in your Git program"
+        return "Nothing to push"
+
+    # the numbers
+
+    def _count_figures(self):
+        rows = [row for row in self._listed_rows() if row.root]
+        for name, figure in self.figures.items():
+            figure.show_number(sum(name in row.marks for row in rows))
+        if self._figure and not self.figures[self._figure].number:
+            # the last one is done
+            self._filter_list("")
+
+    def _listed_rows(self) -> list[Row]:
+        return self._rows()
+
+    def _filter_list(self, name: str):
+        """Only the repositories a number stands for, and what it counted in them."""
+        self._figure = name
+        for key, figure in self.figures.items():
+            figure.setChecked(key == name)
+            figure.setEnabled(bool(figure.number) or key == name)
+        self.commits.touched = False
+        self.pages.setCurrentIndex(PAGE_COMMITS)
+        self._result, self._undo = "", None
+        self._select([])
+        self._hide_rows()
+        self._update_rows()
+        self._show_commits()
+        self._controls()
+        self._say_state()
+
+    def end_filter(self) -> bool:
+        """Back to the whole list. Tells whether it was shorter."""
+        shorter = bool(self._figure)
+        if shorter:
+            self._filter_list("")
+        return shorter
+
+    def _hide_rows(self):
+        """Rows that do not belong to the chosen number are out of sight."""
+        for i in range(self.list.count()):
+            row = self.list.item(i).data(ROLE_INFO)
+            if isinstance(row, Row):
+                hidden = bool(row.root and self._figure and self._figure not in row.marks)
+            else:
+                hidden = bool(self._figure)
+            self.list.item(i).setHidden(hidden)
+
+    def _roots(self) -> list[str]:
+        """The chosen repositories, or all of them that are in sight."""
+        if self.chosen:
+            return self.chosen
+        if not self._figure:
+            return self.host.saved_repos()
+        return [row.root for row in self._rows() if row.root and self._figure in row.marks]
+
+    def _show_day(self, day: date):
+        if not self.commits.show_day(day):
+            self.status.note("Not in this list")
 
     def _solutions_found(self):
         if self.host.shows_repos():
@@ -1036,6 +1304,7 @@ class RepositoriesView(QWidget):
             self.status.note("Git not found", "warn")
             return
         self._result, self._undo = "", None
+        self._push_problems.clear()
         roots = self.chosen or filter(self.host.checks_updates, self.host.saved_repos())
         self.repos.refresh(True, roots)
 
@@ -1184,7 +1453,7 @@ class RepositoriesView(QWidget):
 
     def open_folder(self):
         if len(self.chosen) == 1:
-            QDesktopServices.openUrl(QUrl.fromLocalFile(self.chosen[0]))
+            show_folder(self.chosen[0])
 
     def _fill_repo_menu(self, menu: QMenu, roots: list[str]):
         def switch(text: str, tip: str, on: bool, change):
@@ -1209,14 +1478,12 @@ class RepositoriesView(QWidget):
             host.set_commits_elsewhere,
         )
 
-    def _show_options(self):
-        menu = QMenu(self)
+    def _fill_options(self):
+        menu = self.options_menu
+        menu.clear()
         self._fill_repo_menu(menu, self.chosen)
         menu.addSeparator()
         self._add_remove(menu, self.chosen)
-        height = menu.sizeHint().height()
-        menu.exec(self.options_button.mapToGlobal(QPoint(0, -height - 2)))
-        menu.deleteLater()
 
     def _add_remove(self, menu: QMenu, roots: list[str]):
         keys = "\tDel"
@@ -1236,14 +1503,19 @@ class RepositoriesView(QWidget):
         due = self.pullable(roots)
         pull = menu.addAction(icons.icon("download"), "Pull", lambda: self.pull(due))
         pull.setEnabled(bool(due))
+        ready = [root for root in roots if self.repos.can_push(root)]
+        push = menu.addAction(icons.icon("upload"), "Push", self.push)
+        push.setEnabled(bool(ready) and not self.repos.pulls_running())
         menu.addAction(icons.icon("refresh"), "Check now", lambda: self.repos.refresh(True, roots))
         menu.addSeparator()
         if len(roots) == 1:
-            path = roots[0]
-            menu.addAction(icons.icon("folder"), "Open folder", self.open_folder)
-            menu.addAction(
-                icons.icon("copy"), "Copy path", lambda: QApplication.clipboard().setText(path)
-            )
+            if self.host.builds.shown(roots[0]):
+                show = self.host.show_builds
+                add = menu.addAction
+                add(icons.icon("hammer"), in_menu("Build", "build"), lambda: self.build(roots[0]))
+                add(icons.icon("arrow-right"), "Show in Builds", lambda: show(roots[0]))
+                menu.addSeparator()
+            add_places(menu, self.host, roots[0])
             menu.addSeparator()
         self._fill_repo_menu(menu, roots)
         menu.addSeparator()

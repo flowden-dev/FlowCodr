@@ -169,6 +169,10 @@ class SettingsDialog(QDialog):
         look.addWidget(QLabel("Theme"), 0, 0)
         look.addWidget(self.theme, 0, 1)
         layout.addLayout(look)
+        self.faces = Switch("Profile pictures")
+        self.faces.setToolTip("Of the people behind commits, downloaded from GitHub")
+        self.faces.setChecked(window.option("profile_pictures"))
+        layout.addWidget(self.faces)
         layout.addWidget(_heading("Git"))
         git_row = _fields()
         current = window.engine.git.executable if window.engine else ""
@@ -585,6 +589,7 @@ class SettingsDialog(QDialog):
         return {
             "git": self.git_path.text().strip(),
             "theme": self.theme.currentData(),
+            "profile_pictures": self.faces.isChecked(),
             **{f"auto_{step}": box.currentData() for step, box in self.auto.items()},
             "build_memory": self.build_memory.value(),
             "build_jobs": self.build_jobs.value(),

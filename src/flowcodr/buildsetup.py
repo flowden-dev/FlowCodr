@@ -9,6 +9,7 @@ from pathlib import Path
 from PySide6.QtCore import QPoint, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QPainter
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QFrame,
     QGridLayout,
@@ -408,11 +409,10 @@ class SetupPage(QScrollArea):
         self.button_heading = heading("Build button")
         column.addWidget(self.button_heading)
         grid = self._grid(column, wide=True)
-        self.modes = ModePicker("Configurations")
-        self.modes.edited.connect(lambda: self.edit(modes=self.modes.chosen()))
-        self.modes_label = QLabel("Configurations")
-        grid.addWidget(self.modes_label, 0, 0)
-        grid.addWidget(self.modes, 0, 1, 1, 2)
+        self.pull = QCheckBox("Pull first")
+        self.pull.setToolTip("Get new commits before every build, and build nothing without them")
+        self.pull.clicked.connect(lambda on: self.edit(pull=on))
+        grid.addWidget(self.pull, 0, 0, 1, 3)
         column.addWidget(heading("One patch"))
         grid = self._grid(column, wide=True)
         self.test = Step(self, grid, 0, "Test before applying", TEST)
@@ -500,7 +500,6 @@ class SetupPage(QScrollArea):
             self._fill_studios()
             self._fill_toolsets()
         self._fill_steps()
-        self.modes_label.setText("Steps" if python else "Configurations")
         self.button_heading.setText("Run button" if python else "Build button")
         self.end_heading.setText("After the run" if python else "After the build")
         for step in (self.later, self.quick_later):
@@ -521,7 +520,7 @@ class SetupPage(QScrollArea):
     def _fill_steps(self):
         setup, facts = self.setup, self.facts
         modes = facts.solution.usable if facts.solution else ()
-        self.modes.show_modes(modes, setup.modes)
+        self.pull.setChecked(setup.pull)
         every = "Every step" if setup.python else "Every configuration"
         self.after_modes.show_modes(modes, setup.after_modes, every)
         self.after_modes.setEnabled(bool(setup.after))

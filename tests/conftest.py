@@ -20,6 +20,16 @@ def no_countdown(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_downloads(monkeypatch):
+    """No test asks GitHub for pictures."""
+
+    def refuse(address):
+        raise OSError("No network in tests")
+
+    monkeypatch.setattr("flowcodr.avatars.load", refuse)
+
+
+@pytest.fixture(autouse=True)
 def american_keyboard(monkeypatch):
     """The hotkeys depend on the keyboard, so it is the same one on every system."""
     monkeypatch.setattr("flowcodr.keyboard.detect", Keyboard)

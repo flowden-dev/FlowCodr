@@ -12,14 +12,12 @@ from PySide6.QtWidgets import (
     QPushButton,
     QScrollArea,
     QSizePolicy,
-    QToolButton,
     QVBoxLayout,
     QWidget,
 )
 
 from . import icons
 from .components import SearchField, icon_label
-from .hints import hint
 from .keys import ACTIONS, GROUPS, KEYS, Action, default_keys, problem_of, shown_keys, users_of
 from .popups import tool_button
 
@@ -166,17 +164,10 @@ class HotkeyPage(QWidget):
         self.search.textChanged.connect(self._filter)
         head.addWidget(self.search, 1)
         head.addStretch(1)
-        self.keyboard = QLabel(KEYS.keyboard.title)
-        self.keyboard.setObjectName("dim")
-        self.keyboard.setToolTip("Keyboard in use")
-        head.addWidget(icon_label("keyboard"))
-        head.addWidget(self.keyboard)
-        self.reset_all = QToolButton()
-        self.reset_all.setObjectName("ghost")
-        self.reset_all.setIcon(icons.icon("undo"))
+        self.reset_all = QPushButton(icons.icon("undo"), " Reset to defaults")
         self.reset_all.setIconSize(QSize(16, 16))
+        self.reset_all.setAutoDefault(False)
         self.reset_all.setCursor(Qt.CursorShape.PointingHandCursor)
-        hint(self.reset_all, "All defaults")
         self.reset_all.clicked.connect(self._reset_all)
         head.addWidget(self.reset_all)
         column.addLayout(head)
@@ -219,6 +210,7 @@ class HotkeyPage(QWidget):
         for name, row in self.rows.items():
             row.show_keys(keys[name], default_keys(ACTIONS[name], KEYS.keyboard))
         self.reset_all.setEnabled(bool(self.chosen))
+        self.reset_all.setToolTip("" if self.chosen else "All hotkeys are the defaults")
 
     def _say(self, text: str = ""):
         self.note.setText(text)

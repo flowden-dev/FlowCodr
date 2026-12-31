@@ -16,6 +16,8 @@ This view opens when FlowCodr is started without a patch, and with <kbd>Alt</kbd
 
 ![The repositories with their updates and the latest commits](images/repositories.png)
 
+The bar at the top has what you can do with the chosen repositories. The numbers beside it are about all of them. Click one to see only what it counts, for example the commits that are not pushed yet. Another click or <kbd>Esc</kbd> brings the whole list back. The chart has a bar for each of the last 14 days, and a click goes to the commits of that day.
+
 The list on the left has those with an update first, then those with a problem. The icons:
 
 | Icon | Meaning |
@@ -29,21 +31,28 @@ The list on the left has those with an update first, then those with a problem. 
 
 The servers are asked when the view opens, when you come back to it after two minutes, and every ten minutes while it is open. <kbd>Ctrl</kbd>+<kbd>F5</kbd> asks at once.
 
-### Pull
+### Pull and push
 
 The button with the number in a row pulls this repository. **Pull all** gets every update. To pull some of them, choose them with <kbd>Ctrl</kbd> or <kbd>Shift</kbd> and click **Pull**.
 
 A pull only moves the branch forward. When you and the server both have new commits, or a changed file is in the way, nothing is touched, and the reason is above the commits of the repository. A pull waits for a patch or a build that uses the same repository.
 
+**Push** sends the commits of the chosen repositories to their servers. Each one goes through the [secret check](#secret-check) first. When the server has commits you do not have, pull first.
+
 ### Commits
 
 **All repositories** has the commits of all of them by day, the latest first. Choose a repository to see only its own, with those you have not pulled at the top. The list has the current branch.
+
+If files are changed and not committed, they are the first line of their repository. Open it like a commit to see every change.
+
+People have their profile picture when the repository is on GitHub and their address belongs to an account there. The others have their initials. **Settings**, **General** switches the pictures off.
 
 | Mark | Commit |
 | --- | --- |
 | Arrow down | On the server, not pulled |
 | Arrow up | Yours, not pushed |
 | Dot | From somebody else, new since you last closed FlowCodr |
+| Label | The tags of the commit, such as a version |
 
 **New** shows only the new ones, and the check beside it marks them as seen. The search finds words, people, repositories and commit IDs.
 
@@ -149,7 +158,7 @@ The bubbles in the bar at the left list all of them. A click on one goes to its 
 
 ![The list of annotations](images/annotations.png)
 
-**Copy all** puts them on the clipboard. The arrow beside it has two formats, and the one you pick is used from then on:
+**Copy all** puts them on the clipboard, in the format that is shown beside it. The one you pick is used from then on:
 
 | Format | For |
 | --- | --- |
@@ -198,6 +207,8 @@ The main button does what you chose in **Settings → Commit**. The arrow beside
 4. **Commit.** It contains the files of the patch and nothing else.
 5. **Push.** A plain push to the upstream branch, never forced.
 
+The last button closes the patch. It says **Back** when you came from somewhere else, such as the history, and leads there. It closes FlowCodr only when a patch opened it.
+
 **Undo apply** restores the files until one of them is changed, staged or committed. If you commit or push in another program, FlowCodr notices and continues from there.
 
 **Only apply, no commit and push** in the menu beside the main button is for repositories you commit in Visual Studio. <kbd>F4</kbd> still takes a single patch all the way.
@@ -236,22 +247,35 @@ Known formats are recognized reliably, for example keys of GitHub, AWS, Google, 
 
 ## Builds
 
-The hammer at the bottom left (<kbd>Alt</kbd>+<kbd>W</kbd>) shows every repository with a Visual Studio solution, and Python projects below them. A right-click removes one from the list, **+** adds one. A solution that is only an example or a library in a repository does not count, but **+** and **Setup** still offer it.
+The hammer at the bottom left (<kbd>Alt</kbd>+<kbd>W</kbd>) shows every repository with a Visual Studio solution, and Python projects below them. <kbd>Del</kbd> removes one from the list, **+** adds one. A solution that is only an example or a library in a repository does not count, but **+** and **Setup** still offer it.
 
 ![A build with its output and the memory it uses](images/build.png)
 
-**Build** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>) builds what is chosen under **Setup**. The arrow beside it has **Rebuild**, **Clean**, single configurations, the full log and earlier builds. **Problems** lists errors with their code, and a double click opens the line in your editor.
+**Build** (<kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd>) builds the configuration beside it. The dropdown has the names from the solution, so your own are there too. A click on a name picks only this one. Its box adds it, and several are built in the order you added them. It starts with the release build.
+
+| Button | Does |
+| --- | --- |
+| Pull, build | Gets the new commits first. Only there when the server has some |
+| Rebuild, Clean | The same as in Visual Studio |
+| Run | Starts the program that was built |
+| Solution | Opens it in Visual Studio |
+| Result | Shows the built file in Explorer |
+| Logs | The full log, the output to copy, and earlier builds |
+
+Choose several repositories with <kbd>Ctrl</kbd> or <kbd>Shift</kbd> to build them one after the other. The hammer that appears in a row builds this one at once. A right-click has all of this too, and **Build only** for a single configuration.
+
+A build is **Outdated** when a file is newer than it, whether you changed it, committed it or pulled it. Texts such as a README do not count. The numbers at the top choose all outdated or failed repositories with one click, and then **Build** builds them.
+
+**Problems** lists errors with their code, and a double click opens the line in your editor.
 
 | Setup | Meaning |
 | --- | --- |
 | Visual Studio, Toolset | Found automatically. 2017 to 2026 and the Build Tools work |
-| Build button | What **Build** and its hotkey build. The names come from the solution, so your own configurations are there too |
+| Pull first | Gets new commits before every build. If that is not possible nothing is built, and **Build anyway** goes on without them |
 | One patch | Whether a patch is tested before it is applied, whether the real folder is built afterwards, and with which configuration |
 | Quick apply | The same for **Apply, commit, push** in one click and for **Patch all** |
 | Program | Runs after each build. `{output}` `{folder}` `{repository}` `{configuration}` `{platform}` are filled in. **Runs for** limits it to some configurations |
 | Options | More options for MSBuild |
-
-A click on a configuration picks only this one. Its box adds it, and several are built in the order you added them. Everything starts with the release build.
 
 **Settings**, **Build** decides for all repositories whether patches are tested and built. A repository with its own choice keeps it.
 
@@ -282,7 +306,7 @@ FlowCodr uses the `.venv` of the repository and installs nothing. A test of a pa
 
 ![Changed project settings](images/project.png)
 
-**Review changes** turns them into a patch with a commit message. It is tested, applied and committed like any other. Only the changed lines of the file differ.
+**Review** turns them into a patch with a commit message. It is tested, applied and committed like any other. Only the changed lines of the file differ.
 
 ## Build guard
 
@@ -295,23 +319,23 @@ A single file with a huge table can make the compiler fill all memory. Every bui
 
 ## History
 
-The clock at the bottom left (<kbd>Alt</kbd>+<kbd>E</kbd>) lists every applied patch with its commit. Open one again, undo it, or search for a file.
+The clock at the bottom left (<kbd>Alt</kbd>+<kbd>E</kbd>) lists every applied patch with its commit, by day. Open one again, undo it, or search for a file. **Back** in the patch returns to the list.
 
 ![The history of applied patches](images/history.png)
 
 ## Hotkeys
 
-**Settings**, **Hotkeys** lists every action. Click its keys and press the new ones. <kbd>Esc</kbd> cancels, <kbd>Backspace</kbd> removes them, and the arrow brings the default back. If another action had the same keys, it loses them, and a line at the bottom says which one.
+**Settings**, **Hotkeys** lists every action. Click its keys and press the new ones. <kbd>Esc</kbd> cancels, <kbd>Backspace</kbd> removes them, and the arrow brings the default back. **Reset to defaults** does it for all. If another action had the same keys, it loses them, and a line at the bottom says which one.
 
 ![The hotkeys in the settings](images/hotkeys.png)
 
-The defaults are made for the left hand, with the right one at the mouse. They follow the keyboard that Windows uses, which is named at the top. Keys that depend on their place, such as the ones for the views, are where they are on every keyboard. Your own choices stay as you made them.
+The defaults are made for the left hand, with the right one at the mouse. They follow the keyboard that Windows uses. Keys that depend on their place, such as the ones for the views, are where they are on every keyboard. Your own choices stay as you made them.
 
 ## Settings
 
 | Page | What is there |
 | --- | --- |
-| General | Theme (system, dark, light), Git, code font, how pictures are compared, editor |
+| General | Theme (system, dark, light), profile pictures, Git, code font, how pictures are compared, editor |
 | Hotkeys | The keys of every action |
 | Commit | What follows a review and an apply, secret check |
 | Build | Which repositories test and build their patches, memory limit, compilers at once, MSBuild, variables for every build, folder of the test copies |

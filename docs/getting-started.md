@@ -18,7 +18,7 @@ Open **Settings → Commit** and choose what follows an apply. Everything that w
 
 ### Builds
 
-Open **Builds** at the bottom left. Every repository with a Visual Studio solution is listed with its release build. Click **Build**, or change it under **Setup** first.
+Open **Builds** at the bottom left. Every repository with a Visual Studio solution is listed with its release build. Choose another configuration beside **Build** if you need one, then click it.
 
 ![The setup of a build](images/build-setup.png)
 
@@ -26,7 +26,7 @@ Patches for these repositories are compiled before they are applied, and the rea
 
 ## Stay up to date
 
-FlowCodr opens with your repositories. The number in a row says how many commits are new on the server, and a click on it pulls them. **Pull all** does it for every repository. The list in the middle shows who changed what.
+FlowCodr opens with your repositories. The number in a row says how many commits are new on the server, and a click on it pulls them. **Pull all** does it for every repository. The numbers at the top right show where you have something to do, and the list in the middle who changed what.
 
 ## Handle a patch
 

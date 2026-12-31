@@ -23,6 +23,7 @@ AROUND = 14
 NEARBY = 2
 AGENT, READABLE = "agent", "readable"
 FORMATS = ((AGENT, "For agents"), (READABLE, "For people"))
+FORMAT_ICONS = {AGENT: "robot", READABLE: "person"}
 _RULE = "─" * 60
 MAX_PLACES = 12
 

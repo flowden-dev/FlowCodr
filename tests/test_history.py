@@ -13,7 +13,7 @@ from test_finish import applied
 from test_review_workflow import two_file_patch, wait_idle
 from test_ui import make_window, ready
 
-from flowcodr.components import FileRow
+from flowcodr.components import ROLE_INFO, FileRow
 from flowcodr.history import SEARCHED, HistoryView, fate
 from flowcodr.storage import HistoryEntry, Store
 
@@ -24,6 +24,17 @@ def window(qtbot, tmp_path, repo):
     ready(qtbot, window)
     wait_idle(qtbot, window)
     return window
+
+
+def lines(dialog):
+    """The entries on screen, without the days between them."""
+    items = [dialog.list.topLevelItem(i) for i in range(dialog.list.topLevelItemCount())]
+    return [item for item in items if item.data(0, ROLE_INFO) is None]
+
+
+def days(dialog):
+    items = [dialog.list.topLevelItem(i) for i in range(dialog.list.topLevelItemCount())]
+    return [head.text for item in items if (head := item.data(0, ROLE_INFO)) is not None]
 
 
 def open_history(qtbot, window) -> HistoryView:
@@ -57,7 +68,7 @@ def test_the_window_does_not_wait_for_the_disk(qtbot, window, monkeypatch):
     assert dialog.isVisible()
     assert dialog.list.topLevelItemCount() == 0
     release.set()
-    qtbot.waitUntil(lambda: dialog.list.topLevelItemCount() == 3, timeout=10000)
+    qtbot.waitUntil(lambda: len(lines(dialog)) == 3, timeout=10000)
 
 
 def test_closing_does_not_wait_for_a_running_read(qtbot, window, monkeypatch):
@@ -82,7 +93,8 @@ def test_the_details_are_beside_the_list(qtbot, window):
 
     assert place(dialog.list).x() < place(dialog.files).x()
     assert place(dialog.title).y() < place(dialog.detail).y() < place(dialog.files).y()
-    assert all(place(button).y() > place(dialog.files).y() for button in dialog.buttons)
+    # what can be done is above the list
+    assert all(place(button).y() < place(dialog.list).y() for button in dialog.buttons)
     assert dialog.title.text() == "sample.patch"
     rows = dialog.files.rows
     assert [row.path for row in rows] == [c.path for c in window.current_tab().patch.files]
@@ -115,7 +127,7 @@ def test_recovery_copies_of_earlier_versions_come_in_later(qtbot, window, patch)
     add(window.store, 2)
     window.store.set("backups_imported", False)
     dialog = open_history(qtbot, window)
-    names = [dialog.list.topLevelItem(i).text(1) for i in range(dialog.list.topLevelItemCount())]
+    names = [item.text(1) for item in lines(dialog)]
     assert names == ["000.patch", "001.patch", "old.patch"]
     assert window.store.backups_imported()
     dialog.search.setText("old.patch")
@@ -153,7 +165,7 @@ def test_a_commit_shows_up_in_its_row(qtbot, window, repo):
     run(repo, "commit", "-qam", "From another program")
     add(window.store, 1)
     dialog = open_history(qtbot, window)
-    texts = [dialog.list.topLevelItem(i).text(3) for i in range(2)]
+    texts = [item.text(3) for item in lines(dialog)]
     assert any("From another program" in text for text in texts)
     assert any(entry.subject == "From another program" for entry in dialog.entries)
 
@@ -161,8 +173,8 @@ def test_a_commit_shows_up_in_its_row(qtbot, window, repo):
 def test_only_searched_entries_claim_that_no_commit_exists(qtbot, window):
     add(window.store, SEARCHED + 2)
     dialog = open_history(qtbot, window)
-    assert dialog.list.topLevelItem(0).text(3) == "Applied, no commit found"
-    assert dialog.list.topLevelItem(SEARCHED + 1).text(3) == "Applied"
+    assert lines(dialog)[0].text(3) == "Applied, no commit found"
+    assert lines(dialog)[SEARCHED + 1].text(3) == "Applied"
     assert fate(HistoryEntry(0, "a", "b"), False)[2] == "Applied"
 
 
@@ -212,3 +224,56 @@ def test_an_undo_goes_on_when_the_history_is_closed(qtbot, window, repo):
     window.show_patches()
     qtbot.waitUntil(window.idle, timeout=10000)
     assert run(repo, "status", "--porcelain") == b""
+
+
+def test_the_days_have_their_own_lines(qtbot, window):
+    now = time.time()
+    for i, age in enumerate((0, 10, 86400, 86400 * 40)):
+        window.store.add_history(HistoryEntry(now - age, f"{i}.patch", "/repo", files=("a",)))
+    dialog = open_history(qtbot, window)
+    assert days(dialog)[:2] == ["Today", "Yesterday"] and len(days(dialog)) == 3
+    # the arrow keys go past them
+    dialog.list.setFocus()
+    seen = [dialog.current().patch]
+    for _ in range(3):
+        qtbot.keyClick(dialog.list, Qt.Key.Key_Down)
+        seen.append(dialog.current().patch)
+    assert seen == ["0.patch", "1.patch", "2.patch", "3.patch"]
+    dialog.search.setText("2.patch")
+    assert days(dialog) == ["Yesterday"] and dialog.search.note == "1"
+    dialog.grab()
+
+
+def test_back_to_the_history(qtbot, window):
+    applied(qtbot, window, window.current_tab())
+    assert window.current_tab().finish_button.text().strip() == "Close"
+    dialog = open_history(qtbot, window)
+    dialog._open()
+    qtbot.waitUntil(lambda: window.tab_count() == 2 and window.idle(), timeout=10000)
+    tab = window.current_tab()
+    button = tab.finish_button if tab.finish_button.isVisible() else tab.back_button
+    assert button.isVisible() and button.text().strip() == "Back"
+    assert button.toolTip() == "Back to the history (Ctrl+Q)"
+    qtbot.mouseClick(button, Qt.MouseButton.LeftButton)
+    assert window.shows_history() and window.isVisible() and window.tab_count() == 1
+    qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
+    assert dialog.current() is not None
+    # the patch that was there before still closes as usual
+    window.show_patches()
+    assert window.way_back(window.current_tab()) == ""
+
+
+def test_the_last_patch_from_the_history_leads_back_too(qtbot, window):
+    applied(qtbot, window, window.current_tab())
+    window.close_tab(window.current_tab())
+    dialog = open_history(qtbot, window)
+    for leave in (
+        lambda: window.finish(),
+        lambda: window.close_front(),
+        lambda: window._close_requested(0),
+    ):
+        dialog._open()
+        qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=10000)
+        assert window.shows_patches()
+        leave()
+        assert window.shows_history() and window.isVisible() and not window.tab_count()

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt
-from PySide6.QtGui import QColor, QFontMetrics, QKeySequence, QPainter
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeySequence, QPainter
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QFrame,
@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
-from .buildpage import RepoDelegate as BuildRepoDelegate
 from .commitview import Head
 from .components import ROLE_INFO, mono
 from .theme import C
@@ -35,10 +34,15 @@ class Row:
     tone: str = "dim"
     branch: str = ""
     words: tuple[tuple[str, str], ...] = ()
-    # commits behind the button at the right end
+    # the button at the right end: its icon, and the commits it stands for
+    button: str = "download"
     pull: int = 0
     turning: bool = False
+    # whether the button can be used now
+    ready: bool = True
     group: str = REST
+    # the numbers in the bar that count it
+    marks: frozenset[str] = frozenset()
 
 
 def names_of(roots: list[str]) -> dict[str, str]:
@@ -78,8 +82,11 @@ class RepoDelegate(QStyledItemDelegate):
 
     @staticmethod
     def pill(rect: QRect, row: Row) -> QRect:
-        """The button of a row, empty without something to pull."""
-        if not row.pull or not row.root:
+        """The button of a row, empty without something to pull. The one for a build has no
+        number, so it is always there and only seen under the mouse."""
+        if row.root and row.button == "hammer":
+            return QRect(rect.right() - 12 - 30, rect.center().y() - 11, 30, 22)
+        if not row.pull or not row.root or row.button != "download":
             return QRect()
         wide = 34 + QFontMetrics(mono(8.75, True)).horizontalAdvance(f"{row.pull:,}")
         return QRect(rect.right() - 12 - wide, rect.center().y() - 11, wide, 22)
@@ -101,10 +108,20 @@ class RepoDelegate(QStyledItemDelegate):
             branch = [(cut, "dim")] if free > 56 else []
         return branch + words
 
+    @staticmethod
+    def paint_head(painter, rect: QRect, text: str):
+        painter.save()
+        small = QFont(painter.font())
+        small.setPointSizeF(9)
+        painter.setFont(small)
+        painter.setPen(QColor(C.DIM))
+        painter.drawText(rect.adjusted(12, 0, -12, -6), Qt.AlignmentFlag.AlignBottom, text)
+        painter.restore()
+
     def paint(self, painter, option, index):
         row = index.data(ROLE_INFO)
         if isinstance(row, Head):
-            BuildRepoDelegate.paint_head(painter, option.rect, row.text)
+            self.paint_head(painter, option.rect, row.text)
             return
         rect, middle = option.rect, Qt.AlignmentFlag.AlignVCenter
         painter.save()
@@ -114,6 +131,10 @@ class RepoDelegate(QStyledItemDelegate):
             painter.fillRect(rect, QColor(C.SIGNAL_SOFT))
         elif option.state & QStyle.StateFlag.State_MouseOver:
             painter.fillRect(rect, QColor(C.ROW))
+        several = chosen and len(self.parent().selectedIndexes()) > 1
+        if several and index == self.parent().currentIndex():
+            # the one the pages beside the list are about
+            painter.fillRect(QRect(rect.left(), rect.top(), 2, rect.height()), QColor(C.SIGNAL))
         scale = painter.device().devicePixelRatioF()
         place = QRect(rect.left() + 12, rect.center().y() - 7, 16, 16)
         if row.turning:
@@ -122,6 +143,9 @@ class RepoDelegate(QStyledItemDelegate):
         else:
             icons.icon(row.icon, row.tone).paint(painter, place)
         pill = self.pill(rect, row)
+        hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
+        if row.button == "hammer" and not (hovered and row.ready):
+            pill = QRect()
         left = rect.left() + 40
         right = (pill.left() - 8) if pill.isValid() else rect.right() - 12
         bold, small = mono(9.75, True), mono(8.75)
@@ -143,17 +167,19 @@ class RepoDelegate(QStyledItemDelegate):
             painter.setBrush(QColor(C.SIGNAL if over else C.SIGNAL_SOFT_OVER))
             painter.drawRoundedRect(pill, 4, 4)
             tone = "void" if over else "signal"
-            icons.icon("download", tone).paint(
-                painter, QRect(pill.left() + 7, pill.center().y() - 6, 14, 14)
-            )
-            painter.setFont(mono(8.75, True))
-            painter.setPen(QColor(C.ON_SIGNAL if over else C.SIGNAL))
-            painter.drawText(pill.adjusted(26, 0, 0, 0), middle, f"{row.pull:,}")
+            place = QRect(pill.left() + 7, pill.center().y() - 6, 14, 14)
+            if row.button == "hammer":
+                place.moveCenter(pill.center())
+            icons.icon(row.button, tone).paint(painter, place)
+            if row.button == "download":
+                painter.setFont(mono(8.75, True))
+                painter.setPen(QColor(C.ON_SIGNAL if over else C.SIGNAL))
+                painter.drawText(pill.adjusted(26, 0, 0, 0), middle, f"{row.pull:,}")
         painter.restore()
 
 
 class RepoList(QListWidget):
-    """The repositories. The button in a row pulls without choosing the row first."""
+    """The repositories. The button in a row pulls or builds without choosing the row first."""
 
     def __init__(self, view):
         super().__init__()
@@ -172,7 +198,7 @@ class RepoList(QListWidget):
     def _button_at(self, point: QPoint) -> tuple[int, str]:
         item = self.itemAt(point)
         row = item.data(ROLE_INFO) if item is not None else None
-        if isinstance(row, Row):
+        if isinstance(row, Row) and row.ready:
             if RepoDelegate.pill(self.visualItemRect(item), row).contains(point):
                 return self.row(item), row.root
         return -1, ""
@@ -208,7 +234,7 @@ class RepoList(QListWidget):
         if not root:
             super().mouseReleaseEvent(event)
         elif self._button_at(event.position().toPoint())[1] == root:
-            self.view.pull([root])
+            self.view.row_button(root)
 
     def mouseDoubleClickEvent(self, event):
         # two quick clicks on the button are no double click on the row
@@ -219,6 +245,8 @@ class RepoList(QListWidget):
         if event.matches(QKeySequence.StandardKey.Delete):
             self.view.remove_chosen()
             return
+        if event.key() == Qt.Key.Key_Escape and self.view.end_filter():
+            return
         super().keyPressEvent(event)
 
     def viewportEvent(self, event):
@@ -227,7 +255,7 @@ class RepoList(QListWidget):
             item = self.itemAt(event.pos())
             row = item.data(ROLE_INFO) if item is not None else None
             if root:
-                tip = f"Pull {counted(row.pull, 'commit')}"
+                tip = f"Pull {counted(row.pull, 'commit')}" if row.pull else "Build"
             else:
                 tip = self.view.tip(row) if isinstance(row, Row) else ""
             if item is not None:

@@ -11,6 +11,7 @@ from test_patch_all import answer  # noqa: F401
 
 from flowcodr.buildmodel import TEST, Setup
 from flowcodr.buildpage import PAGE_OUTPUT, PAGE_PROBLEMS, PAGE_PROJECT, PAGE_SETUP
+from flowcodr.components import ROLE_INFO
 from flowcodr.review import TAB_BUILD
 from flowcodr.solution import Mode
 from flowcodr.storage import Store
@@ -460,11 +461,12 @@ def test_the_build_view(qtbot, place):
     qtbot.waitUntil(lambda: window.idle() and not view._jobs, timeout=WAIT)
     assert window.shows_builds() and window.build_button.isChecked()
     # only what has a solution
-    assert [view.list.item(i).toolTip() for i in range(view.list.count())] == [
-        str(repo),
-        str(other),
-    ]
-    assert view.main_button.text().strip() == "Build Release x64"
+    assert roots(view) == [str(repo), str(other)]
+    assert view.main_button.toolTip() == "Build Release x64 (Ctrl+Shift+B)"
+    # nothing was built, and the page says so
+    assert view.pages.currentIndex() == PAGE_OUTPUT and view.quiet_text.isVisible()
+    names = [view.pages.tabText(i) for i in range(view.pages.count())]
+    assert names == ["Output", "Problems", "Project", "Setup"]
     assert view.builds.setup(repo).solution == ""
     qtbot.mouseClick(view.main_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: not window.builds.active(), timeout=WAIT)
@@ -496,7 +498,7 @@ def test_the_build_view(qtbot, place):
     assert "Build succeeded" in view.status.label.text() and not view.agent_button.isVisible()
     view._fill_menu()
     labels = [action.text() for action in view.menu.actions()]
-    assert "Clean" in labels and "Earlier builds" in labels
+    assert "Open the full log" in labels and any("Build succeeded" in text for text in labels)
     # once more changes nothing
     qtbot.keyClick(window, Qt.Key.Key_W, Qt.KeyboardModifier.AltModifier)
     assert window.shows_builds()
@@ -520,6 +522,12 @@ def test_the_build_key_never_builds_another_repository(qtbot, place):
     assert not window.shows_builds()
     assert window.current_tab().status_label.text() == "Nothing to build"
     assert not list(window.builds.logs.rglob("*.json"))
+
+
+def roots(view):
+    """What is on the list, from the top."""
+    rows = [view.list.item(i).data(ROLE_INFO) for i in range(view.list.count())]
+    return [row.root for row in rows if hasattr(row, "root")]
 
 
 def choose(box, value):
@@ -549,11 +557,11 @@ def test_the_setup_is_saved_with_every_change(qtbot, place):
     window.show_page(PAGE_SETUP)
     assert page.studio.currentText() == "Automatic (Visual Studio Community 2022)"
     assert page.toolset.currentText() == "As in the project (v143)"
-    assert page.modes.chosen() == ("Release|x64",)
-    pick(qtbot, page.modes, "Shipping x64", add=True)
+    assert view.modes.chosen() == ("Release|x64",)
+    pick(qtbot, view.modes, "Shipping x64", add=True)
     assert window.builds.setup(repo).modes == ("Release|x64", "Shipping|x64")
-    assert page.modes.currentText() == "Release x64, Shipping x64"
-    assert view.main_button.text().strip() == "Build Release x64 and Shipping x64"
+    assert view.modes.currentText() == "Release x64, Shipping x64"
+    assert view.main_button.toolTip().startswith("Build Release x64 and Shipping x64")
     # the steps around a patch stay with the release build
     assert page.test.modes.currentText() == page.later.modes.currentText() == "Release x64"
     choose(page.test.when, "off")
@@ -573,9 +581,10 @@ def test_the_setup_is_saved_with_every_change(qtbot, place):
     pick(qtbot, page.after_modes, "Shipping x64")
     assert window.builds.setup(repo).after_modes == ("Shipping|x64",)
     # the last configuration of the button cannot be taken away
-    pick(qtbot, page.modes, "Shipping x64")
-    pick(qtbot, page.modes, "Shipping x64", add=True)
-    assert page.modes.chosen() == ("Shipping|x64",)
+    pick(qtbot, view.modes, "Shipping x64")
+    pick(qtbot, view.modes, "Shipping x64", add=True)
+    assert view.modes.chosen() == ("Shipping|x64",)
+    assert window.builds.setup(repo).after == '"C:\\\\Tools\\\\copy.exe"'
     assert Setup.load(place.store.get("builds")[0]) == window.builds.setup(repo)
     page.studio.setCurrentIndex(1)
     page.studio.activated.emit(1)
@@ -597,11 +606,13 @@ def test_project_settings_become_a_patch(qtbot, place):
     page.mode.setCurrentIndex(0)
     page.set_value(SETTINGS["ClCompile/TreatWarningAsError"], "true")
     assert page.changes() == 3
-    assert view.main_button.text().strip() == "Review 3 changes"
+    assert view.review_button.text().strip() == "Review 3 changes"
     before = (repo / "app/app.vcxproj").read_bytes()
-    qtbot.mouseClick(view.main_button, Qt.MouseButton.LeftButton)
+    qtbot.waitUntil(lambda: view.review_button.width() > 60)
+    qtbot.mouseClick(view.review_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=WAIT)
     tab = window.current_tab()
+    assert tab.back_button.isVisible() and "the builds" in tab.back_button.toolTip()
     assert not window.shows_builds() and tab.review.repo.root == repo
     assert [change.path for change in tab.patch.files] == ["app/app.vcxproj", "core/core.vcxproj"]
     message = tab.commit_panel.message()

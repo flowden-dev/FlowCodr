@@ -23,12 +23,15 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QDesktopServices,
     QFont,
     QFontMetrics,
     QKeySequence,
     QPainter,
+    QPixmap,
+    QTransform,
 )
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -38,6 +41,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListView,
     QMenu,
+    QPushButton,
     QScrollArea,
     QStyle,
     QStyledItemDelegate,
@@ -46,15 +50,17 @@ from PySide6.QtWidgets import (
 )
 
 from . import commits, helpers, icons
-from .commits import Changed, Commit, Details
+from .commits import WORK, Changed, Commit, Details
 from .components import (
     ROLE_INFO,
     ElidedLabel,
     FileList,
     FileRow,
     mono,
+    paint_day,
     rule,
 )
+from .days import ago, day_begins, day_date, day_name, exact, full_date
 from .glide import COMPLETE, WRAPPED
 from .hints import Hint, hint, pressed
 from .jobs import Job
@@ -67,16 +73,18 @@ from .widgets import DiffView, prepared
 SHOWN = 2000
 # the colors of the people, readable in both themes. Red and green mean something else
 PEOPLE = ("#3fdcf5", "#c792ea", "#ffd166", "#8fc7ff", "#ff8f6b")
-DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
 # after so many characters a message is only in the repository
 MAX_MESSAGE = 20_000
 
 
 @dataclass(frozen=True)
 class Head:
-    """A line between the commits, such as a day."""
+    """A line between the rows of a list, such as a day."""
 
     text: str
+    date: str = ""
+    note: str = ""
+    day: date | None = None
 
 
 @dataclass(frozen=True)
@@ -84,37 +92,6 @@ class Older:
     """The last line while there are more commits."""
 
     root: str
-
-
-def ago(moment: float, now: float | None = None) -> str:
-    """How long ago, and the date for everything older than a week."""
-    present = datetime.now() if now is None else datetime.fromtimestamp(now)
-    then = datetime.fromtimestamp(moment)
-    seconds = (present - then).total_seconds()
-    if seconds < 60:
-        return "now"
-    if seconds < 3600:
-        return f"{int(seconds // 60)} min ago"
-    if then.date() == present.date() or seconds < 6 * 3600:
-        return f"{int(seconds // 3600)} h ago"
-    days = (present.date() - then.date()).days
-    if days < 8:
-        return "yesterday" if days == 1 else f"{days} days ago"
-    return f"{then:%Y-%m-%d}"
-
-
-def exact(moment: float) -> str:
-    return f"{datetime.fromtimestamp(moment):%Y-%m-%d %H:%M}"
-
-
-def day_name(day: date, today: date) -> str:
-    if day >= today:
-        return "Today"
-    if day == today - timedelta(days=1):
-        return "Yesterday"
-    if today - day < timedelta(days=7):
-        return DAYS[day.weekday()]
-    return f"{day:%Y-%m-%d}"
 
 
 def initials(name: str) -> str:
@@ -130,11 +107,21 @@ def person_color(name: str) -> str:
     return PEOPLE[hashlib.md5(name.casefold().encode(), usedforsecurity=False).digest()[0] % 5]
 
 
-def paint_person(painter: QPainter, area: QRectF, name: str):
+def paint_person(painter: QPainter, area: QRectF, name: str, picture: QPixmap | None = None):
+    """The picture of a person, or the first letters of the name."""
+    painter.setPen(Qt.PenStyle.NoPen)
+    if picture is not None:
+        painter.save()
+        brush = QBrush(picture)
+        scale = area.width() / picture.width()
+        brush.setTransform(QTransform(scale, 0, 0, scale, area.left(), area.top()))
+        painter.setBrush(brush)
+        painter.drawEllipse(area)
+        painter.restore()
+        return
     color = QColor(shown(person_color(name)))
     fill = QColor(color)
     fill.setAlpha(44)
-    painter.setPen(Qt.PenStyle.NoPen)
     painter.setBrush(fill)
     painter.drawEllipse(area)
     painter.setPen(color)
@@ -144,13 +131,15 @@ def paint_person(painter: QPainter, area: QRectF, name: str):
 class Person(QWidget):
     """The round sign of a person."""
 
-    def __init__(self, size: int = 28, parent=None):
+    def __init__(self, avatars, size: int = 36, parent=None):
         super().__init__(parent)
-        self.name = ""
+        self.avatars = avatars
+        self.name = self.email = ""
         self.setFixedSize(size, size)
+        avatars.arrived.connect(self.update)
 
-    def set_name(self, name: str):
-        self.name = name
+    def show_person(self, name: str, email: str):
+        self.name, self.email = name, email
         self.update()
 
     def paintEvent(self, event):
@@ -161,24 +150,69 @@ class Person(QWidget):
             font.setPointSizeF(self.width() * 0.33)
             font.setBold(True)
             painter.setFont(font)
-            paint_person(painter, QRectF(self.rect()), self.name)
+            side = round(self.width() * self.devicePixelRatioF())
+            picture = self.avatars.picture(self.email, side)
+            paint_person(painter, QRectF(self.rect()), self.name, picture)
 
 
-def with_heads(found: Sequence[Commit], single: bool, older: str = "") -> list:
-    """The commits under their days. In one repository those that are not here yet come first."""
-    today = date.today()
-    rows, last = [], ""
+class Balance(QWidget):
+    """How much of a commit was added and how much was removed."""
+
+    def __init__(self):
+        super().__init__()
+        self.removed = self.added = 0
+        self.setFixedSize(64, 6)
+
+    def show_counts(self, removed: int, added: int):
+        self.removed, self.added = removed, added
+        self.setVisible(bool(removed or added))
+        self.update()
+
+    def paintEvent(self, event):
+        total = self.removed + self.added
+        if not total:
+            return
+        painter = QPainter(self)
+        wide = self.width() if not self.added else round(self.width() * self.removed / total)
+        if self.removed and self.added:
+            wide = max(3, min(self.width() - 3, wide))
+        painter.fillRect(QRect(0, 0, wide, self.height()), QColor(C.REMOVED))
+        gap = 1 if self.removed and self.added else 0
+        rest = QRect(wide + gap, 0, self.width() - wide - gap, self.height())
+        painter.fillRect(rest, QColor(C.ADDED))
+
+
+def head_of_day(day: date, today: date, note: str = "") -> Head:
+    return Head(day_name(day, today), day_date(day, today), note, day)
+
+
+def with_heads(
+    found: Sequence[Commit],
+    single: bool,
+    older: str = "",
+    work: Sequence[Commit] = (),
+    today: date | None = None,
+) -> list:
+    """The commits under their days. In one repository those that are not here yet come first,
+    and the changed files before everything."""
+    today = today or date.today()
+    rows: list = []
+    if work:
+        rows += [Head("Not committed"), *work]
     waiting = [commit for commit in found if commit.incoming] if single else []
-    if waiting:
-        rows += [Head("Not pulled"), *waiting]
-    for commit in found:
-        if waiting and commit.incoming:
-            continue
-        name = day_name(datetime.fromtimestamp(commit.when).date(), today)
-        if name != last:
-            rows.append(Head(name))
-            last = name
-        rows.append(commit)
+    here = [commit for commit in found if not commit.incoming] if single else found
+    for group, note in ((waiting, "Not pulled"), (here, "")):
+        # thousands of commits have few days, so only the ends of a day are worked out
+        begin = end = 0.0
+        for commit in group:
+            if not begin <= commit.when < end:
+                day = min(datetime.fromtimestamp(commit.when).date(), today)
+                begin, end = day_begins(day), day_begins(day + timedelta(days=1))
+                if day == today:
+                    # a clock that is ahead
+                    end = float("inf")
+                rows.append(head_of_day(day, today, note))
+            rows.append(commit)
     if older:
         rows.append(Older(older))
     return rows
@@ -212,24 +246,33 @@ class CommitModel(QAbstractListModel):
             return row
         if isinstance(row, Commit):
             if role == Qt.ItemDataRole.ToolTipRole:
+                if row.oid == WORK:
+                    return f"{row.root}\n{row.subject}"
                 state = "\nNot pulled" if row.incoming else "\nNot pushed" if row.outgoing else ""
-                return f"{row.subject}\n{row.author}, {exact(row.when)}\n{row.oid[:10]}{state}"
+                tags = f"\nTag {', '.join(row.tags)}" if row.tags else ""
+                line = f"{row.author}, {exact(row.when)}\n{row.oid[:10]}"
+                return f"{row.subject}\n{line}{tags}{state}"
             if role in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.AccessibleTextRole):
-                return f"{row.subject}, {row.author}, {ago(row.when)}"
+                return ", ".join(filter(None, (row.subject, row.author, ago(row.when))))
         elif role == Qt.ItemDataRole.DisplayRole:
-            return row.text if isinstance(row, Head) else "Older commits"
+            return f"{row.text} {row.date}".strip() if isinstance(row, Head) else "Older commits"
         return None
 
 
 class CommitDelegate(QStyledItemDelegate):
     """Who, what, where and when on one line."""
 
-    HEIGHT = 30
+    HEIGHT = 32
+    FACE = 22
+    MAX_TAGS = 2
 
-    def __init__(self, parent=None):
+    def __init__(self, avatars, parent=None):
         super().__init__(parent)
+        self.avatars = avatars
         self.several = False
         self.widths = 0, 0
+        # where the repositories are on the web, by their folder
+        self.pages: dict[str, str] = {}
         # how the repositories are called in the list beside this one
         self.names: dict[str, str] = {}
         self.set_fonts()
@@ -242,6 +285,8 @@ class CommitDelegate(QStyledItemDelegate):
         self.font = QFont(self.parent().font())
         self.small = QFont(self.font)
         self.small.setPointSizeF(9)
+        self.strong = QFont(self.small)
+        self.strong.setBold(True)
         self.code = mono(8.75)
         self.sign = QFont(self.font)
         self.sign.setPointSizeF(6.6)
@@ -255,7 +300,7 @@ class CommitDelegate(QStyledItemDelegate):
         self.parent().ensurePolished()
         self.set_fonts()
         metrics, small = self.metrics, self.code_metrics
-        found = [row for row in rows if isinstance(row, Commit)]
+        found = [row for row in rows if isinstance(row, Commit) and row.oid != WORK]
         people = {commit.author for commit in found}
         places = {self.name_of(root) for root in {c.root for c in found}} if several else ()
         self.widths = (
@@ -273,9 +318,7 @@ class CommitDelegate(QStyledItemDelegate):
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         font, small, metrics = self.font, self.small, self.metrics
         if isinstance(row, Head):
-            painter.setFont(small)
-            painter.setPen(QColor(C.DIM))
-            painter.drawText(rect.adjusted(14, 0, -12, -5), Qt.AlignmentFlag.AlignBottom, row.text)
+            paint_day(painter, rect, row, self.strong, small)
             painter.restore()
             return
         chosen = bool(option.state & QStyle.StateFlag.State_Selected)
@@ -289,16 +332,22 @@ class CommitDelegate(QStyledItemDelegate):
             painter.drawText(rect.adjusted(66, 0, -12, 0), middle, "Older commits")
             painter.restore()
             return
-        y = rect.center().y()
+        y, work = rect.center().y(), row.oid == WORK
         self._paint_state(painter, QRect(rect.left() + 14, y - 6, 13, 13), row)
-        painter.setFont(self.sign)
-        paint_person(painter, QRectF(rect.left() + 36, y - 9.5, 20, 20), row.author)
+        face = QRectF(rect.left() + 35, y - self.FACE / 2 + 0.5, self.FACE, self.FACE)
+        if work:
+            icons.icon("edit", "warn").paint(painter, face.toRect().adjusted(3, 3, -3, -3))
+        else:
+            self.avatars.want(row, self.pages.get(row.root, ""))
+            painter.setFont(self.sign)
+            side = round(self.FACE * painter.device().devicePixelRatioF())
+            paint_person(painter, face, row.author, self.avatars.picture(row.email, side))
         people, places = self.widths
         painter.setFont(font)
         left, right = rect.left() + 66, rect.right() - 14
         # a narrow list leaves out the repository first, and then the name of the person
         wide_enough = rect.width() >= 560, rect.width() >= 420
-        if wide_enough[1]:
+        if wide_enough[1] and people and not work:
             painter.setPen(QColor(C.TEXT if chosen else C.DIM))
             name = metrics.elidedText(row.author, Qt.TextElideMode.ElideRight, people)
             painter.drawText(QRect(left, rect.top(), people, rect.height()), middle, name)
@@ -306,10 +355,8 @@ class CommitDelegate(QStyledItemDelegate):
         painter.setFont(small)
         painter.setPen(QColor(C.DIM))
         # the day is above it already
-        when = ago(row.when)
-        if not (row.incoming and not self.several) and not when.endswith(
-            ("now", "min ago", "h ago")
-        ):
+        when = ago(row.when) if row.when else ""
+        if not work and not when.endswith(("now", "min ago", "h ago")):
             when = f"{datetime.fromtimestamp(row.when):%H:%M}"
         wide = 74
         far = middle | Qt.AlignmentFlag.AlignRight
@@ -322,12 +369,34 @@ class CommitDelegate(QStyledItemDelegate):
             )
             painter.drawText(QRect(right - places, rect.top(), places, rect.height()), far, name)
             right -= places + 18
+        if row.tags and right - left > 240:
+            left = self._paint_tags(painter, left, rect, row.tags)
         painter.setFont(font)
         painter.setPen(QColor(C.SIGNAL if chosen else C.TEXT))
         room = max(0, right - left)
         text = metrics.elidedText(row.subject, Qt.TextElideMode.ElideRight, room)
         painter.drawText(QRect(left, rect.top(), room, rect.height()), middle, text)
         painter.restore()
+
+    def _paint_tags(self, painter: QPainter, left: int, rect: QRect, tags: tuple[str, ...]) -> int:
+        """Releases stand out before the message. Returns where that begins."""
+        painter.setFont(self.code)
+        names = list(tags[: self.MAX_TAGS])
+        if len(tags) > self.MAX_TAGS:
+            names[-1] = f"+{len(tags) - self.MAX_TAGS + 1}"
+        for name in names:
+            name = self.code_metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, 110)
+            wide = self.code_metrics.horizontalAdvance(name) + 26
+            area = QRectF(left, rect.center().y() - 8.5, wide, 18)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(C.AMBER_SOFT))
+            painter.drawRoundedRect(area, 4, 4)
+            icons.icon("tag", "warn").paint(painter, QRect(left + 6, rect.center().y() - 5, 11, 11))
+            painter.setPen(QColor(C.AMBER))
+            text = area.adjusted(20, 0, 0, 0)
+            painter.drawText(text, Qt.AlignmentFlag.AlignVCenter, name)
+            left += wide + 8
+        return left
 
     @staticmethod
     def _paint_state(painter: QPainter, place: QRect, commit: Commit):
@@ -346,12 +415,14 @@ class CommitList(QListView):
     opened = Signal(object)
     older_wanted = Signal(str)
 
-    def __init__(self, parent=None):
+    def __init__(self, avatars, parent=None):
         super().__init__(parent)
         self.setObjectName("commits")
         self.setAccessibleName("Commits")
         self.setModel(CommitModel(self))
-        self.setItemDelegate(CommitDelegate(self))
+        self.setItemDelegate(CommitDelegate(avatars, self))
+        avatars.arrived.connect(self.viewport().update)
+        self.verticalScrollBar().valueChanged.connect(lambda _: self._pin_day())
         self.setUniformItemSizes(True)
         self.setMouseTracking(True)
         self.setFrameShape(QFrame.Shape.NoFrame)
@@ -387,11 +458,15 @@ class CommitList(QListView):
                 (
                     i
                     for i, row in enumerate(rows)
-                    if isinstance(row, Commit) and row.oid == before.oid
+                    if isinstance(row, Commit)
+                    and row.oid == before.oid
+                    and (row.oid != WORK or row.root == before.root)
                 ),
                 None,
             )
-        first = next((i for i, row in enumerate(rows) if isinstance(row, Commit)), None)
+        # the changed files are above it, and only shown when somebody chooses them
+        own = [i for i, row in enumerate(rows) if isinstance(row, Commit)]
+        first = next((i for i in own if rows[i].oid != WORK), own[0] if own else None)
         wanted = first if found is None else found
         if wanted is not None:
             self.setCurrentIndex(self.model().index(wanted))
@@ -402,6 +477,65 @@ class CommitList(QListView):
             bar.setValue(found * line - at)
         if wanted is None:
             self.picked.emit(None)
+        self._pin_day()
+
+    # the day of the first row stays in sight
+
+    def _pin_day(self):
+        self.viewport().update(QRect(0, 0, self.viewport().width(), self.LINE * 2))
+
+    LINE = CommitDelegate.HEIGHT
+
+    def pinned(self) -> Head | None:
+        """The day that scrolled away above the rows on screen."""
+        top = self.verticalScrollBar().value()
+        at, rows = top // self.LINE, self.rows()
+        if not top or at >= len(rows):
+            return None
+        for i in range(at, -1, -1):
+            if isinstance(rows[i], Head):
+                return rows[i] if i * self.LINE < top else None
+        return None
+
+    def paintEvent(self, event):
+        super().paintEvent(event)
+        head = self.pinned()
+        if head is None:
+            return
+        top, rows = self.verticalScrollBar().value(), self.rows()
+        after = top // self.LINE + 1
+        # the next day pushes this one out
+        shift = after * self.LINE - top - self.LINE
+        if after >= len(rows) or not isinstance(rows[after], Head):
+            shift = 0
+        area = QRect(0, shift, self.viewport().width(), self.LINE)
+        if not event.rect().intersects(area):
+            return
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.fillRect(area, QColor(C.CODE))
+        delegate = self.itemDelegate()
+        paint_day(painter, area, head, delegate.strong, delegate.small)
+        painter.end()
+
+    def scrollTo(self, index, hint=QAbstractItemView.ScrollHint.EnsureVisible):
+        super().scrollTo(index, hint)
+        above = self.visualRect(index).top()
+        if index.isValid() and 0 <= above < self.LINE and index.row():
+            bar = self.verticalScrollBar()
+            bar.setValue(bar.value() - (self.LINE - above))
+
+    def show_day(self, day: date) -> bool:
+        """Scroll to a day, and choose its first commit."""
+        rows = self.rows()
+        at = next((i for i, r in enumerate(rows) if isinstance(r, Head) and r.day == day), None)
+        if at is None:
+            return False
+        self.touched = True
+        self.setCurrentIndex(self.model().index(at + 1))
+        self.verticalScrollBar().setValue(at * self.LINE)
+        self.setFocus()
+        return True
 
     def currentChanged(self, current, previous):
         super().currentChanged(current, previous)
@@ -434,7 +568,7 @@ class CommitList(QListView):
         self.touched = True
         if event.matches(QKeySequence.StandardKey.Copy):
             commit = self.current()
-            if commit is not None:
+            if commit is not None and commit.oid != WORK:
                 QApplication.clipboard().setText(commit.oid)
             return
         super().keyPressEvent(event)
@@ -466,11 +600,9 @@ class CommitDetail(QWidget):
         title.setObjectName("section")
         row.addWidget(title)
         row.addStretch(1)
-        self.web_button = tool_button("external", "Open in browser", self._open_page)
-        self.copy_button = tool_button("copy", "Copy commit ID", self._copy)
-        for button in (self.web_button, self.copy_button):
-            button.setFixedSize(24, 26)
-            row.addWidget(button)
+        self.web_button = tool_button("globe", "Open in browser", self._open_page)
+        self.web_button.setFixedSize(24, 26)
+        row.addWidget(self.web_button)
         column.addWidget(head)
         column.addWidget(rule())
         self.message = QScrollArea()
@@ -479,24 +611,43 @@ class CommitDetail(QWidget):
         self.message.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         page = QWidget()
         words = QVBoxLayout(page)
-        words.setContentsMargins(12, 12, 12, 12)
-        words.setSpacing(10)
+        words.setContentsMargins(16, 14, 16, 16)
+        words.setSpacing(12)
         self.subject = QLabel()
         self.subject.setObjectName("commitSubject")
         words.addWidget(self.subject)
         who = QHBoxLayout()
-        who.setSpacing(10)
-        self.person = Person()
+        who.setSpacing(12)
+        self.person = Person(host.avatars, 40)
         who.addWidget(self.person)
         names = QVBoxLayout()
-        names.setSpacing(1)
+        names.setSpacing(2)
         self.author = ElidedLabel()
-        self.when = QLabel()
+        self.author.setObjectName("commitAuthor")
+        self.when = ElidedLabel()
         self.when.setObjectName("patchMeta")
         names.addWidget(self.author)
         names.addWidget(self.when)
         who.addLayout(names, 1)
         words.addLayout(who)
+        facts = QHBoxLayout()
+        facts.setSpacing(8)
+        self.id_button = QPushButton()
+        self.id_button.setObjectName("commitId")
+        self.id_button.setIcon(icons.icon("copy", "dim"))
+        self.id_button.setIconSize(QSize(13, 13))
+        self.id_button.setToolTip("Copy commit ID")
+        self.id_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.id_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+        self.id_button.clicked.connect(self._copy)
+        self.state = QLabel()
+        self.state.setObjectName("commitState")
+        self.tags = QLabel()
+        self.tags.setObjectName("commitTags")
+        for part in (self.id_button, self.state, self.tags):
+            facts.addWidget(part)
+        facts.addStretch(1)
+        words.addLayout(facts)
         self.body = QLabel()
         self.body.setObjectName("commitBody")
         words.addWidget(self.body)
@@ -504,16 +655,23 @@ class CommitDetail(QWidget):
         for label in (self.subject, self.body):
             label.setWordWrap(True)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        for label in (self.subject, self.body, self.author, self.when):
+        for label in (self.subject, self.body, self.author, self.when, self.state, self.tags):
             label.setTextFormat(Qt.TextFormat.PlainText)
         self.message.setWidget(page)
         column.addWidget(self.message)
         self.line = rule()
         column.addWidget(self.line)
+        self.totals = QWidget()
+        sums = QHBoxLayout(self.totals)
+        sums.setContentsMargins(16, 10, 16, 8)
+        sums.setSpacing(12)
         self.summary = QLabel()
         self.summary.setObjectName("patchMeta")
-        self.summary.setContentsMargins(12, 9, 12, 7)
-        column.addWidget(self.summary)
+        self.balance = Balance()
+        sums.addWidget(self.summary)
+        sums.addWidget(self.balance)
+        sums.addStretch(1)
+        column.addWidget(self.totals)
         self.files = FileList()
         self.files.setObjectName("historyFiles")
         self.files.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -531,24 +689,31 @@ class CommitDetail(QWidget):
 
     def show_commit(self, commit: Commit | None):
         same = commit is not None and self.commit is not None and commit.oid == self.commit.oid
+        if same and commit.oid == WORK:
+            # its files are others after every edit
+            same = commit == self.commit
         self.commit = commit
         if same:
-            self._show_times()
+            self._show_facts()
             return
         self.stop()
         self.details = None
-        for part in (self.message, self.line, self.summary, self.copy_button):
+        for part in (self.message, self.line, self.totals):
             part.setVisible(commit is not None)
         self.web_button.setVisible(False)
         if commit is None:
             self.files.show_rows(())
             return
-        self.subject.setText(commit.subject)
-        self.person.set_name(commit.author)
+        work = commit.oid == WORK
+        self.subject.setText("Not committed" if work else commit.subject)
+        self.person.setVisible(not work)
+        self.author.setVisible(not work)
+        self.person.show_person(commit.author, commit.email)
         self.author.setText(commit.author)
         self.author.setToolTip(commit.email)
+        self.id_button.setText(commit.oid[:10])
         self.body.hide()
-        self._show_times()
+        self._show_facts()
         self._fit()
         self._read()
 
@@ -583,13 +748,41 @@ class CommitDetail(QWidget):
             job.token.cancel()
             self.host.retire(job)
 
-    def _show_times(self):
+    def _show_facts(self):
+        """What changes while a commit is on screen: how long ago it was, and where it is."""
         commit = self.commit
-        self.when.setText(f"{ago(commit.when)}   {commit.oid[:10]}")
-        times = exact(commit.when)
-        if abs(commit.written - commit.when) > 60:
-            times = f"Written {exact(commit.written)}\nCommitted {times}"
-        self.when.setToolTip(f"{times}\n{commit.oid}")
+        work = commit.oid == WORK
+        if work:
+            when = ago(commit.when).replace("now", "just now")
+            self.when.setText(f"Last change {when}" if commit.when else "")
+            self.when.setToolTip(exact(commit.when) if commit.when else "")
+        else:
+            then = datetime.fromtimestamp(commit.when)
+            # without the day of the week it fits the narrowest panel
+            self.when.setText(f"{full_date(then.date()).split(', ')[1]}, {then:%H:%M}")
+            times = f"{full_date(then.date())}, {then:%H:%M}"
+            if abs(commit.written - commit.when) > 60:
+                times += f"\nWritten {exact(commit.written)}"
+            self.when.setToolTip(f"{ago(commit.when)}\n{times}")
+        words, tone = "", ""
+        if commit.incoming:
+            words, tone = "Not pulled", "signal"
+        elif commit.outgoing:
+            words, tone = "Not pushed", "warn"
+        self.state.setText(words)
+        if self.state.property("tone") != tone:
+            self.state.setProperty("tone", tone)
+            self.state.style().unpolish(self.state)
+            self.state.style().polish(self.state)
+        self.state.setVisible(bool(words))
+        self.id_button.setVisible(not work)
+        if commit.tags:
+            # the narrowest panel has room for one
+            metrics, more = self.tags.fontMetrics(), len(commit.tags) - 1
+            name = metrics.elidedText(commit.tags[0], Qt.TextElideMode.ElideMiddle, 96)
+            self.tags.setText(f"{name} +{more}" if more else name)
+            self.tags.setToolTip("\n".join(commit.tags))
+        self.tags.setVisible(bool(commit.tags))
 
     def _show_details(self):
         found = self.details
@@ -612,6 +805,7 @@ class CommitDetail(QWidget):
     def _show_files(self, problem: str = ""):
         self._late.stop()
         found = self.details
+        self.balance.show_counts(0, 0)
         if found is None:
             self.summary.setText(problem)
             self.files.show_rows(())
@@ -619,10 +813,9 @@ class CommitDetail(QWidget):
         files = found.files
         count = "1 file" if len(files) == 1 else f"{len(files):,} files"
         counts = [file.counts for file in files if file.counts]
-        for number, sign, color in (
-            (sum(c[0] for c in counts), "−", C.REMOVED),
-            (sum(c[1] for c in counts), "+", C.ADDED),
-        ):
+        removed, added = (sum(c[side] for c in counts) for side in (0, 1))
+        self.balance.show_counts(removed, added)
+        for number, sign, color in ((added, "+", C.ADDED), (removed, "−", C.REMOVED)):
             if number:
                 count += f'&nbsp;&nbsp;&nbsp;<span style="color:{color}">{sign}{number:,}</span>'
         self.summary.setText(count)
@@ -673,10 +866,8 @@ class CommitDetail(QWidget):
     def _copy(self):
         if self.commit is not None:
             QApplication.clipboard().setText(self.commit.oid)
-            self.copy_button.setIcon(icons.icon("check", "ok"))
-            QTimer.singleShot(
-                1500, self, lambda: self.copy_button.setIcon(icons.icon("copy", "dim"))
-            )
+            self.id_button.setIcon(icons.icon("check", "ok"))
+            QTimer.singleShot(1500, self, lambda: self.id_button.setIcon(icons.icon("copy", "dim")))
 
 
 class ChangesPage(QWidget):
@@ -754,7 +945,10 @@ class ChangesPage(QWidget):
             self.host.retire(job)
 
     def show_file(self, commit: Commit, file: Changed):
-        if self.commit is not None and (self.commit.oid, self.file) == (commit.oid, file):
+        if commit == self.commit and file == self.file and commit.oid == WORK:
+            return
+        same = self.commit is not None and (self.commit.oid, self.file) == (commit.oid, file)
+        if same and commit.oid != WORK:
             return
         self.stop()
         self.commit, self.file = commit, file
@@ -770,7 +964,8 @@ class ChangesPage(QWidget):
             self.diff.clear("Another repository")
             return
         engine = self.host.engine
-        self.diff.clear("Preparing comparison…", keep_picture=True)
+        if not same:
+            self.diff.clear("Preparing comparison…", keep_picture=True)
         job = self._job = Job(
             lambda: prepared(helpers.compare(commits.comparison(engine, commit, file))), self
         )
@@ -855,6 +1050,8 @@ class ChangesPage(QWidget):
 
 def commit_menu(parent, commit: Commit, details: Details | None, point: QPoint):
     """What can be done with a commit of the list."""
+    if commit.oid == WORK:
+        return
     menu = QMenu(parent)
     copy = QApplication.clipboard().setText
     menu.addAction(icons.icon("copy"), "Copy commit ID\tCtrl+C", lambda: copy(commit.oid))
@@ -862,7 +1059,7 @@ def commit_menu(parent, commit: Commit, details: Details | None, point: QPoint):
     if details is not None and details.commit.oid == commit.oid and details.address:
         address = details.address
         menu.addAction(
-            icons.icon("external"),
+            icons.icon("globe"),
             "Open in browser",
             lambda: QDesktopServices.openUrl(QUrl(address)),
         )

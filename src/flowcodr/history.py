@@ -5,17 +5,16 @@ from __future__ import annotations
 import logging
 import zipfile
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices
+from PySide6.QtGui import QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (
     QApplication,
-    QHBoxLayout,
     QHeaderView,
     QLabel,
-    QPushButton,
+    QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
     QVBoxLayout,
@@ -23,17 +22,29 @@ from PySide6.QtWidgets import (
 )
 
 from . import cancel, icons
-from .components import FileList, FileRow, SearchField, Splitter, StatusBanner, mono
+from .actionbar import ActionBar, BarButton
+from .commitview import head_of_day
+from .components import (
+    ROLE_INFO,
+    FileList,
+    FileRow,
+    SearchField,
+    Splitter,
+    StatusBanner,
+    mono,
+    paint_day,
+)
+from .days import day_name
 from .desktop import reveal
 from .engine import read_recovery
-from .hints import Hint, hint
+from .hints import Hint
 from .jobs import Job
 from .overview import counts_html
 from .patch import Patch, PatchError
 from .storage import HistoryEntry
 from .theme import C
 
-COLUMNS = ("When", "Patch", "Repository", "Commit")
+COLUMNS = ("Time", "Patch", "Repository", "Commit")
 SEARCHED = 200
 SHOWN = 1000
 DETAIL_WIDTH = 420
@@ -89,6 +100,21 @@ def look_at(entry: HistoryEntry) -> Look:
     return Look(kept, Path(entry.repository).is_dir(), files)
 
 
+class DayDelegate(QStyledItemDelegate):
+    """Draws the lines between the days, and everything else as usual."""
+
+    def paint(self, painter, option, index):
+        head = index.data(ROLE_INFO)
+        if head is None:
+            super().paint(painter, option, index)
+            return
+        small = QFont(option.font)
+        small.setPointSizeF(9)
+        strong = QFont(small)
+        strong.setBold(True)
+        paint_day(painter, option.rect, head, strong, small)
+
+
 class HistoryView(QWidget):
     """The view of the history. It is there at once, and everything that needs the disk or Git
     comes in from background jobs."""
@@ -107,25 +133,12 @@ class HistoryView(QWidget):
         # only the newest entries are looked up in their repositories
         self._near: set[int] = set()
         self._divided = False
+        self._today = date.today()
         self.commit_found.connect(self._update_entry)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
-        bar = QWidget()
-        bar.setObjectName("header")
-        bar.setFixedHeight(40)
-        head = QHBoxLayout(bar)
-        head.setContentsMargins(12, 0, 12, 0)
-        head.setSpacing(10)
-        self.search = SearchField("search", "Search patch, repository, commit or file")
-        self.search.setMaximumWidth(460)
-        self.search.textChanged.connect(self._filter_soon)
-        head.addWidget(self.search, 1)
-        self.count = QLabel()
-        self.count.setObjectName("count")
-        head.addWidget(self.count)
-        head.addStretch(1)
-        layout.addWidget(bar)
+        layout.addWidget(self._build_bar())
         self.parts = Splitter(Qt.Orientation.Horizontal)
         self.parts.setChildrenCollapsible(False)
         self.parts.setHandleWidth(1)
@@ -137,7 +150,6 @@ class HistoryView(QWidget):
             lambda *_: self.host.keep_place("history_split", [self.parts.sizes()[1]])
         )
         layout.addWidget(self.parts, 1)
-        layout.addWidget(self._build_dock())
         self.status = StatusBanner(self)
         layout.addWidget(self.status)
         # a long list is only filled again when nobody types for a moment
@@ -150,6 +162,10 @@ class HistoryView(QWidget):
         self._late.setSingleShot(True)
         self._late.setInterval(150)
         self._late.timeout.connect(self._show_look)
+        # the lines between the days are others after midnight
+        self._clock = QTimer(self)
+        self._clock.setInterval(60_000)
+        self._clock.timeout.connect(self._tick)
         self.status.set("Ready")
 
     # view
@@ -160,6 +176,11 @@ class HistoryView(QWidget):
         self.status.set("Ready")
         self.load(self.current().id if self.current() else 0)
         self.search.setFocus()
+        self._clock.start()
+
+    def _tick(self):
+        if self._today != date.today():
+            self._filter()
 
     def leave(self):
         """Nobody waits for the jobs any more. They end in the background."""
@@ -167,6 +188,7 @@ class HistoryView(QWidget):
         self._stop("_look_job")
         self._late.stop()
         self._typed.stop()
+        self._clock.stop()
 
     def primary(self):
         self._open()
@@ -217,6 +239,7 @@ class HistoryView(QWidget):
     def _build_list(self) -> QTreeWidget:
         self.list = QTreeWidget()
         self.list.setObjectName("history")
+        self.list.setItemDelegate(DayDelegate(self.list))
         self.list.setHeaderLabels(COLUMNS)
         self.list.setRootIsDecorated(False)
         self.list.setUniformRowHeights(True)
@@ -246,7 +269,7 @@ class HistoryView(QWidget):
         column.setContentsMargins(12, 12, 0, 0)
         column.setSpacing(4)
         self.title = QLabel()
-        self.title.setObjectName("noteTitle")
+        self.title.setObjectName("commitSubject")
         self.title.setTextFormat(Qt.TextFormat.PlainText)
         self.title.setWordWrap(True)
         column.addWidget(self.title)
@@ -263,53 +286,42 @@ class HistoryView(QWidget):
         page.setMinimumWidth(280)
         return page
 
-    def _build_dock(self) -> QWidget:
-        dock = QWidget()
-        dock.setObjectName("dock")
-        row = QHBoxLayout(dock)
-        row.setContentsMargins(12, 8, 12, 8)
-        row.setSpacing(8)
-        row.addWidget(
-            self._button(
-                "lifebuoy",
-                "Recovery folder",
-                "Open the folder with all recovery copies",
-                self.host.open_backups,
-            )
+    def _build_bar(self) -> QWidget:
+        bar = self.bar = ActionBar()
+        self.open_button = BarButton(
+            "patch", "Open patch", self._open, Hint("Open the patch again", "apply"), main=True
         )
-        row.addStretch()
-        self.commit_button = self._button("copy", "Commit ID", "Copy the commit ID", self._copy)
-        self.folder_button = self._button(
-            "folder", "Repository", "Open the repository folder", self._folder
+        self.undo_button = BarButton("undo", "Undo", self._undo, "Put back the files from before")
+        self.commit_button = BarButton("commit", "Commit ID", self._copy, "Copy the commit ID")
+        self.folder_button = BarButton(
+            "folder", "Folder", self.open_folder, "Open the repository folder"
         )
-        self.backup_button = self._button(
-            "lifebuoy", "Recovery copy", "Show the ZIP with the original files", self._backup
+        self.backup_button = BarButton(
+            "lifebuoy", "Recovery", self._backup, "Show the ZIP with the original files"
         )
-        self.undo_button = self._button(
-            "undo", "Undo", "Put back the files from before", self._undo, "warn"
+        self.recovery_button = BarButton(
+            "archive",
+            "All copies",
+            self.host.open_backups,
+            "Open the folder with all recovery copies",
         )
-        self.open_button = self._button(
-            "patch", "Open patch", Hint("Open the patch again", "apply"), self._open, "void"
-        )
-        self.open_button.setObjectName("primary")
-        self.open_button.setIconSize(QSize(16, 16))
         self.buttons = (
+            self.open_button,
+            self.undo_button,
             self.commit_button,
             self.folder_button,
             self.backup_button,
-            self.undo_button,
-            self.open_button,
         )
-        for button in self.buttons:
-            row.addWidget(button)
-        return dock
-
-    @staticmethod
-    def _button(icon_name, text, tip, slot, tone="dim") -> QPushButton:
-        button = QPushButton(icons.icon(icon_name, tone), f" {text}")
-        hint(button, tip)
-        button.clicked.connect(slot)
-        return button
+        bar.add(self.open_button, self.undo_button)
+        bar.add_divider()
+        bar.add(self.commit_button, self.folder_button, self.backup_button, self.recovery_button)
+        bar.add_stretch()
+        self.search = SearchField("search", "Search patch, repository, commit or file")
+        self.search.setFixedWidth(320)
+        self.search.textChanged.connect(self._filter_soon)
+        bar.add(self.search)
+        bar.spare = [self.recovery_button, self.backup_button]
+        return bar
 
     # background work
 
@@ -392,19 +404,38 @@ class HistoryView(QWidget):
         keep = selected or (self.current().id if self.current() else 0)
         self.list.blockSignals(True)
         self.list.clear()
+        self._today = date.today()
         self._items = {entry.id: self._item(entry) for entry in found[:SHOWN]}
-        self.list.addTopLevelItems(list(self._items.values()))
+        rows, last = [], None
+        for entry in found[:SHOWN]:
+            day = min(datetime.fromtimestamp(entry.applied).date(), self._today)
+            if day != last:
+                rows.append(self._head(day))
+                last = day
+            rows.append(self._items[entry.id])
+        self.list.addTopLevelItems(rows)
+        for row in rows:
+            if row.data(0, ROLE_INFO) is not None:
+                row.setFirstColumnSpanned(True)
         self.list.blockSignals(False)
-        self.count.setText(str(len(found)) if not words else f"{len(found)} of {len(self.entries)}")
-        self.list.setCurrentItem(self._items.get(keep) or self.list.topLevelItem(0))
+        self.search.set_note(f"{len(found):,}" if words else "")
+        self.list.setCurrentItem(self._items.get(keep) or next(iter(self._items.values()), None))
         self._selected()
+
+    def _head(self, day: date) -> QTreeWidgetItem:
+        item = QTreeWidgetItem()
+        item.setFlags(Qt.ItemFlag.NoItemFlags)
+        item.setData(0, ROLE_INFO, head_of_day(day, self._today))
+        item.setData(0, Qt.ItemDataRole.AccessibleTextRole, day_name(day, self._today))
+        item.setSizeHint(0, QSize(90, 32))
+        return item
 
     def _item(self, entry: HistoryEntry) -> QTreeWidgetItem:
         item = QTreeWidgetItem()
         item.setFont(2, mono(9))
         if entry.commit_id:
             item.setFont(3, mono(9))
-        item.setSizeHint(0, QSize(178, 30))
+        item.setSizeHint(0, QSize(90, 32))
         self._fill_item(item, entry)
         return item
 
@@ -412,7 +443,8 @@ class HistoryView(QWidget):
         icon, tone, words = fate(entry, entry.id in self._near)
         name = Path(entry.repository).name or entry.repository
         commit = f"{entry.commit_id[:7]}  {entry.subject}" if entry.commit_id else words
-        texts = (when_text(entry.applied), entry.title or entry.patch, name, commit)
+        clock = f"{datetime.fromtimestamp(entry.applied):%H:%M}"
+        texts = (clock, entry.title or entry.patch, name, commit)
         for column, text in enumerate(texts):
             item.setText(column, text)
         item.setData(0, Qt.ItemDataRole.UserRole, entry)
@@ -565,7 +597,7 @@ class HistoryView(QWidget):
             QApplication.clipboard().setText(entry.commit_id)
             self.status.note(f"Copied {entry.commit_id}", "ok")
 
-    def _folder(self):
+    def open_folder(self):
         entry = self.current()
         if entry is not None:
             QDesktopServices.openUrl(QUrl.fromLocalFile(entry.repository))

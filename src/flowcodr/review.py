@@ -190,6 +190,15 @@ def same_patch(backup: Path, patch: Patch) -> bool:
         return False
 
 
+# how the views are called that a patch can lead back to
+BACK = {
+    "history": "the history",
+    "builds": "the builds",
+    "repositories": "the repositories",
+    "overview": "Patch all",
+}
+
+
 class ReviewTab(QWidget):
     """Everything about one patch. The main window hosts one per open patch."""
 
@@ -201,6 +210,8 @@ class ReviewTab(QWidget):
         super().__init__(host.stack)
         self.host = host
         self.source = source
+        # the view that opened this patch to look at it, and that it leads back to
+        self.opened_from = ""
         self.patch: Patch | None = None
         self.notes = self._notes_in_use()
         self.review = None
@@ -766,6 +777,11 @@ class ReviewTab(QWidget):
         joined.addWidget(self.options_button)
         bottom.addWidget(self.once_button)
         bottom.addLayout(joined)
+        self.back_button = QPushButton(icons.icon("arrow-left"), " Back")
+        self.back_button.setIconSize(QSize(16, 16))
+        self.back_button.clicked.connect(lambda: self.host.finish(self))
+        self.back_button.hide()
+        bottom.insertWidget(0, self.back_button)
         self.finish_button = QPushButton(icons.icon("check", "void"), " Close")
         self.finish_button.setObjectName("finish")
         self.finish_button.setIconSize(QSize(16, 16))
@@ -1248,7 +1264,7 @@ class ReviewTab(QWidget):
         self.undo_button.setEnabled(self.can_undo() and not locked)
         self._update_build(locked)
         self._update_once(locked)
-        self._update_finish()
+        self.show_way_out()
         self._update_review_progress()
         self._update_raw_button()
         self._update_steps()
@@ -1342,7 +1358,11 @@ class ReviewTab(QWidget):
             self.once_button.setText(" Commit and push" if applied else " Apply, commit, push")
             self.once_button.setEnabled(self.can_go_through() and not locked)
 
-    def _update_finish(self):
+    @property
+    def examined(self) -> bool:
+        return bool(self.opened_from)
+
+    def show_way_out(self):
         """Closing takes the place of the main button once nothing is left to do."""
         elsewhere = self._stage == "applied" and not self._doing and self.commits_elsewhere()
         ready = self.finished() or self._settled or elsewhere
@@ -1350,11 +1370,18 @@ class ReviewTab(QWidget):
             self.finish_button.setProperty("ready", ready)
             self.finish_button.style().unpolish(self.finish_button)
             self.finish_button.style().polish(self.finish_button)
-        last = self.host.tab_count() <= 1
-        self.finish_button.setToolTip(
-            named(f"Close {'FlowCodr' if last else 'this patch'}", "finish")
-        )
+        back = self.host.way_back(self)
+        if back:
+            tip = f"Back to {BACK[back]}"
+        else:
+            tip = f"Close {'FlowCodr' if self.host.tab_count() <= 1 else 'this patch'}"
+        self.finish_button.setToolTip(named(tip, "finish"))
+        self.finish_button.setText(" Back" if back else " Close")
+        self.finish_button.setIcon(icons.icon("arrow-left" if back else "check", "void"))
         self.finish_button.setVisible(ready)
+        # a patch that somebody only looks at leads back before everything is done
+        self.back_button.setVisible(bool(back) and self.examined and not ready)
+        self.back_button.setToolTip(named(tip, "finish"))
         for part in (self.apply_button, self.options_button):
             part.setVisible(not ready)
         self.ack.setVisible(not ready and not self._applied)

@@ -11,7 +11,6 @@ from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
-    QMenu,
     QPlainTextEdit,
     QPushButton,
     QScrollArea,
@@ -21,7 +20,8 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons
-from .feedback import AGENT, FORMATS, Remark
+from .buildsetup import Dropdown
+from .feedback import AGENT, FORMAT_ICONS, FORMATS, Remark
 from .hints import Hint, hint, pressed
 from .keys import key_name
 from .theme import MONO_FAMILY, UI_FAMILY, C
@@ -202,8 +202,8 @@ class RemarksPopup(Panel):
 
     picked = Signal(int)
     deleted = Signal(int)
-    # the format, or nothing for the usual one
-    copy_requested = Signal(str)
+    form_chosen = Signal(str)
+    copy_requested = Signal()
     clear_requested = Signal()
 
     def __init__(self, parent, remarks: list[Remark], form: str = AGENT):
@@ -222,26 +222,23 @@ class RemarksPopup(Panel):
         self.clear_button = tool_button("trash", "Delete all annotations", self._clear)
         self.copy_button = QPushButton(icons.icon("copy", "signal"), " Copy all")
         self.copy_button.setObjectName("batch")
-        self.copy_button.setProperty("joined", True)
         hint(self.copy_button, Hint("Copy all annotations", "copy_remarks"))
-        self.copy_button.clicked.connect(lambda: self._copy())
-        self.form_button = QToolButton()
-        self.form_button.setObjectName("options")
-        self.form_button.setIcon(icons.icon("chevron-down", "text"))
-        hint(self.form_button, "Format")
-        self.form_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        menu = QMenu(self.form_button)
+        self.copy_button.clicked.connect(self._copy)
+        self.form_box = Dropdown()
+        self.form_box.setObjectName("format")
+        self.form_box.setAccessibleName("Format")
+        self.form_box.setToolTip("Who the copied text is for")
+        self.form_box.setIconSize(QSize(16, 16))
         for name, text in FORMATS:
-            action = menu.addAction(text, lambda name=name: self._copy(name))
-            action.setCheckable(True)
-            action.setChecked(name == form)
-        self.form_button.setMenu(menu)
-        joined = QHBoxLayout()
-        joined.setSpacing(0)
-        joined.addWidget(self.copy_button)
-        joined.addWidget(self.form_button)
+            self.form_box.addItem(icons.icon(FORMAT_ICONS[name], "signal"), text, name)
+        self.form_box.setCurrentIndex(max(0, self.form_box.findData(form)))
+        self.form_box.activated.connect(
+            lambda _: self.form_chosen.emit(self.form_box.currentData())
+        )
         row.addWidget(self.clear_button)
-        row.addLayout(joined)
+        row.addWidget(self.form_box)
+        row.addSpacing(4)
+        row.addWidget(self.copy_button)
         layout.addWidget(head)
         self.rows = []
         body = QWidget()
@@ -266,9 +263,9 @@ class RemarksPopup(Panel):
         self.close()
         signal.emit(index)
 
-    def _copy(self, form: str = ""):
+    def _copy(self):
         self.close()
-        self.copy_requested.emit(form)
+        self.copy_requested.emit()
 
     def _clear(self):
         self.close()

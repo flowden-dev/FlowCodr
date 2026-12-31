@@ -42,8 +42,10 @@ Automatic tests do not cover these. Check them on Windows:
 4. Drag the side panels of the repositories, the patches and the builds to the right edge, out of the window, onto a second screen and back. Restart in between: they must be where they were.
 5. Switch the keyboard of Windows between German and English while the app is open. The tooltip of **Annotate** must change, and so must the key that works.
 6. Look at both themes at 100, 150 and 200 % scaling, and switch the theme of Windows while the app is open.
-7. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> with the solution open in Visual Studio. The file must open at its line.
-8. Run `python -m pytest tests/test_real_build.py`, then build a solution with every Visual Studio version you have. Stop a build and look in Task Manager for `cl.exe` and `MSBuild.exe`: none may be left.
-9. Set the memory limit to 30 % and build a file with a table of a million objects with default values. The build must stop and name the file.
-10. Open **Repositories** with some that are behind, pull one and then all. Drop a folder with several repositories onto the window.
-11. Commit and push through Git Credential Manager, signed in and signed out.
+7. Open a repository that is on GitHub. Its people must have their pictures, and their initials with **Profile pictures** off.
+8. Build a solution, start it with **Run**, open it with **Solution**, and open a terminal.
+9. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> with the solution open in Visual Studio. The file must open at its line.
+10. Run `python -m pytest tests/test_real_build.py`, then build a solution with every Visual Studio version you have. Stop a build and look in Task Manager for `cl.exe` and `MSBuild.exe`: none may be left.
+11. Set the memory limit to 30 % and build a file with a table of a million objects with default values. The build must stop and name the file.
+12. Open **Repositories** with some that are behind, pull one and then all. Drop a folder with several repositories onto the window.
+13. Commit and push through Git Credential Manager, signed in and signed out.

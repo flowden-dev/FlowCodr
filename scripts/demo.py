@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from cpp_project import fill, install_studio, project_text, solution_text
 from picture_samples import badge, saved
 from PySide6.QtCore import QPoint, QRectF, Qt
-from PySide6.QtGui import QColor, QPainter, QTextCursor
+from PySide6.QtGui import QColor, QImage, QPainter, QTextCursor
 from PySide6.QtWidgets import QApplication
 
 from flowcodr import guard, keyboard
@@ -936,6 +936,20 @@ class BatchStage(Stage):
         self.wait(lambda: view.over)
 
 
+def face(back: str, front: str) -> QImage:
+    """A head and shoulders, nobody in particular."""
+    image = QImage(128, 128, QImage.Format.Format_RGB32)
+    image.fill(QColor(back))
+    painter = QPainter(image)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(QColor(front))
+    painter.drawEllipse(40, 24, 48, 52)
+    painter.drawEllipse(18, 84, 92, 90)
+    painter.end()
+    return image
+
+
 class TeamStage(Stage):
     """The view of the repositories, with a team that works on them."""
 
@@ -963,6 +977,9 @@ class TeamStage(Stage):
         for number, (name, waiting, *subjects) in enumerate(self.REPOS):
             self.store.remember(self._repository(number, name, waiting, subjects))
         self.window = MainWindow(self.store, [])
+        # two of them have a picture, as on GitHub
+        for person, tone, shirt in (("mara", "#5b7fd6", "#f2c9a5"), ("aiko", "#d9775f", "#2f2f38")):
+            self.window.avatars._pictures[f"{person}@example.invalid"] = face(tone, shirt)
         self.window.resize(1440, 860)
         self.window.show()
 

@@ -9,7 +9,7 @@ import os
 import re
 import time
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 
@@ -24,7 +24,15 @@ COMMITS = 100
 # an update with more commits than usual is still listed completely
 MAX_COMMITS = 5000
 CHANGED_NAMES = 8
-FIELDS = ("%H", "%P", "%aN", "%aE", "%at", "%ct", "%s")
+# changed files whose time is looked at
+TOUCHED_FILES = 1000
+FIELDS = ("%H", "%P", "%aN", "%aE", "%at", "%ct", "%D", "%s")
+# stands for the files that were changed and not committed yet
+WORK = "work"
+# new files whose lines are counted, and how large they may be for it
+COUNTED_FILES, COUNTED_BYTES = 200, 1024 * 1024
+# what Git calls a commit without any files
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 KINDS = {"A": "Added", "D": "Deleted", "R": "Renamed", "C": "Copied"}
 # files of Git that are there until the work is finished
 UNFINISHED = (
@@ -67,10 +75,11 @@ class Commit:
     outgoing: bool = False
     # from somebody else since the last look
     new: bool = False
+    tags: tuple[str, ...] = ()
 
     @cached_property
     def _text(self) -> str:
-        words = self.subject, self.author, self.email, Path(self.root).name
+        words = self.subject, self.author, self.email, Path(self.root).name, *self.tags
         return "\n".join(words).casefold()
 
     def matches(self, words: Iterable[str]) -> bool:
@@ -95,6 +104,12 @@ class Look:
     # a merge or something like it that was not finished
     unfinished: str = ""
     names: tuple[str, ...] = ()
+    # when one of the changed files was written last
+    touched: float = 0.0
+    # the page of the repository on GitHub and similar servers
+    page: str = ""
+    # the same for the server that has the commits, which nobody knows of a branch without one
+    server: str = ""
     commits: tuple[Commit, ...] = ()
     # the server's commit the list was read with, and what it depends on
     tip: str = ""
@@ -107,6 +122,15 @@ class Look:
     @property
     def tips(self) -> tuple[str, ...]:
         return tuple(dict.fromkeys(oid for oid in (self.head, self.tip) if oid))
+
+    @property
+    def work(self) -> Commit | None:
+        """The changed files as the first line of the list."""
+        if not self.changed:
+            return None
+        when = int(self.touched)
+        text = "1 changed file" if self.changed == 1 else f"{self.changed:,} changed files"
+        return Commit(self.root, WORK, "", "", when, when, text, (self.head,))
 
 
 def git_folder(root: Path) -> Path | None:
@@ -125,7 +149,66 @@ def git_folder(root: Path) -> Path | None:
 def mark_of(root: Path, branch: str, upstream: str) -> tuple:
     """Changes with every commit, fetch and switch of the branch."""
     folder = git_folder(root)
-    return history_mark(folder, branch, upstream) if folder is not None else ()
+    if folder is None:
+        return ()
+    try:
+        tags = (common_folder(folder) / "refs" / "tags").stat().st_mtime_ns
+    except OSError:
+        tags = 0
+    return *history_mark(folder, branch, upstream), tags
+
+
+def common_folder(folder: Path) -> Path:
+    """Where a worktree shares its data with the others."""
+    try:
+        return folder / (folder / "commondir").read_text(encoding="utf-8").strip()
+    except OSError:
+        return folder
+
+
+def head_of(root: Path) -> str:
+    """The commit that is checked out, or nothing. Starts no Git."""
+    folder = git_folder(root)
+    if folder is None:
+        return ""
+    try:
+        text = (folder / "HEAD").read_text(encoding="utf-8").strip()
+        if not text.startswith("ref: "):
+            return text
+        name, common = text[5:].strip(), common_folder(folder)
+        for place in (folder / name, common / name):
+            if place.is_file():
+                return place.read_text(encoding="utf-8").strip()
+        for line in (common / "packed-refs").read_text(encoding="utf-8").splitlines():
+            if line.endswith(f" {name}"):
+                return line.split(" ", 1)[0]
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def page_of(root: Path, upstream: str = "") -> str:
+    """The page of the repository in the browser, from the settings of Git, or only that of the
+    server an upstream is on. Starts no Git."""
+    folder = git_folder(root)
+    if folder is None:
+        return ""
+    try:
+        text = (common_folder(folder) / "config").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    remotes, name = [], ""
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = _REMOTE.match(line)
+            name = section[1] if section else ""
+        elif upstream and not upstream.startswith(f"{name}/"):
+            continue
+        elif name and line.partition("=")[0].strip().casefold() == "url":
+            remotes.append(f"remote.{name}.url {line.partition('=')[2].strip().strip(chr(34))}")
+    address = address_of("\n".join(remotes), "")
+    return address.rsplit("/-/", 1)[0] if "/-/" in address else address.rsplit("/", 2)[0]
 
 
 def look(
@@ -181,6 +264,7 @@ def _look(
     ).require()
     facts, names = {}, []
     changed = conflicts = 0
+    touched = 0.0
     for entry in listing.stdout.split(b"\0"):
         if entry.startswith(b"# branch."):
             key, _, value = entry[9:].decode("utf-8", "replace").partition(" ")
@@ -188,10 +272,13 @@ def _look(
         elif entry[:2] in (b"1 ", b"u ", b"? "):
             changed += 1
             conflicts += entry[:1] == b"u"
-            if len(names) < CHANGED_NAMES:
+            if changed <= TOUCHED_FILES:
                 # the path follows after a fixed number of facts
                 skip = {b"1": 8, b"u": 10, b"?": 1}[entry[:1]]
-                names.append(entry.split(b" ", skip)[skip].decode("utf-8", "replace"))
+                path = entry.split(b" ", skip)[skip]
+                if len(names) < CHANGED_NAMES:
+                    names.append(path.decode("utf-8", "replace"))
+                touched = max(touched, written_at(place / os.fsdecode(path)))
     head = facts.get("oid", "")
     head = "" if head == "(initial)" else head
     if asked_at not in ("", head):
@@ -215,6 +302,9 @@ def _look(
         "conflicts": conflicts,
         "unfinished": states[0] if states else "",
         "names": tuple(names),
+        "touched": touched,
+        "page": page_of(place),
+        "server": page_of(place, upstream) if upstream and "ab" in facts else "",
         "tip": tip,
         "mark": mark,
         "seen": seen,
@@ -231,6 +321,48 @@ def _look(
     cancel.check()
     found = _commits(engine, base)
     return Look(**base, commits=found, more=len(found) >= count)
+
+
+def written_at(path: Path) -> float:
+    try:
+        return path.lstat().st_mtime
+    except (OSError, ValueError):
+        return 0.0
+
+
+def written_since(engine: Engine, root: Path, built: str, moment: float, matters) -> int:
+    """How many files are newer than a build of a commit: changed here, committed or pulled."""
+    git = engine.git
+    listing = git.run(
+        root,
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=dirty",
+        max_output=MAX_INDEX_OUTPUT,
+    ).require()
+    paths = set()
+    for entry in listing.stdout.split(b"\0"):
+        skip = {b"1 ": 8, b"u ": 10, b"? ": 1}.get(entry[:2])
+        if skip:
+            paths.add(os.fsdecode(entry.split(b" ", skip)[skip]))
+    head = head_of(root)
+    if built and head and built != head:
+        moved = git.run(
+            root,
+            *("diff", "--name-only", "-z", "--no-renames", built, head, "--"),
+            max_output=MAX_INDEX_OUTPUT,
+        )
+        if moved.code:
+            # the commit that was built is gone
+            return 1
+        paths |= {os.fsdecode(name) for name in moved.stdout.split(b"\0") if name}
+    elif not built and head:
+        when = git.run(root, "log", "-1", "--format=%ct", "HEAD", "--").stdout.strip()
+        if when.isdigit() and int(when) > moment:
+            return 1
+    return sum(matters([path]) and written_at(root / path) > moment for path in paths)
 
 
 def _oids(git, place: Path, *what: str) -> set[str] | None:
@@ -266,6 +398,7 @@ def _commits(engine: Engine, base: dict) -> tuple[Commit, ...]:
         "log",
         f"--max-count={count}",
         "--encoding=UTF-8",
+        "--decorate-refs=refs/tags/",
         "-z",
         f"--format={'%x00'.join(FIELDS)}",
         *ends,
@@ -288,8 +421,9 @@ def _commits(engine: Engine, base: dict) -> tuple[Commit, ...]:
             oid in incoming,
             oid in outgoing,
             oid in new,
+            tuple(tag.removeprefix("tag: ") for tag in tags.split(", ") if tag),
         )
-        for oid, parents, author, email, written, when, subject in rows
+        for oid, parents, author, email, written, when, tags, subject in rows
     )
 
 
@@ -325,6 +459,8 @@ class Changed:
     counts: tuple[int, int] | None = None
     # another repository inside this one
     link: bool = False
+    # the new version is the file in the folder
+    work: bool = False
 
     @property
     def binary(self) -> bool:
@@ -344,6 +480,8 @@ class Details:
 def details(engine: Engine, commit: Commit) -> Details:
     """The whole message and the files. A merge is compared with the branch it went into."""
     git, place = engine.git, Path(commit.root)
+    if commit.oid == WORK:
+        return Details(commit, "", "", _work(git, place, commit.parents[0]))
     shown = git.run(
         place, "log", "-1", "--encoding=UTF-8", "--format=%B%x00%cN", commit.oid, "--"
     ).require()
@@ -380,6 +518,56 @@ def details(engine: Engine, commit: Commit) -> Details:
     )
 
 
+def _work(git, place: Path, head: str) -> tuple[Changed, ...]:
+    """The changed files of the folder, compared with the last commit."""
+    listing = git.run(
+        place,
+        "diff",
+        "-z",
+        "-M",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-abbrev",
+        "--ignore-submodules=dirty",
+        "--raw",
+        "--numstat",
+        head or EMPTY_TREE,
+        "--",
+        max_output=MAX_INDEX_OUTPUT,
+    ).require()
+    cancel.check()
+    names = git.run(
+        place,
+        "ls-files",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        max_output=MAX_INDEX_OUTPUT,
+    ).require()
+    files = [replace(file, work=True) for file in parse_changes(listing.stdout)]
+    for i, name in enumerate(part for part in names.stdout.split(b"\0") if part):
+        path, lines = os.fsdecode(name), None
+        # a folder is a repository of its own
+        if i < COUNTED_FILES and not path.endswith("/"):
+            cancel.check()
+            lines = _lines_of(place / path)
+        counts = (0, lines) if lines is not None else None
+        files.append(
+            Changed(path, path, "Added", "", "", counts, link=path.endswith("/"), work=True)
+        )
+    return tuple(files)
+
+
+def _lines_of(path: Path) -> int | None:
+    try:
+        if path.stat().st_size > COUNTED_BYTES:
+            return None
+        data = path.read_bytes()
+    except OSError:
+        return None
+    return None if b"\0" in data[:8000] else data.count(b"\n") + (data[-1:] not in (b"", b"\n"))
+
+
 def parse_changes(data: bytes) -> tuple[Changed, ...]:
     """The output of diff-tree with --raw and --numstat, separated by zero bytes."""
     parts = [part.decode("utf-8", "surrogateescape") for part in data.split(b"\0")]
@@ -410,6 +598,7 @@ def parse_changes(data: bytes) -> tuple[Changed, ...]:
 # where the page of a commit is, by the name of the server
 _PAGES = {"github.com": "commit", "gitlab.com": "-/commit", "codeberg.org": "commit"}
 _PAGES["bitbucket.org"] = "commits"
+_REMOTE = re.compile(r'^\[remote\s+"(.+)"\]', re.IGNORECASE)
 _ADDRESS = re.compile(
     r"^(?:https?://(?:[^/@\s]+@)?|ssh://(?:[^/@\s]+@)?|[^/@\s]+@)([\w.-]+)(?::\d+)?[/:]"
     r"([\w.~/-]+?)(?:\.git)?/?$"
@@ -433,6 +622,9 @@ def comparison(engine: Engine, commit: Commit, changed: Changed, encoding: str =
     """Both versions of a file, ready to be compared."""
     states = []
     for path, oid in ((changed.old_path, changed.old), (changed.path, changed.new)):
+        if changed.work and states and not changed.link:
+            states.append(_as_in_git(_file_now(Path(commit.root), path), states[0], changed))
+            break
         if changed.link or not oid.strip("0"):
             states.append(FileState(path, None))
             continue
@@ -447,6 +639,30 @@ def comparison(engine: Engine, commit: Commit, changed: Changed, encoding: str =
         states.append(FileState(path, found.require().stdout))
         cancel.check()
     return Comparison(states[0], states[1], changed.path, encoding)
+
+
+def _as_in_git(now: FileState, before: FileState, changed: Changed) -> FileState:
+    """Git writes text files with the line endings of Windows into the folder, and does not count
+    that as a change."""
+    old, new = before.content or b"", now.content or b""
+    whole = changed.counts is None or changed.counts[0] >= max(1, old.count(b"\n"))
+    if whole or b"\r" in old or new.count(b"\r\n") != new.count(b"\n"):
+        return now
+    return FileState(now.path, new.replace(b"\r\n", b"\n"))
+
+
+def _file_now(root: Path, path: str) -> FileState:
+    place = root / path
+    try:
+        if place.is_symlink():
+            return FileState(path, os.fsencode(os.readlink(place)))
+        if place.stat().st_size > MAX_FILE_BYTES:
+            raise PatchError("The file is larger than 32 MiB.")
+        return FileState(path, place.read_bytes())
+    except FileNotFoundError:
+        return FileState(path, None)
+    except OSError as exc:
+        raise PatchError(f"The file could not be read: {exc.strerror}") from exc
 
 
 # more than one repository

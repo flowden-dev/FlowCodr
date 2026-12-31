@@ -43,6 +43,8 @@ class Setup:
     after: str = ""
     after_modes: tuple[str, ...] = ()
     arguments: str = ""
+    # new commits come first, so a build is never one of an old state
+    pull: bool = False
     # not in the list of builds
     hidden: bool = False
 
@@ -168,6 +170,12 @@ class Report:
     studio: str = ""
     log: str = ""
     failed_mode: str = ""
+    # the commit that was built
+    head: str = ""
+
+    @property
+    def ended(self) -> float:
+        return self.started + self.seconds
 
     @property
     def errors(self) -> int:

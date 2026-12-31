@@ -21,7 +21,7 @@ What FlowCodr checks, what it refuses, and what it never does.
 - There is no reset, stash, merge, rebase or amend.
 - New lines are searched for keys and passwords before a commit and before a push. If the search fails, you are asked as well. The push sends exactly the commit that was searched, or stops.
 - A found value is never saved or written to the log. For ignored ones a SHA-256 fingerprint is kept.
-- The server is asked with `git ls-remote`, for the repository of an open patch and for the saved ones while **Repositories** is on screen. New commits are downloaded without changing a branch. You can switch this off per repository.
+- The server is asked with `git ls-remote`, for the repository of an open patch and for the saved ones while **Repositories** or **Builds** is on screen. New commits are downloaded without changing a branch. You can switch this off per repository.
 - A pull is the same fast-forward, so own commits and changed files are never merged or replaced.
 
 ## Builds
@@ -37,7 +37,8 @@ What FlowCodr checks, what it refuses, and what it never does.
 - Looking up names only reads files. Nothing is compiled for it.
 - Removing comments has to leave the same code, checked by two independent readers.
 - Messages for Claude go to the clipboard when you click, and nowhere else. Paths are relative to the repository, and your home folder becomes `~`.
-- The only connections go to your Git server: the update check, updates and pushes.
+- The only connections are the update check, updates and pushes to your Git server, and the profile pictures from GitHub.
+- For a picture, the mail address of a commit goes to GitHub. That only happens for commits that are on GitHub already, never for one you have not pushed, and never for repositories on another server. **Settings**, **General**, **Profile pictures** switches it off.
 
 ## Not supported
 

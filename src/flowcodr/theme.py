@@ -445,11 +445,22 @@ QListWidget#places::item {{ padding: 0; }}
 QListWidget#buildRepos {{ border: 0; background: {C.PANEL}; }}
 QListWidget#buildRepos::item {{ padding: 0; }}
 QListView#commits {{ border: 0; background: {C.CODE}; outline: 0; }}
-QLabel#commitSubject {{ font-size: 10.5pt; font-weight: 600; }}
-QLabel#commitBody {{ color: {C.DIM}; }}
+QLabel#commitSubject {{ font-size: 12pt; font-weight: 600; }}
+QLabel#commitAuthor {{ font-size: 10pt; font-weight: 600; }}
+QLabel#commitBody {{ color: {C.TEXT}; }}
+QPushButton#commitId {{ font-family: {m}; font-size: 9pt; color: {C.DIM}; background: {C.RAISED}; border: 1px solid {C.RAISED}; border-radius: 4px; padding: 1px 8px; min-height: 18px; }}
+QPushButton#commitId:hover {{ color: {C.TEXT}; background: {C.HOVER}; }}
+QPushButton#commitId:focus {{ border-color: {C.SIGNAL}; }}
+QLabel#commitTags, QLabel#commitState {{ font-size: 9pt; border-radius: 4px; padding: 2px 8px; }}
+QLabel#commitTags {{ font-family: {m}; color: {C.AMBER}; background: {C.AMBER_SOFT}; }}
+QLabel#commitState[tone="signal"] {{ color: {C.SIGNAL}; background: {C.SIGNAL_SOFT}; }}
+QLabel#commitState[tone="warn"] {{ color: {C.AMBER}; background: {C.AMBER_SOFT}; }}
 QLabel#repoProblem {{ color: {C.AMBER}; background: {C.AMBER_SOFT}; padding: 8px 14px; }}
 QComboBox#people {{ border-bottom-color: transparent; color: {C.DIM}; font-size: 9pt; }}
 QComboBox#people:hover {{ color: {C.TEXT}; }}
+QComboBox#format {{ background: {C.HOVER}; border: 1px solid {C.HOVER}; border-radius: 4px; padding: 0 4px 0 8px; min-height: 24px; font-size: 9pt; }}
+QComboBox#format:hover {{ border-color: {C.OUTLINE}; }}
+QComboBox#format:focus {{ border-color: {C.SIGNAL}; }}
 QListWidget#modes {{ border: 0; background: {C.RAISED}; outline: 0; }}
 QListWidget#modes::item {{ padding: 0; }}
 QFrame#modePopup {{ background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; }}

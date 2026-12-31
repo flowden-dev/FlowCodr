@@ -22,6 +22,7 @@ from pathlib import Path
 from . import buildlog, cancel, guard, hazards, pythonproject, testcopy
 from .buildlog import Problem, Reader
 from .buildmodel import Options, Order, Report, Setup, State
+from .commits import head_of
 from .patch import PatchError
 from .solution import Mode, Solution, find, is_own, read, suggested
 from .toolchain import Studio, ToolError, choose, installed
@@ -277,6 +278,7 @@ class Builder:
             order.test,
             order.title,
             started,
+            head=head_of(order.root),
         )
         try:
             self._build(report)
@@ -410,6 +412,9 @@ class Builder:
             return False
         if order.action == "Clean" or order.test:
             return True
+        if len(self.reader.outputs) == before and (last := self._last_output(solution, mode)):
+            # nothing was compiled, so nothing was named
+            self.reader.outputs.append(last)
         return self._afterwards(solution, mode, env, self.reader.outputs[before:])
 
     def _blame(self):

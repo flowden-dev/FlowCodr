@@ -193,6 +193,26 @@ def rule() -> QFrame:
     return line
 
 
+def paint_day(painter: QPainter, rect: QRect, head, strong: QFont, small: QFont):
+    """The name of a day, its date, and a line to the edge of the list."""
+    middle = Qt.AlignmentFlag.AlignVCenter
+    left, right = rect.left() + 14, rect.right() - 14
+    for text, font, color in (
+        (head.text, strong, C.TEXT),
+        (head.date, small, C.DIM),
+        (head.note, small, C.SIGNAL),
+    ):
+        if text:
+            painter.setFont(font)
+            painter.setPen(QColor(color))
+            painter.drawText(QRect(left, rect.top(), right - left, rect.height()), middle, text)
+            left += QFontMetrics(font).horizontalAdvance(text) + 10
+    if left < right:
+        painter.fillRect(
+            QRect(left + 2, rect.center().y(), right - left - 2, 1), QColor(C.LINE_STRONG)
+        )
+
+
 class IconLabel(QWidget):
     """An icon that is painted in the colors of the theme in use."""
 

@@ -256,7 +256,7 @@ def test_the_history_opens_the_recovery_folder(qtbot, tmp_path, repo, patch, mon
     dialog = window.history_view
     folders = []
     monkeypatch.setattr(QDesktopServices, "openUrl", folders.append)
-    button = next(b for b in dialog.findChildren(QAbstractButton) if "Recovery folder" in b.text())
+    button = next(b for b in dialog.findChildren(QAbstractButton) if b.text() == "All copies")
     qtbot.mouseClick(button, LEFT)
     assert len(folders) == 1
 

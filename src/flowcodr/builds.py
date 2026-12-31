@@ -6,6 +6,8 @@ import logging
 import time
 from collections import deque
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
@@ -14,6 +16,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from . import testcopy
 from .builder import builder_for, open_solution, proposed, reports
 from .buildmodel import BUILD, LATER, TEST, Options, Order, Report, Setup, State
+from .commits import written_since
 from .jobs import Job
 from .patch import PatchError
 from .storage import path_key
@@ -21,6 +24,8 @@ from .toolchain import installed
 
 # the output goes to the window in small portions
 PACE = 60
+# builds that are compared with their files at the same time
+DATE_LANES = 4
 # which repositories test and build their patches without a choice of their own
 OFF, STUDIO, ALL = "off", "studio", "all"
 SCOPES = (OFF, STUDIO, ALL)
@@ -63,6 +68,8 @@ class Builds(QObject):
     progressed = Signal(object)
     printed = Signal(object, list)
     finished = Signal(object, object)
+    # builds were compared with their files
+    dated = Signal()
     # solutions were looked for in more repositories
     looked = Signal()
 
@@ -81,6 +88,10 @@ class Builds(QObject):
         self._asked: list[tuple[str, Callable[[], None]]] = []
         self._reports: dict[str, Report | None] = {}
         self._outside: dict[str, tuple[float, str]] = {}
+        # how many files are newer than the last build of a repository
+        self.newer: dict[str, int] = {}
+        self._dating: Job | None = None
+        self._to_date: dict[str, str] = {}
         # repositories to build once their patches are through
         self.due: dict[str, tuple[str, tuple[str, ...]]] = {}
         self._heard: deque[str] = deque()
@@ -168,7 +179,8 @@ class Builds(QObject):
     @property
     def settled(self) -> bool:
         """Everybody knows what the search found."""
-        return self._search is None and not self._told.isActive()
+        searching = self._search is not None or self._dating is not None
+        return not searching and not self._told.isActive()
 
     def look(self, roots, again: bool = False):
         """Look for solutions in the background. `again` repeats it where none was found."""
@@ -246,6 +258,7 @@ class Builds(QObject):
         gone = {key: self._setups.pop(key) for key in keys & self._setups.keys()}
         for key in keys:
             self._proposals.pop(key, None)
+            self.newer.pop(key, None)
         if gone:
             self._save_setups()
         return gone
@@ -311,6 +324,55 @@ class Builds(QObject):
             found = [r for r in reports(self.logs, root) if not r.test]
             self._reports[key] = found[0] if found else None
         return self._reports[key]
+
+    def outdated(self, root) -> bool:
+        """Whether files are newer than the last good build."""
+        report = self.report(root)
+        good = report is not None and report.ok and report.action != "Clean"
+        return bool(good and self.newer.get(path_key(root)))
+
+    def look_for_newer(self, roots):
+        """Compare the last builds with the files, in the background."""
+        for root in roots:
+            report = self.report(root)
+            if report is not None and report.ok and report.action != "Clean":
+                self._to_date[path_key(root)] = str(root)
+        engine = self.host.engine
+        if self._dating is not None or engine is None or not self._to_date:
+            return
+        due, self._to_date = self._to_date, {}
+        reports = {key: self._reports[key] for key in due}
+
+        def date(key: str) -> int | None:
+            built = reports[key]
+            try:
+                return written_since(engine, Path(due[key]), built.head, built.ended, self.matters)
+            except (PatchError, OSError, ValueError) as exc:
+                logging.getLogger("flowcodr").info("Age of %s: %s", due[key], exc)
+                return None
+
+        def work():
+            with ThreadPoolExecutor(DATE_LANES) as pool:
+                found = {key: pool.submit(copy_context().run, date, key) for key in due}
+                return {key: answer.result() for key, answer in found.items()}
+
+        job = self._dating = Job(work, self.host)
+
+        def finished():
+            job.deleteLater()
+            if self._dating is not job:
+                return
+            self._dating = None
+            for key, number in (job.value or {}).items():
+                # built again meanwhile
+                if number is None or self._reports.get(key) is not reports[key]:
+                    continue
+                self.newer[key] = number
+            self.dated.emit()
+            self.look_for_newer(())
+
+        job.finished.connect(finished)
+        job.start()
 
     def ticket(self, root) -> Ticket | None:
         """The build of a repository that runs or waits."""
@@ -419,6 +481,7 @@ class Builds(QObject):
             job.deleteLater()
             if not ticket.test:
                 self._reports[path_key(ticket.root)] = report
+                self.newer.pop(path_key(ticket.root), None)
             ticket.over = True
             if ticket.done is not None:
                 ticket.done(report)
@@ -475,9 +538,11 @@ class Builds(QObject):
         self._timer.stop()
         self._told.stop()
         search, self._search = self._search, None
-        if search is not None:
-            search.token.cancel()
-            search.wait()
+        dating, self._dating = self._dating, None
+        for job in (search, dating):
+            if job is not None:
+                job.token.cancel()
+                job.wait()
         ticket, self.running = self.running, None
         if ticket is None or ticket.job is None:
             return []

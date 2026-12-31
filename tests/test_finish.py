@@ -240,7 +240,7 @@ def test_history_searches_undoes_and_opens(qtbot, tmp_path, repo):
     window.show_history()
     dialog = window.history_view
     qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
-    assert dialog.list.topLevelItemCount() == 1
+    assert len(dialog._items) == 1
     dialog.search.setText("nothing like this")
     assert dialog.current() is None
     assert not dialog.undo_button.isEnabled()

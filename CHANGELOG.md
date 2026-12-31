@@ -1,5 +1,36 @@
 # Changelog
 
+## 2.4.1 (2026-12-31)
+
+### Added
+
+- **Repositories** has a bar at the top with everything you can do, and the numbers of all repositories beside it: **Updates**, **Not pushed**, **Changed** and **Problems**. A click on a number shows only these repositories and what was counted. The small chart has the commits of the last two weeks, and a click on a day goes there
+- **Push** sends the commits of a repository after the secret check
+- The files you changed and did not commit are the first line of a repository. Open them like a commit
+- Commits have the profile picture of the person on GitHub, and their tags. **Settings**, **General**, **Profile pictures** switches the pictures off
+- Buttons for the folder, a terminal, the solution in Visual Studio, the page on GitHub, and a build
+- **Builds** marks a build as **Outdated** when files are newer than it, and shows how many commits are missing. **Pull, build** gets them first. **Setup**, **Pull first** does it before every build, and builds nothing when the pull fails
+- Several repositories can be built at once, and the button in a row builds one without choosing it
+- A right-click under **Builds** has everything: build, a single configuration, rebuild, clean, pull and build, start the program, terminal, Visual Studio and folder
+- **Run** starts the program that was built
+- **Settings**, **Hotkeys**, **Reset to defaults**
+
+### Changed
+
+- The actions of **Repositories**, **Builds** and **History** are at the top instead of the bottom
+- Commits and applied patches are separated by a line with the name of the day and its date. The day stays in sight while you scroll
+- A commit is easier to read: a larger title and picture, the full date, its state, and how much was added and removed
+- **Builds** opens with **Output**, followed by **Problems**, **Project** and **Setup**. **Problems** only comes to the front when a build failed. The configuration is chosen beside **Build**
+- **Back** takes the place of **Close** for a patch from the history, the overview of **Patch all** or the project settings, and leads there. A patch that you opened while you were in another view leads back to it as well. A patch that started FlowCodr still closes it
+- The list of annotations shows the format they are copied in, with a robot for agents and a person for people
+- The keyboard in use is no longer named in the settings
+
+### Fixed
+
+- The days were missing above commits that were not pulled yet
+- **Today** stayed above the commits of yesterday when the window was open over midnight
+- A pull that began while a patch was being applied could stay in the list without an end
+
 ## 2.4.0 (2026-12-31)
 
 ### Added

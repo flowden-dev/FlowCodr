@@ -499,6 +499,7 @@ class CodeTools(QObject):
         popup.picked.connect(self._go_to_remark)
         popup.deleted.connect(lambda i: self._remove(self.remarks[i]))
         popup.copy_requested.connect(self.copy_remarks)
+        popup.form_chosen.connect(self.tab.host.set_annotation_format)
         popup.clear_requested.connect(self._clear)
         self._list_popup = popup
         popup.open_at(QRect(button.mapToGlobal(QPoint(0, 0)), button.size()))
@@ -527,13 +528,11 @@ class CodeTools(QObject):
         chosen = self.tab.host.annotation_format
         return chosen if chosen in dict(FORMATS) else AGENT
 
-    def copy_remarks(self, form: str = ""):
-        """Copy all annotations. A format that is chosen here stays for the next time."""
+    def copy_remarks(self):
+        """Copy all annotations in the chosen format."""
         if not self.remarks:
             self.tab._status("No annotations", "info")
             return
-        if form and form != self.form():
-            self.tab.host.set_annotation_format(form)
         workspace = self.workspace()
 
         def content(path: str, after: bool) -> str | None:

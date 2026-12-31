@@ -387,3 +387,43 @@ def open_in_editor(editor: Editor, file: Path, line: int = 1, root: Path | None 
         close_fds=True,
     )
     return any("{line}" in part for part in editor.arguments)
+
+
+def terminal_command(folder: Path) -> tuple[list[str], int] | None:
+    """How to open a terminal in a folder, and the flags for its process."""
+    if sys.platform == "win32":
+        found = shutil.which("wt.exe")
+        if found:
+            # a semicolon would start the next command of Windows Terminal
+            return [found, "-d", str(folder).replace(";", "\\;")], subprocess.CREATE_NO_WINDOW
+        for name in ("pwsh.exe", "powershell.exe", "cmd.exe"):
+            if found := shutil.which(name):
+                return [found], subprocess.CREATE_NEW_CONSOLE
+        return None
+    for name in ("x-terminal-emulator", "gnome-terminal", "konsole", "xterm"):
+        if found := shutil.which(name):
+            return [found], 0
+    return None
+
+
+def open_terminal(folder: Path) -> None:
+    command = terminal_command(folder)
+    if command is None:
+        raise FileNotFoundError("No terminal found")
+    subprocess.Popen(command[0], cwd=str(folder), creationflags=command[1], close_fds=True)
+
+
+def open_with_system(path: Path, folder: Path | None = None) -> None:
+    """Start a program, or open a file in the program Windows has for it."""
+    if not path.exists():
+        raise FileNotFoundError(f"File not found: {path.name}")
+    if sys.platform == "win32":
+        os.startfile(str(path), cwd=str(folder or path.parent))
+        return
+    if os.access(path, os.X_OK) and path.is_file():
+        subprocess.Popen([str(path)], cwd=str(folder or path.parent), close_fds=True)
+        return
+    opener = shutil.which("xdg-open")
+    if opener is None:
+        raise FileNotFoundError(f"No program for {path.name}")
+    subprocess.Popen([opener, str(path)], close_fds=True)

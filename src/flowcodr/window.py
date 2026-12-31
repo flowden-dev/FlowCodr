@@ -32,6 +32,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import icons, keyboard, schedule
+from .avatars import Avatars
 from .batchview import BatchView
 from .buildmodel import Report
 from .buildpage import BuildView, state_words
@@ -118,6 +119,7 @@ MORE_OPTIONS = (
     ("close_after_all", True),
     ("use_changed_files", True),
     ("check_secrets", True),
+    ("profile_pictures", True),
 )
 IGNORED_SECRETS = 2000
 
@@ -169,6 +171,8 @@ class MainWindow(QMainWindow):
         self.find_in_all = store.get("find_in_all", False) is True
         self.annotation_format = store.get("annotation_format", "")
         self._closing_done = False
+        # the view that was in front when the first patch came, to go back to after the last one
+        self._before = ""
         self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
         self._options |= {key: store.get(key, default) is True for key, default in MORE_OPTIONS}
         self.ignored_secrets = self._read_ignored()
@@ -185,6 +189,8 @@ class MainWindow(QMainWindow):
         # of the button for the builds, when one runs or failed
         self._build_tone = ""
         self.repos = Repos(self)
+        self.avatars = Avatars(store.folder / "people", self)
+        self.avatars.switch(self._options["profile_pictures"])
         # every view has its own side panel, only the history has none
         self.panels = SidePanels(self)
         self.build_panels = SidePanels(self, "build_panel")
@@ -683,6 +689,8 @@ class MainWindow(QMainWindow):
         tab = self.shown_tab()
         if self.shows_repos():
             self.repo_view.check_chosen()
+        elif self.shows_builds():
+            self.build_view.check_again()
         elif tab is not None:
             tab.check()
 
@@ -694,8 +702,9 @@ class MainWindow(QMainWindow):
 
     def open_place(self):
         tab = self.shown_tab()
-        if self.shows_repos():
-            self.repo_view.open_folder()
+        front = self.other_view()
+        if front is not None:
+            front.open_folder()
         elif tab is not None:
             tab._reveal_file()
 
@@ -731,12 +740,15 @@ class MainWindow(QMainWindow):
         self.panels.show(tab)
         if tab is not None:
             tab.came_to_front()
+            tab.show_way_out()
             tab.take_focus()
         self._update_chrome()
         self._resume_waiting()
 
     def _add_tab(self, source) -> ReviewTab:
         self._close_when_built = False
+        if not self.tabs() and self.overview is None:
+            self._before = self._front_name()
         tab = ReviewTab(self, source)
         self.stack.addWidget(tab)
         self.rail_tools.addWidget(tab.palette_bar)
@@ -869,6 +881,10 @@ class MainWindow(QMainWindow):
             return False
         if not done and not tab.can_close():
             return False
+        back = self.way_back(tab)
+        if back and tab is self.shown_tab() and self._batch is None:
+            # first, so no other patch comes to the front for a moment
+            self._go_back(back)
         self._retire(tab.abandon())
         if self._batch and tab in self._batch["queue"]:
             self._batch["queue"].remove(tab)
@@ -877,7 +893,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._batch_next)
         index = self._index_of(tab)
         if index >= 0:
-            if tab is self.current_tab() and tab._applied and self._batch is None:
+            if tab is self.current_tab() and tab._applied and self._batch is None and not back:
                 if self.overview is not None and done:
                     self.tab_bar.setCurrentIndex(self._index_of(self.overview))
                 else:
@@ -890,8 +906,9 @@ class MainWindow(QMainWindow):
         tab.deleteLater()
         for other in self.tabs():
             other.refresh_waiting()
+            other.show_way_out()
         self.job_finished()
-        if done and self.nothing_open():
+        if done and self.nothing_open() and not back:
             if self.overview is not None:
                 # it shows the end and counts down
                 self.overview.settle()
@@ -903,6 +920,40 @@ class MainWindow(QMainWindow):
                 self._closing_done = True
                 QTimer.singleShot(0, self.close)
         return True
+
+    def way_back(self, tab=None) -> str:
+        """The view that closing a patch leads to: the one it was opened from to be looked at,
+        or after the last patch the one that was in front before the first."""
+        origin = tab.opened_from if tab is not None else ""
+        if origin == "overview" and self.overview is None:
+            origin = ""
+        if origin:
+            return origin
+        others = [other for other in self.tabs() if other is not tab]
+        if others or self._loads or self._loader is not None or self.overview is not None:
+            return ""
+        return self._before
+
+    @property
+    def returns(self) -> bool:
+        """The window was open for something else before the first patch came."""
+        return bool(self._before)
+
+    def _go_back(self, view: str):
+        if view == "overview":
+            self.tab_bar.setCurrentIndex(self._index_of(self.overview))
+        elif view == "history":
+            self.show_history()
+        elif view == "builds":
+            self.show_builds()
+        else:
+            self.show_repos()
+
+    def _front_name(self) -> str:
+        """The view in front, nothing for the patches."""
+        if self.shows_repos():
+            return "repositories"
+        return "builds" if self.shows_builds() else "history" if self.shows_history() else ""
 
     def _continue_after(self, index: int):
         """Go on with a patch that fits, not just with the neighbor of the closed tab."""
@@ -930,7 +981,8 @@ class MainWindow(QMainWindow):
         if tab is None:
             self.close()
             return
-        if self.close_tab(tab) and not self.tab_count():
+        back = self.way_back(tab)
+        if self.close_tab(tab) and not self.tab_count() and not back:
             if self._loads or self._loader is not None:
                 return
             if self.builds.active():
@@ -1004,8 +1056,11 @@ class MainWindow(QMainWindow):
         except (PatchError, OSError) as exc:
             return str(exc).splitlines()[0]
         source = Source(patch, None, f"history::{entry.id}", f"History › {entry.patch}")
-        existing = next((t for t in self.tabs() if t.source.key == source.key), None)
-        self.select_tab(existing or self._add_tab(source))
+        tab = next((t for t in self.tabs() if t.source.key == source.key), None)
+        tab = tab or self._add_tab(source)
+        tab.opened_from = "history"
+        self.select_tab(tab)
+        tab._controls()
         return ""
 
     def undo_entry(self, entry: HistoryEntry, finished):
@@ -1046,7 +1101,7 @@ class MainWindow(QMainWindow):
 
     def changes_files(self, root) -> bool:
         """Something writes files of this repository right now. Commits and pushes do not."""
-        if self.repos.pulling(root) == "running":
+        if self.repos.pulling(root) in ("running", "pushing"):
             return True
         return (self._job is not None and self._job_vital) or any(
             tab.changes_files() and same_root(tab.target(), root) for tab in self.tabs()
@@ -1264,6 +1319,26 @@ class MainWindow(QMainWindow):
             self.select_tab(tab)
             tab.show_leak(place)
         return accepted
+
+    def ask_about_push(self, name: str, leaks, problem: str) -> bool:
+        """The same question for a push without a patch."""
+        from .dialogs import LeakDialog
+
+        dialog = LeakDialog(self, name, "push", leaks, problem)
+        self.asking = True
+        try:
+            accepted = dialog.exec() == QDialog.DialogCode.Accepted
+        finally:
+            self.asking = False
+        dialog.deleteLater()
+        return accepted
+
+    def push_ended(self, root: str):
+        """Patches of this repository may be pushed now, and work that waited goes on."""
+        for tab in self.tabs():
+            if tab._applied and same_root(tab.target(), root):
+                tab.look_outside(force=True)
+        self.job_finished()
 
     def ask_update(self, kind: str, items: list) -> tuple[str, bool]:
         """The user's choice (update, skip, retry or cancel), and whether to stop checking."""
@@ -1681,6 +1756,9 @@ class MainWindow(QMainWindow):
         elif self.shows_repos():
             self.repo_view.leave()
             QTimer.singleShot(0, self, self.repos_counted)
+        elif self.shows_builds():
+            # it asks the servers too
+            self.repos.rest()
         self.build_panels.show(None)
         self.repo_panels.show(None)
 
@@ -1697,6 +1775,11 @@ class MainWindow(QMainWindow):
         self.repo_view.opened()
         self.repos_counted()
         self._update_chrome()
+
+    def show_repo(self, root: str):
+        """One repository in the view of the repositories."""
+        self.show_repos()
+        self.repo_view.show_repo(root)
 
     def _make_repo_view(self):
         view = self.repo_view = RepositoriesView(self)
@@ -1734,7 +1817,11 @@ class MainWindow(QMainWindow):
         if self.shows_builds() and not root:
             return
         tab = self.current_tab()
-        if not root and tab is not None:
+        if not root and self.shows_repos():
+            # the one that is chosen there, if it is built at all
+            chosen = self.repo_view.chosen
+            root = chosen[0] if len(chosen) == 1 and self.builds.shown(chosen[0]) else ""
+        elif not root and tab is not None:
             root = tab.target()
         self._leave_view()
         self.stack.setCurrentWidget(self.build_view)
@@ -1756,7 +1843,11 @@ class MainWindow(QMainWindow):
                 return
             self.show_builds(root)
         elif not self.shows_builds():
+            # a key never builds something that is not on screen
+            chosen = self.repo_view.chosen if self.shows_repos() else ()
             self.show_builds()
+            if len(chosen) != 1 or path_key(chosen[0]) != path_key(self.build_view.root):
+                return
         self.build_view.build(action)
 
     def stop_build(self):
@@ -1892,6 +1983,20 @@ class MainWindow(QMainWindow):
             work, lambda result: view.status.note(*(result or ("Editor failed", "error")))
         )
 
+    def launch(self, work):
+        """Start another program without making the window wait for it."""
+
+        def attempt():
+            try:
+                work()
+            except OSError as exc:
+                logging.getLogger("flowcodr").warning("Start: %s", exc)
+                return str(exc.strerror or exc)
+            return ""
+
+        view = self.other_view() or self.build_view
+        self.build_view.run(attempt, lambda text: text and view.status.note(str(text), "warn"))
+
     def copy_build_problem(self, root: str, report: Report):
         """The errors of a build for Claude, with the patch that was applied before it."""
         from .feedback import build_message
@@ -1936,6 +2041,7 @@ class MainWindow(QMainWindow):
             key = f"settings::{next(self._tickets)}"
             source = Source(patch, notes, key, "Project settings", plain=notes, root=str(root))
             tab = self._add_tab(source)
+            tab.opened_from = "builds"
             finished("")
             self.select_tab(tab)
 
@@ -2353,7 +2459,9 @@ class MainWindow(QMainWindow):
         """The patch, with the page that says what went wrong."""
         if tab not in self.tabs():
             return
+        tab.opened_from = "overview"
         self.select_tab(tab)
+        tab._controls()
         if tab._failed in ("test", "build"):
             tab.tabs.setCurrentIndex(TAB_BUILD)
 
@@ -2390,8 +2498,12 @@ class MainWindow(QMainWindow):
     def _overview_closed(self):
         """Its Close button: done with the overview, and with the window if nothing is left."""
         last = self.nothing_open()
+        before = self._before
         if self.close_overview() and last:
-            self.close()
+            if before:
+                self._go_back(before)
+            else:
+                self.close()
 
     def _time_is_up(self):
         self._closing_done = True
@@ -2551,6 +2663,7 @@ class MainWindow(QMainWindow):
             self.builds.resume()
             if self.shows_repos():
                 self.repo_view.engine_ready(message, tone)
+            self.build_view.came_back()
 
         def failed(error):
             self._git_searched = True
@@ -2804,6 +2917,7 @@ class MainWindow(QMainWindow):
             self.ignored_secrets = self._read_ignored()
             for key, default in MORE_OPTIONS:
                 self._options[key] = values.get(key, default) is True
+            self.avatars.switch(self.option("profile_pictures"))
             if KEYS.use(values["hotkeys"]):
                 self.hotkeys_changed()
             self._apply_theme()
@@ -2939,6 +3053,7 @@ class MainWindow(QMainWindow):
             self._look_outside(force=True)
             self._recheck_updates()
             self.repos.came_back()
+            self.build_view.came_back()
 
     def _application_state(self, state):
         if state != Qt.ApplicationState.ApplicationActive:
@@ -3054,5 +3169,6 @@ class MainWindow(QMainWindow):
             job.token.cancel()
         for job in jobs:
             job.wait()
+        self.avatars.close()
         self.writer.finish()
         event.accept()

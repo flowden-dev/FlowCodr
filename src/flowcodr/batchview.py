@@ -728,7 +728,11 @@ class BatchView(QWidget):
             button.setVisible(shown)
         self.stop_button.setEnabled(not self.stopped or self._settled)
         last = not self.host.tabs()
-        self.close_button.setToolTip(f"Close {'FlowCodr' if last else 'the overview'}")
+        back = last and self.host.returns
+        self.close_button.setText(" Back" if back else " Close")
+        self.close_button.setToolTip(
+            "Back to where you were" if back else f"Close {'FlowCodr' if last else 'the overview'}"
+        )
         if self.counting:
             return
         patches, builds = self.broken
@@ -779,6 +783,9 @@ class BatchView(QWidget):
     def _start_closing(self):
         """Only if everything worked and nothing else is open."""
         wanted = self.host.option("close_after_all") and not self._kept
+        if self.host.returns:
+            # the window was open before the patches came, so it stays
+            return
         if self.over and wanted and not self.trouble and self.host.nothing_open():
             self._clock.start()
             self._timer.start()

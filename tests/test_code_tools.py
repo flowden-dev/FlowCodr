@@ -563,9 +563,13 @@ def test_the_format_is_chosen_and_kept(qtbot, window):
     tab.tools._remark_popup.close()
     tab.tools.show_remarks(tab.remarks_button)
     popup = tab.tools._list_popup
-    agents, people = popup.form_button.menu().actions()
-    assert agents.isChecked() and not people.isChecked()
-    people.trigger()
+    # the format is in sight, with a picture for each
+    assert popup.form_box.currentText() == "For agents" and popup.form_box.isVisible()
+    assert not popup.form_box.itemIcon(0).isNull() and not popup.form_box.itemIcon(1).isNull()
+    popup.form_box.setCurrentIndex(1)
+    popup.form_box.activated.emit(1)
+    assert popup.isVisible() and window.annotation_format == "readable"
+    popup.copy_button.click()
     text = QApplication.clipboard().text()
     assert text.startswith("1. hub.cpp, line 6\n") and text.endswith("   why this?\n")
     # the button and the hotkey use it from now on
@@ -578,6 +582,8 @@ def test_the_format_is_chosen_and_kept(qtbot, window):
     assert QApplication.clipboard().text() == text
     window.writer.settle()
     assert window.store.get("annotation_format") == "readable"
+    tab.tools.show_remarks(tab.remarks_button)
+    assert tab.tools._list_popup.form_box.currentText() == "For people"
 
 
 # search

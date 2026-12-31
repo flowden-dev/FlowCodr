@@ -254,6 +254,24 @@ def test_origin_wins():
     assert address_of(remotes, "abc") == "https://github.com/a/b/commit/abc"
 
 
+def test_the_server_that_has_the_commits(engine, team):
+    page = "https://github.com/a/b"
+    run(team.repo, "config", "remote.origin.url", "https://github.com/a/b.git")
+    run(team.repo, "remote", "add", "backup", "https://example.org/b.git")
+    found = look(engine, str(team.repo))
+    assert (found.page, found.server) == (page, page)
+    # nobody knows whether the commits of a branch without an upstream are there
+    run(team.repo, "switch", "-c", "idea")
+    found = look(engine, str(team.repo))
+    assert (found.page, found.server) == (page, "")
+    # another server has them
+    run(team.repo, "update-ref", "refs/remotes/backup/idea", "HEAD")
+    run(team.repo, "branch", "--set-upstream-to=backup/idea")
+    found = look(engine, str(team.repo))
+    assert found.upstream == "backup/idea"
+    assert (found.page, found.server) == (page, "")
+
+
 def test_a_pull_checks_first(engine, team):
     state, updated = commits.pull(engine, str(team.repo), None, True)
     assert state.status == "current" and updated is None

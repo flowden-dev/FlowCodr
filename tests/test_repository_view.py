@@ -1,5 +1,6 @@
 import shutil
 import time
+from datetime import date
 from pathlib import Path
 from subprocess import CalledProcessError
 
@@ -8,10 +9,12 @@ from conftest import run
 from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
 from PySide6.QtGui import QDropEvent
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu
+from test_leaks import GITHUB
 from test_update_flow import Team, text
 
-from flowcodr.commits import Commit
-from flowcodr.commitview import Head, ago, day_name, initials, with_heads
+from flowcodr.commits import WORK, Commit
+from flowcodr.commitview import Head, initials, with_heads
+from flowcodr.days import ago, day_date, day_name, full_date
 from flowcodr.repolist import RepoDelegate, Row
 from flowcodr.repopage import PAGE_CHANGES, PAGE_COMMITS
 from flowcodr.storage import Store
@@ -56,6 +59,14 @@ def settled(qtbot, window):
     view = window.repo_view
     if view is not None:
         qtbot.waitUntil(lambda: view.detail._job is None and not view._later.isActive())
+
+
+def label(button):
+    return f"{button.text()} {button.count}" if button.count else button.text()
+
+
+def numbers(view):
+    return {name: figure.number for name, figure in view.figures.items()}
 
 
 def rows(view):
@@ -131,13 +142,13 @@ def test_the_order_of_the_modes(qtbot, start, teams):
 def test_without_repositories(qtbot, start, teams, monkeypatch):
     window = start([])
     view = window.repo_view
-    assert view.stack.currentIndex() == 1 and not view.dock.isVisible()
+    assert view.stack.currentIndex() == 1 and not view.bar.isVisible()
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(teams[0].repo))
     qtbot.mouseClick(view.first_button, LEFT)
     qtbot.waitUntil(lambda: view._finding is None, timeout=WAIT)
     settled(qtbot, window)
     assert window.saved_repos() == [str(teams[0].repo)]
-    assert view.stack.currentIndex() == 0 and view.dock.isVisible()
+    assert view.stack.currentIndex() == 0 and view.bar.isVisible()
     assert view.status.label.text() == "alpha added" and subjects(view) == ["Start"]
 
 
@@ -165,8 +176,9 @@ def test_what_every_repository_is_up_to(qtbot, start, teams, tmp_path):
     assert words(view, "beta") == "1 behind 1 ahead"
     assert words(view, "gone") == "Folder missing"
     assert words(view, "gamma").startswith("1 changed")
-    assert words(view, "All repositories") == "1 update 2 problems"
-    assert view.main_button.text().split() == ["Pull", "all", "1"] and view.main_button.isEnabled()
+    assert words(view, "All repositories") == "4 repositories"
+    assert numbers(view) == {"updates": 1, "unpushed": 1, "changed": 1, "problems": 2}
+    assert label(view.main_button) == "Pull all 1" and view.main_button.isEnabled()
     # the number is only on the button of the mode while another one is in front
     assert window.repos_button.count == 0
     window.show_patches()
@@ -207,7 +219,8 @@ def test_one_repository_and_its_commit(qtbot, start, teams):
     view = window.repo_view
     click(qtbot, view, "alpha")
     assert view.chosen == [str(alpha.repo)]
-    assert [r.text for r in view.commits.rows() if isinstance(r, Head)] == ["Not pulled", "Today"]
+    heads = [r for r in view.commits.rows() if isinstance(r, Head)]
+    assert [(r.text, r.note) for r in heads] == [("Today", "Not pulled"), ("Today", "")]
     detail = view.detail
     qtbot.waitUntil(lambda: detail.details is not None, timeout=WAIT)
     assert detail.subject.text() == "Speed up the list" and detail.body.text() == "It was slow."
@@ -292,7 +305,7 @@ def test_pull_all(qtbot, start, teams):
     (beta.repo / "main.txt").write_text(text({5: "mine"}))
     window = start(teams)
     view = window.repo_view
-    assert view.main_button.text().split()[-1] == "3"
+    assert label(view.main_button) == "Pull all 3"
     qtbot.mouseClick(view.main_button, LEFT)
     assert not view.main_button.isEnabled() and view.status.working
     settled(qtbot, window)
@@ -314,8 +327,8 @@ def test_pull_the_chosen_ones(qtbot, start, teams):
     click(qtbot, view, "alpha")
     click(qtbot, view, "beta", Qt.KeyboardModifier.ControlModifier)
     assert len(view.chosen) == 2
-    assert view.main_button.text().strip() == "Pull 2 repositories"
-    assert view.all_button.text().split()[-1] == "3"
+    assert label(view.main_button) == "Pull 2" and label(view.all_button) == "Pull all 3"
+    assert view.main_button.toolTip().startswith("Pull 2 repositories")
     qtbot.keyClick(window, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
     settled(qtbot, window)
     assert [len(team.subjects()) for team in teams] == [2, 2, 1]
@@ -372,6 +385,18 @@ def test_a_pull_waits_for_a_patch(qtbot, start, teams, monkeypatch):
     window.job_finished()
     settled(qtbot, window)
     assert len(alpha.subjects()) == 2
+
+
+def test_a_pull_next_to_a_patch_that_works(qtbot, start, teams, tmp_path, monkeypatch):
+    path = tmp_path / "one.patch"
+    path.write_bytes(teams[0].patch({3: "new"}))
+    window = start([teams[0]], path)
+    tab = window.current_tab()
+    monkeypatch.setattr(tab, "_doing", "apply")
+    monkeypatch.setattr(tab, "_ticket", 4)
+    from flowcodr.repos import Pull
+
+    assert window.may_write(Pull(str(teams[0].repo)))
 
 
 def test_waiting_pulls_can_be_left_out(qtbot, start, teams, monkeypatch):
@@ -698,13 +723,15 @@ def test_the_menus_and_the_clipboard(qtbot, start, teams, monkeypatch):
     monkeypatch.setattr("flowcodr.commitview.QMenu", Menu)
     click(qtbot, view, "alpha")
     view._show_repo_menu(view.list.visualItemRect(item_of(view, "alpha")).center())
-    assert seen[-1][:2] == ["Pull", "Check now"] and seen[-1][-1].startswith("Remove")
-    view._show_options()
-    assert seen[-1][:2] == ["Check for updates", "Only apply"]
+    assert seen[-1][:3] == ["Pull", "Push", "Check now"] and seen[-1][-1].startswith("Remove")
+    assert "Open terminal" in seen[-1] and "Open in browser" not in seen[-1]
+    view._fill_options()
+    options = [action.text() for action in view.options_menu.actions()]
+    assert options[:2] == ["Check for updates", "Only apply"]
     qtbot.waitUntil(lambda: view.detail.details is not None, timeout=WAIT)
     view._show_commit_menu(view.commits.visualRect(view.commits.currentIndex()).center())
     assert seen[-1] == ["Copy commit ID\tCtrl+C", "Copy message"]
-    view.detail.copy_button.click()
+    view.detail.id_button.click()
     assert QApplication.clipboard().text() == view.detail.commit.oid
 
 
@@ -744,13 +771,15 @@ def test_times():
 
 
 def test_days_and_people():
-    from datetime import date
-
     today = date(2026, 12, 31)
     assert day_name(date(2027, 1, 1), today) == day_name(today, today) == "Today"
     assert day_name(date(2026, 12, 30), today) == "Yesterday"
     assert day_name(date(2026, 12, 28), today) == "Monday"
-    assert day_name(date(2026, 12, 24), today) == "2026-12-24"
+    assert day_name(date(2026, 12, 24), today) == "Thursday"
+    assert day_date(today, today) == "Thursday, 31 December"
+    assert day_date(date(2026, 12, 28), today) == "28 December"
+    assert day_date(date(2025, 3, 2), today) == "2 March 2025"
+    assert full_date(date(2026, 12, 1)) == "Tuesday, 1 December 2026"
     assert initials("Mara Lind") == "ML" and initials("flowden") == "F"
     assert initials("flowden-dev") == "FD" and initials("[bot]") == "?" and initials("") == "?"
 
@@ -759,9 +788,17 @@ def test_heads():
     now = int(time.time())
     new = Commit("r", "a" * 40, "A", "", now, now, "new", incoming=True)
     old = Commit("r", "b" * 40, "B", "", 1, 1, "old")
-    assert with_heads([new, old], True)[0] == Head("Not pulled")
-    assert with_heads([new, old], False)[0] == Head("Today")
+    today = date(2026, 12, 31)
+    assert with_heads([new, old], True)[0].note == "Not pulled"
+    first = with_heads([new, old], False)[0]
+    assert (first.text, first.note) == ("Today", "") and first.date
+    # commits of one repository are under their days from the start, pulled or not
+    several = [
+        Commit("r", str(i) * 40, "A", "", 0, now - i * 86400, "n", incoming=True) for i in (0, 1, 2)
+    ]
+    assert [r.note for r in with_heads(several, True) if isinstance(r, Head)] == ["Not pulled"] * 3
     assert with_heads([], True, "r")[-1].root == "r"
+    assert with_heads([], True, work=[old], today=today)[0] == Head("Not committed")
 
 
 def test_the_same_name_twice(qtbot, start, teams, tmp_path):
@@ -778,3 +815,202 @@ def test_a_row_without_updates_has_no_button():
 
     assert not RepoDelegate.pill(QRect(0, 0, 300, 48), Row("r")).isValid()
     assert not RepoDelegate.pill(QRect(0, 0, 300, 48), Row("", pull=3)).isValid()
+
+
+# the bar
+
+
+def test_a_number_shows_what_it_counts(qtbot, start, teams):
+    alpha, beta, gamma = teams
+    alpha.team_pushes(message="Speed up the list")
+    beta.user_commits()
+    (gamma.repo / "main.txt").write_text("edited")
+    window = start(teams)
+    view = window.repo_view
+    assert numbers(view) == {"updates": 1, "unpushed": 1, "changed": 1, "problems": 0}
+    assert not view.figures["problems"].isEnabled()
+
+    def shown():
+        return [r.name for i, r in enumerate(view._rows()) if not item_of(view, r.name).isHidden()]
+
+    for name, repository, commits in (
+        ("updates", "alpha", ["Speed up the list"]),
+        ("unpushed", "beta", ["Own"]),
+        ("changed", "gamma", ["1 changed file"]),
+    ):
+        view.figures[name].click()
+        assert shown() == ["All repositories", repository] and subjects(view) == commits
+        assert view.figures[name].isChecked() and words(view, "All repositories") == "1 of 3"
+    view.figures["changed"].click()
+    assert len(shown()) == 4 and "Start" in subjects(view)
+    # the last one is done, so everything is back
+    view.figures["updates"].click()
+    view.pull_all()
+    settled(qtbot, window)
+    assert view._figure == "" and len(shown()) == 4 and not view.figures["updates"].isEnabled()
+
+
+def test_changed_files_are_the_first_line(qtbot, start, teams):
+    alpha = teams[0]
+    (alpha.repo / "main.txt").write_text(text({5: "mine"}))
+    (alpha.repo / "note.txt").write_text("one\ntwo\n")
+    window = start(teams)
+    view = window.repo_view
+    click(qtbot, view, "alpha")
+    first = view.commits.rows()[1]
+    assert first.oid == WORK and first.subject == "2 changed files"
+    # the latest commit is shown until somebody asks for the changes
+    assert view.commits.current().subject == "Start"
+    qtbot.keyClick(view.commits, Qt.Key.Key_Home)
+    qtbot.keyClick(view.commits, Qt.Key.Key_Up)
+    assert view.commits.current() == first
+    detail = view.detail
+    qtbot.waitUntil(lambda: detail.details is not None, timeout=WAIT)
+    assert detail.subject.text() == "Not committed" and not detail.id_button.isVisible()
+    found = {file.path: file.counts for file in detail.details.files}
+    assert found == {"main.txt": (1, 1), "note.txt": (0, 2)}
+    view._open_changes()
+    qtbot.waitUntil(lambda: bool(view.changes.diff.rendered.right), timeout=WAIT)
+    assert view.changes.file.path == "main.txt" and len(view.changes.diff.changes) == 1
+    # another edit shows up in the file on screen
+    time.sleep(1.1)
+    (alpha.repo / "main.txt").write_text(text({5: "mine", 30: "more"}))
+    window.repos.look([str(alpha.repo)])
+    qtbot.waitUntil(lambda: len(view.changes.diff.changes) == 2, timeout=WAIT)
+    run(alpha.repo, "checkout", "--", "main.txt")
+    window.repos.look([str(alpha.repo)])
+    qtbot.waitUntil(lambda: view.pages.currentIndex() == PAGE_COMMITS, timeout=WAIT)
+    settled(qtbot, window)
+    assert view.changes.file is None
+
+
+def test_push_with_the_secret_check(qtbot, start, teams, monkeypatch):
+    alpha, beta, _ = teams
+    alpha.user_commits()
+    beta.user_commits()
+    beta.team_pushes()
+    window = start(teams)
+    view = window.repo_view
+    assert not view.push_button.isEnabled()
+    click(qtbot, view, "beta")
+    assert not view.push_button.isEnabled() and "merged" in view.push_button.toolTip()
+    click(qtbot, view, "alpha")
+    assert label(view.push_button) == "Push 1" and view.push_button.isEnabled()
+    checked = []
+    real = window.engine.leaks_in_push
+    monkeypatch.setattr(window.engine, "leaks_in_push", lambda *a: checked.append(a[0]) or real(*a))
+    qtbot.mouseClick(view.push_button, LEFT)
+    settled(qtbot, window)
+    assert checked == [Path(alpha.repo)]
+    assert view.status.label.text() == "alpha pushed, 1 commit" and view.status.tone == "ok"
+    run(alpha.mate, "pull", "-q")
+    assert run(alpha.mate, "log", "-1", "--format=%s").strip() == b"Own"
+    assert not view.push_button.isEnabled() and numbers(view)["unpushed"] == 1
+
+
+def test_a_secret_is_not_pushed(qtbot, start, teams, monkeypatch):
+    alpha = teams[0]
+    (alpha.repo / "keys.txt").write_text(f"token = {GITHUB}\n")
+    run(alpha.repo, "add", ".")
+    run(alpha.repo, "commit", "-qm", "Keys")
+    window = start(teams)
+    view = window.repo_view
+    asked = []
+    answer = [False]
+    monkeypatch.setattr(window, "ask_about_push", lambda *a: asked.append(a) or answer[0])
+    click(qtbot, view, "alpha")
+    view.push()
+    settled(qtbot, window)
+    assert asked[0][0] == "alpha" and len(asked[0][1]) == 1
+    assert view.status.label.text() == "alpha not pushed" and view.push_button.isEnabled()
+    before = run(alpha.server, "log", "-1", "--format=%s", "main").strip()
+    assert before == b"Start"
+    # the server is away, and the reason is above the commits
+    answer[0] = True
+    alpha.goes_offline()
+    view.push()
+    settled(qtbot, window)
+    assert view.status.tone == "error" and "Push failed" in view.problem.text()
+
+
+def test_the_day_stays_in_sight(qtbot, start, teams):
+    window = start([teams[0]])
+    view = window.repo_view
+    now = int(time.time())
+    commits = [
+        Commit("r", f"{i:040}", "A", "", 0, now - (i // 20) * 86400, f"n{i}") for i in range(60)
+    ]
+    view.commits.show_rows(with_heads(commits, True), False)
+    bar = view.commits.verticalScrollBar()
+    assert view.commits.pinned() is None
+    bar.setValue(10 * view.commits.LINE)
+    assert view.commits.pinned().text == "Today"
+    bar.setValue(30 * view.commits.LINE)
+    assert view.commits.pinned().text == "Yesterday"
+    # the arrow keys never put a commit below the line of its day
+    view.commits.setCurrentIndex(view.commits.model().index(31))
+    view.commits.setCurrentIndex(view.commits.model().index(28))
+    rect = view.commits.visualRect(view.commits.currentIndex())
+    assert rect.top() >= view.commits.LINE
+    day = date.fromtimestamp(now - 2 * 86400)
+    assert view.commits.show_day(day) and view.commits.current().subject == "n40"
+    assert not view.commits.show_day(date(2001, 1, 1))
+    view.commits.grab()
+
+
+def test_after_midnight(qtbot, start, teams, monkeypatch):
+    window = start([teams[0]])
+    view = window.repo_view
+    assert view.commits.rows()[0].text == "Today"
+
+    class Tomorrow(date):
+        @classmethod
+        def today(cls):
+            return date.fromordinal(date.today().toordinal() + 1)
+
+    monkeypatch.setattr("flowcodr.repopage.date", Tomorrow)
+    view._tick()
+    assert view.commits.rows()[0].text == "Yesterday"
+
+
+def test_the_activity(qtbot, start, teams):
+    window = start(teams)
+    view = window.repo_view
+    # the same commit in several clones counts once
+    total = len(subjects(view))
+    assert view.activity.counts[-1] == sum(view.activity.counts) == total
+    assert view.activity.words(13).startswith(f"{total} commit")
+    click(qtbot, view, "alpha")
+    assert view.activity.counts[-1] == 1
+    view.commits.clearSelection()
+    place = QPoint(8 + 13 * view.activity.STEP + 3, 20)
+    qtbot.mouseClick(view.activity, LEFT, pos=place)
+    assert view.commits.current().subject == "Start" and view.commits.hasFocus()
+
+
+def test_a_narrow_window_keeps_the_actions(qtbot, start, teams):
+    window = start(teams)
+    view = window.repo_view
+    click(qtbot, view, "alpha")
+    window.resize(window.minimumWidth(), 700)
+    qtbot.wait(50)
+    assert view.main_button.isVisible() and view.push_button.isVisible()
+    shown = [part for part in view.bar._parts if part.isVisible()]
+    assert max(part.geometry().right() for part in shown) <= view.bar.width()
+    ends = [(part.x(), part.geometry().right()) for part in shown]
+    assert all(left[1] < right[0] for left, right in zip(ends, ends[1:], strict=False))
+
+
+def test_a_new_tag_of_the_commit_on_screen(qtbot, teams, start):
+    alpha = teams[0]
+    window = start([alpha])
+    view = window.repo_view
+    qtbot.waitUntil(lambda: view.detail.details is not None, timeout=WAIT)
+    assert view.detail.tags.isHidden()
+    for name in ("v1.0.0", "a-very-long-name-of-a-release-candidate"):
+        run(alpha.repo, "tag", name)
+    view.repos.refresh()
+    settled(qtbot, window)
+    qtbot.waitUntil(lambda: not view.detail.tags.isHidden(), timeout=WAIT)
+    assert view.detail.tags.text().endswith("+1")
+    assert "v1.0.0" in view.detail.tags.toolTip().split("\n")

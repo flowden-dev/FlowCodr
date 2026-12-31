@@ -30,8 +30,10 @@ flowchart LR
 | `storage`, `integration`, `desktop`, `visualstudio` | Settings and history, Explorer menu, editors, a running Visual Studio |
 | `diff`, `lines`, `comparison`, `markdown`, `helpers` | Aligned lines, their compact form, colors, formatted Markdown, helper processes |
 | `search`, `glide` | Matches in the files of a patch, where to scroll for the next changes |
-| `cancel`, `schedule`, `keys`, `keyboard`, `util` | Cancelling, which jobs may run together, hotkeys and the keyboard they fit |
+| `cancel`, `schedule`, `keys`, `keyboard`, `days`, `util` | Cancelling, which jobs may run together, hotkeys and the keyboard they fit, names of days and times |
 | `theme`, `appearance`, `icons` | Colors of both themes, the choice of the system, SVG icons |
+| `actionbar`, `repomenu` | The bar at the top of a view, the places a repository leads to |
+| `avatars` | Profile pictures from GitHub |
 | `widgets`, `overview`, `formatted`, `pictureview`, `hover`, `inspector`, `popups`, `components`, `hints` | Parts of the window, tooltips with their hotkey |
 | `review`, `codetools`, `sidepanel` | One patch tab, the place of a side panel |
 | `batchview` | The tab of Patch all |
@@ -52,6 +54,10 @@ The first twelve rows, `search`, `glide` and the row with `cancel` import no Qt 
 ## Views
 
 `MainWindow.stack` holds the patch tabs, the overview of Patch all, `RepositoriesView`, `BuildView` and `HistoryView`. `other_view()` is the one that is in front of the patches, and `shown_tab()` is `None` then, so a hotkey for a patch never reaches one that nobody sees. The history reads everything again each time it opens.
+
+`ActionBar` holds the buttons and the numbers of a view. `spare` names the parts that a narrow window loses first. A number is a filter: `Row.marks` says which numbers count a repository.
+
+`way_back` decides what closing a patch leads to. `ReviewTab.opened_from` is the view that opened it to be looked at. `_before` is the view that was in front when the first patch came, and it counts for the last one. Without both, the last patch closes the window.
 
 ## Side panels
 
@@ -79,7 +85,11 @@ Nothing of this runs while another view is in front. What would have been read t
 
 Incoming commits are listed before they are pulled: the check downloads their objects without moving a ref, and `git log` starts at the commit the server named.
 
-A `Pull` answers the questions of `schedule.may_start` like a patch tab, so both wait for each other. `commits.pull` checks again unless the last answer is young, then runs `updates.update`.
+A `Pull` answers the questions of `schedule.may_start` like a patch tab, so both wait for each other. `commits.pull` checks again unless the last answer is young, then runs `updates.update`. A `Push` first runs `Engine.leaks_in_push`, and then sends the commit that was searched.
+
+Changed files are a `Commit` with the ID `WORK`. `commits.details` and `commits.comparison` compare them with the last commit, so the pages need nothing of their own for them.
+
+`Avatars` keeps the pictures in the folder `people` for a week. GitHub also answers for an address nobody has, so that answer is asked for once and everybody who gets the same one keeps the initials. The downloads run in a thread of their own that ends with the program, because a download cannot be stopped.
 
 The rows only change their place when a round is through and the mouse is not over them.
 
@@ -114,6 +124,10 @@ Reads are cancelled when a tab closes. Writes are never cancelled, and the windo
 `Builds` is a queue that runs one build at a time, because each may use most of the memory. A `Setup` per repository is saved in the setting `builds`. Without one, `Builds.plan` has a proposal, which is the release build of the first solution that is no example and no library.
 
 Every step has its own modes: `BUILD` for the button, `TEST` and `LATER` around a patch, and both again for a quick apply. `Setup.wanted` and `Builds.wants` resolve what is left open, from the quick apply to one patch to the settings `auto_test` and `auto_later`.
+
+A report has the commit it was built from. `commits.written_since` looks at the time of every file that is changed or differs between that commit and the current one, so a commit of files that were built before is not newer. `Builds.newer` has the result.
+
+`BuildView.build_all` starts every build of the view. Repositories that want new commits first wait in `_pull_first` until `Repos.pulled`.
 
 A Python project is a `Solution` whose modes are its steps. `PythonBuilder` replaces the parts of `Builder` that are about MSBuild. Copy, memory limit, queue, reports and pages are the same.
 

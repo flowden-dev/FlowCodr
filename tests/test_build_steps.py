@@ -167,7 +167,9 @@ def test_the_page_after_a_build_shows_what_matters(qtbot, place):  # noqa: F811
     view.pages.setCurrentIndex(PAGE_OUTPUT)
     view.build()
     qtbot.waitUntil(lambda: window.idle(), timeout=WAIT)
-    assert view._shown_report.ok and view.pages.currentIndex() == PAGE_PROBLEMS
+    # warnings are counted on their page, and nothing is in the way of the output
+    assert view._shown_report.ok and view.pages.currentIndex() == PAGE_OUTPUT
+    assert view.pages.tabText(PAGE_PROBLEMS) == "Problems  1"
     # somebody who changes settings meanwhile is not interrupted
     (repo / SESSION).write_text("// TAKE_TIME(1)\nint Run() { return 0; }\n")
     view.build()
@@ -241,7 +243,7 @@ def test_every_setting_of_a_project_can_be_edited(qtbot, place, monkeypatch):  #
     qtbot.keyClick(field, Qt.Key.Key_Return)
     qtbot.waitUntil(lambda: page.changes() == 1, timeout=WAIT)
     assert page.current_file().value(setting, page.mode.currentData()).text == "4194304"
-    assert view.main_button.text().strip() == "Review 1 change"
+    assert view.review_button.text().strip() == "Review 1 change"
     assert SETTINGS["Link/StackReserveSize"].label in page.message()
 
 
@@ -261,7 +263,8 @@ def test_python_repositories_have_their_own_group(qtbot, place):  # noqa: F811
     window.show_builds(str(tool))
     view = ready(qtbot, window)
     assert names(view) == ["engine", "Python", "tool"]
-    assert view.main_button.text().strip() == "Run Syntax"
+    assert view.main_button.text() == "Run" and view.modes.currentText() == "Syntax"
+    assert not view.rebuild_button.isVisible() and not view.run_button.isVisible()
     assert not view.pages.isTabVisible(PAGE_PROJECT)
     window.show_page(PAGE_SETUP)
     page = view.setup_page
@@ -275,7 +278,7 @@ def test_python_repositories_have_their_own_group(qtbot, place):  # noqa: F811
     page.solution.activated.emit(page.solution.currentIndex())
     ready(qtbot, window)
     assert window.builds.setup(tool).solution == "examples/app.sln"
-    assert view.pages.isTabVisible(PAGE_PROJECT) and page.modes.currentText() == "Release x64"
+    assert view.pages.isTabVisible(PAGE_PROJECT) and view.modes.currentText() == "Release x64"
 
 
 def test_repositories_leave_the_list_and_come_back(qtbot, place):  # noqa: F811
@@ -284,9 +287,13 @@ def test_repositories_leave_the_list_and_come_back(qtbot, place):  # noqa: F811
     window.show_builds(str(alpha))
     view = ready(qtbot, window)
     assert names(view) == ["alpha", "beta"] and not view.more_button.isVisible()
-    view._hide(str(alpha))
+    view.remove([str(alpha)])
     assert names(view) == ["beta"] and view.root == str(beta)
     assert not window.builds.tests(alpha) and view._left_out() == [str(alpha)]
+    view.status.action.click()
+    assert names(view) == ["alpha", "beta"] and view.root == str(alpha)
+    qtbot.keyClick(view.list, Qt.Key.Key_Delete)
+    assert names(view) == ["beta"]
     view._add(str(alpha))
     assert names(view) == ["alpha", "beta"] and window.builds.tests(alpha)
 

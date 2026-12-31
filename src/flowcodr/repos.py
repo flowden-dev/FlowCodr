@@ -61,6 +61,8 @@ class Pull:
     else writes to the repository meanwhile."""
 
     _doing = "pull"
+    # patches have their turn by number, and a pull waits for whatever runs
+    _ticket = 0
 
     def __init__(self, root: str):
         self.root = root
@@ -79,6 +81,31 @@ class Pull:
         return False
 
 
+@dataclass(frozen=True)
+class Pushed:
+    """How a push ended."""
+
+    root: str
+    commits: int = 0
+    problem: str = ""
+    # nobody answered the question about a possible secret with yes
+    cancelled: bool = False
+
+
+class Push(Pull):
+    """First the secret check, which only reads, and then the push of the commit it looked at."""
+
+    _doing = "push"
+
+    def __init__(self, root: str, branch: str, commits: int):
+        super().__init__(root)
+        self.branch, self.commits = branch, commits
+        self.checked: str | None = None
+
+    def job_scope(self) -> tuple[str, str] | None:
+        return ("write" if self.checked is not None else "read", self.root) if self.job else None
+
+
 class Repos(QObject):
     # the facts of one repository are new
     changed = Signal(str)
@@ -88,6 +115,10 @@ class Repos(QObject):
     settled = Signal()
     # every pull is through, with a list of Pulled
     pulled = Signal(list)
+    # pulls that never began, with their repositories
+    dropped = Signal(list)
+    # a push is over, with its Pushed
+    pushed = Signal(object)
 
     def __init__(self, window):
         super().__init__(window)
@@ -108,6 +139,7 @@ class Repos(QObject):
         self._waiting: dict[str, str] = {}
         self._pulls: dict[str, Pull] = {}
         self._results: list[Pulled] = []
+        self._pushes: dict[str, Push] = {}
         # shown until the repository is checked again
         self.outcomes: dict[str, Pulled] = {}
         self._seen = self._read_seen()
@@ -147,7 +179,7 @@ class Repos(QObject):
     def can_pull(self, root) -> bool:
         """Whether a pull would bring something and nothing speaks against it yet."""
         state = self.state_of(root)
-        if path_key(root) in self._pulls or path_key(root) in self._waiting:
+        if self.pulling(root):
             return False
         if state is not None and state.status in ("diverged", "untracked"):
             return False
@@ -156,13 +188,22 @@ class Repos(QObject):
             return False
         return bool(self.behind(root)) and not self.ahead(root)
 
+    def can_push(self, root) -> bool:
+        """Whether there are commits the server gets without a merge."""
+        found = self.look_of(root)
+        if found is None or found.problem or found.unfinished or self.pulling(root):
+            return False
+        return bool(found.upstream and self.ahead(root)) and not self.behind(root)
+
     def checking(self, root) -> bool:
         key = path_key(root)
         return key in self._to_check or key in self._checking
 
     def pulling(self, root) -> str:
-        """`running`, `waiting` or nothing."""
+        """`running`, `waiting`, `pushing` or nothing."""
         key = path_key(root)
+        if key in self._pushes:
+            return "pushing"
         return "running" if key in self._pulls else "waiting" if key in self._waiting else ""
 
     def progress(self) -> tuple[int, int]:
@@ -179,10 +220,11 @@ class Repos(QObject):
         return bool(self._to_look)
 
     def pulls_running(self) -> bool:
-        return bool(self._pulls or self._waiting)
+        """Pulls and pushes. Until they are through the window stays open."""
+        return bool(self._pulls or self._waiting or self._pushes)
 
     def writers(self) -> list[Pull]:
-        return list(self._pulls.values())
+        return [*self._pulls.values(), *self._pushes.values()]
 
     # rounds
 
@@ -435,7 +477,7 @@ class Repos(QObject):
         """Bring branches forward, a few at a time. What does not work is reported at the end."""
         for root in roots:
             key = path_key(root)
-            if key not in self._pulls and key not in self._waiting:
+            if not self.pulling(root):
                 self._waiting[key] = str(root)
                 self.outcomes.pop(key, None)
                 self.changed.emit(str(root))
@@ -447,6 +489,8 @@ class Repos(QObject):
         self._waiting.clear()
         for root in gone:
             self.changed.emit(root)
+        if gone:
+            self.dropped.emit(gone)
         self._pulls_through()
 
     def _may_pull(self, pull: Pull) -> bool:
@@ -456,6 +500,9 @@ class Repos(QObject):
         return host.may_write(pull)
 
     def pull_on(self):
+        for push in list(self._pushes.values()):
+            if push.job is None and push.checked is not None and self._may_pull(push):
+                self._send(push)
         for key, root in list(self._waiting.items()):
             if len(self._pulls) >= PULL_LANES:
                 return
@@ -506,6 +553,75 @@ class Repos(QObject):
         if not self._pulls and not self._waiting and self._results:
             results, self._results = self._results, []
             self.pulled.emit(results)
+
+    # pushes
+
+    def push(self, roots):
+        """Send commits to the server. Each repository goes through the secret check first."""
+        for root in roots:
+            found = self.look_of(root)
+            if self.can_push(root):
+                running = Push(str(root), found.branch, found.ahead)
+                self._pushes[path_key(root)] = running
+                self.changed.emit(str(root))
+                self._check_push(running)
+
+    def _check_push(self, running: Push):
+        engine, root = self.host.engine, Path(running.root)
+        if not self.host.option("check_secrets"):
+            self._push_checked(running, "")
+            return
+        ignored = frozenset(self.host.ignored_secrets)
+        job = running.job = Job(lambda: engine.leaks_in_push(root, running.branch, ignored), self)
+
+        def finished():
+            job.deleteLater()
+            running.job = None
+            if job.abandoned:
+                return
+            checked, leaks = job.value or ("", ())
+            problem = ""
+            if job.error is not None:
+                log.warning("Secret check of %s: %s", root, job.error)
+                problem = str(job.error).splitlines()[0]
+            if leaks or problem:
+                name = root.name
+                if not self.host.ask_about_push(name, leaks, problem):
+                    self._push_ended(running, Pushed(running.root, cancelled=True))
+                    return
+            self._push_checked(running, checked)
+
+        job.finished.connect(finished)
+        job.start()
+
+    def _push_checked(self, running: Push, checked: str):
+        running.checked = checked
+        self.pull_on()
+
+    def _send(self, running: Push):
+        engine, root = self.host.engine, Path(running.root)
+        job = running.job = Job(
+            lambda: engine.push(root, running.branch, running.checked or ""), self
+        )
+
+        def finished():
+            job.deleteLater()
+            running.job = None
+            problem = ""
+            if job.error is not None:
+                log.warning("Push of %s: %s", root, job.error)
+                problem = str(job.error).splitlines()[0]
+            self._push_ended(running, Pushed(running.root, running.commits, problem))
+            self.host.push_ended(running.root)
+
+        job.finished.connect(finished)
+        job.start()
+
+    def _push_ended(self, running: Push, result: Pushed):
+        del self._pushes[path_key(running.root)]
+        self.look([running.root])
+        self.changed.emit(running.root)
+        self.pushed.emit(result)
 
     # adding
 
