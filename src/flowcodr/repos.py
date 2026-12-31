@@ -206,6 +206,11 @@ class Repos(QObject):
             return "pushing"
         return "running" if key in self._pulls else "waiting" if key in self._waiting else ""
 
+    def doing(self, *what: str) -> int:
+        """How many repositories are pulled, wait for that or are pushed."""
+        known = {"running": self._pulls, "waiting": self._waiting, "pushing": self._pushes}
+        return sum(len(known[name]) for name in what)
+
     def progress(self) -> tuple[int, int]:
         """Checked repositories of this round, and all of them."""
         left = len(self._to_check) + len(self._checking)
@@ -256,9 +261,18 @@ class Repos(QObject):
     def look(self, roots):
         if self.host.engine is None:
             return
-        for root in roots:
+        for root in self._in_turn(roots):
             self._to_look[path_key(root)] = str(root)
         self._look_on()
+
+    def _in_turn(self, roots) -> list:
+        """What is on screen first, then the favorites, and the rest behind them."""
+        projects = self.host.projects
+        return sorted(roots, key=lambda r: (not projects.shows(r), not projects.is_favorite(r)))
+
+    def _paced(self, seconds: float, each: float) -> float:
+        """Hundreds of repositories take a while, so they are asked less often."""
+        return max(seconds, each * len(self.host.saved_repos()))
 
     def look_back(self, root):
         """Read older commits of one repository too."""
@@ -302,7 +316,7 @@ class Repos(QObject):
 
     def _take(self, key: str, root: str, found: Look):
         before = self._looks.get(key)
-        if key not in map(path_key, self.host.saved_repos()):
+        if not self.host.is_saved(root):
             return
         self._looks[key] = found
         if key not in self._seen and found.tips:
@@ -320,7 +334,7 @@ class Repos(QObject):
             return
         roots = list(roots)
         self._prompts = {path_key(root) for root in roots} if asked and len(roots) == 1 else set()
-        for root in roots:
+        for root in self._in_turn(roots):
             key = path_key(root)
             if self.checking(root) or (not asked and not self._due(root)):
                 continue
@@ -332,11 +346,11 @@ class Repos(QObject):
         self._check_on()
         self._end_round()
 
-    def _due(self, root, age: float = RETURN) -> bool:
+    def _due(self, root, age: float = 0.0) -> bool:
         if not self.host.checks_updates(root):
             return False
         when, key = self.host.update_age(root), path_key(root)
-        if when is None or when > age:
+        if when is None or when > (age or self._paced(RETURN, 0.5)):
             return True
         # the branch moved, unless that is just being read
         return self.state_of(root) is None and not (key in self._looking or key in self._to_look)
@@ -404,7 +418,8 @@ class Repos(QObject):
             if job.value:
                 self.look(job.value)
             roots = self.host.saved_repos()
-            self.check([root for root in roots if self._due(root, RECHECK)])
+            age = self._paced(RECHECK, 4.0)
+            self.check([root for root in roots if self._due(root, age)])
 
         job.finished.connect(finished)
         job.start()
@@ -414,7 +429,8 @@ class Repos(QObject):
         if not self.active:
             return
         missed, self._missed = list(self._missed.values()), {}
-        if self._read_all is None or time.monotonic() - self._read_all > FRESH:
+        fresh = self._paced(FRESH, 0.4)
+        if self._read_all is None or time.monotonic() - self._read_all > fresh:
             self.refresh()
             return
         self._round_open = True

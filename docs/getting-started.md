@@ -8,7 +8,7 @@ Close FlowCodr and run `Setup-Windows.cmd`. It needs no administrator rights. Se
 
 ### Repositories
 
-Click **Add repositories** and choose a repository, or a folder with several. From then on, FlowCodr finds the right one when you open a patch, and shows what is new in all of them.
+Click **Add repositories** and choose a repository, or a folder with several. From then on, FlowCodr finds the right one when you open a patch, and shows what is new in all of them. With many of them, [favorites and projects](user-guide.md#favorites-and-projects) keep the list short.
 
 ### What one click does
 
@@ -70,6 +70,7 @@ In a hurry, click the yellow **Patch all** and press <kbd>Enter</kbd>. Every ope
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Test the patch, or build |
 | <kbd>Alt</kbd>+<kbd>A</kbd> | Repositories |
 | <kbd>Alt</kbd>+<kbd>Q</kbd> <kbd>W</kbd> <kbd>E</kbd> | Patches, builds, history |
+| <kbd>Alt</kbd>+<kbd>F</kbd> | Favorite |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | The main button |
 
 **Settings**, **Hotkeys** has all of them and changes them. The [user guide](user-guide.md) covers the rest.

@@ -12,6 +12,7 @@ from .theme import C, shown
 
 _FILE = "M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z M14 3v5h5"
 _FOLDER = "M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"
+_STAR = "M12 3.6l2.6 5.27 5.8.85-4.2 4.1.99 5.78L12 16.87 6.81 19.6l.99-5.78-4.2-4.1 5.8-.85z"
 _CIRCLE = "M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18z"
 _BUBBLE = "M5 4.5h14a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-7L7.5 20v-3.5H5A1.5 1.5 0 0 1 3.5 15V6A1.5 1.5 0 0 1 5 4.5z"
 
@@ -53,6 +54,7 @@ PATHS: dict[str, tuple[str, ...]] = {
         "M15.5 2.5h-6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-8z M15 2.8V8h5.2",
         "M3.5 7.5v12a2 2 0 0 0 2 2h10",
     ),
+    "sort": ("M7 4v16 M3.5 16.5 7 20l3.5-3.5 M17 20V4 M13.5 7.5 17 4l3.5 3.5",),
     "sliders": (
         "M4 6.5h8 M17.5 6.5H20 M4 12h2.5 M11 12h9 M4 17.5h10 M18.5 17.5H20",
         "M14.75 4.25a2.25 2.25 0 1 0 0 4.5a2.25 2.25 0 1 0 0-4.5z",
@@ -278,6 +280,10 @@ PATHS: dict[str, tuple[str, ...]] = {
         "a2 2 0 0 0 0-2.8l-7-7a2 2 0 0 0-1.4-.6z",
         "M8 8h.01",
     ),
+    "star": (_STAR,),
+    "star-full": (_STAR,),
+    "disc": ("M12 6.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11z",),
+    "disc-full": ("M12 6.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 1 0 0-11z",),
     "outdated": (_CIRCLE, "M12 7v5.25l3.25 2"),
     "todo": (
         "M3.75 6.25 5.25 7.75 8 4.75 M3.75 12.25l1.5 1.5 2.75-3 M3.75 18.25l1.5 1.5 2.75-3",
@@ -320,9 +326,12 @@ def tone_color(tone: str) -> str:
 @lru_cache(maxsize=512)
 def svg(name: str, color: str, width: float = 1.75) -> bytes:
     paths = "".join(f'<path d="{d}"/>' for d in PATHS[name])
+    fill, line = (color if name.endswith("-full") else "none"), color
+    if name == "star-full":
+        line = C.STAR_LINE
     return (
-        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
-        f'stroke="{color}" stroke-width="{width}" stroke-linecap="round" '
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="{fill}" '
+        f'stroke="{line}" stroke-width="{width}" stroke-linecap="round" '
         f'stroke-linejoin="round">{paths}</svg>'
     ).encode()
 

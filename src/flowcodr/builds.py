@@ -14,7 +14,7 @@ from pathlib import Path, PurePosixPath
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from . import testcopy
-from .builder import builder_for, open_solution, proposed, reports
+from .builder import builder_for, last_report, open_solution, proposed
 from .buildmodel import BUILD, LATER, TEST, Options, Order, Report, Setup, State
 from .commits import written_since
 from .jobs import Job
@@ -321,8 +321,7 @@ class Builds(QObject):
         """The last build of the real folder, also from an earlier start of the app."""
         key = path_key(root)
         if key not in self._reports:
-            found = [r for r in reports(self.logs, root) if not r.test]
-            self._reports[key] = found[0] if found else None
+            self._reports[key] = last_report(self.logs, root)
         return self._reports[key]
 
     def outdated(self, root) -> bool:

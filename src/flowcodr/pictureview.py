@@ -42,7 +42,9 @@ def draw_svg(content: bytes) -> tuple[int, int, int, int, bytes]:
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
     renderer.render(painter, QRectF(0, 0, columns, rows))
     painter.end()
-    pixels = bytes(image.convertToFormat(QImage.Format.Format_RGBA8888).constBits())
+    # the bits belong to the picture, and without a name it is gone before they are copied
+    plain = image.convertToFormat(QImage.Format.Format_RGBA8888)
+    pixels = bytes(plain.constBits())
     return size.width(), size.height(), columns, rows, pixels
 
 

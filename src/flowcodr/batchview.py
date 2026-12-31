@@ -23,7 +23,15 @@ from PySide6.QtWidgets import (
 from . import icons
 from .buildmodel import Mode
 from .buildpage import length, progress_words, state_words
-from .components import ElidedLabel, IconLabel, StatusBanner, StepTrack, brief, rule
+from .components import (
+    ElidedLabel,
+    IconLabel,
+    ProjectDots,
+    StatusBanner,
+    StepTrack,
+    brief,
+    rule,
+)
 from .storage import path_key
 from .theme import C
 
@@ -229,7 +237,12 @@ class Row(QWidget):
         self.line.setObjectName("batchLine")
         self.line.setTextFormat(Qt.TextFormat.PlainText)
         words.addWidget(self.name)
-        words.addWidget(self.line)
+        self.dots = ProjectDots()
+        below = QHBoxLayout()
+        below.setSpacing(4)
+        below.addWidget(self.dots)
+        below.addWidget(self.line, 1)
+        words.addLayout(below)
         words.addStretch()
         line.addLayout(words, 1)
         line.addWidget(track)
@@ -485,6 +498,7 @@ class BatchView(QWidget):
         track.set_names(self.names)
         entry.row = Row(entry, track)
         entry.row.opened.connect(self._open)
+        self._show_projects(entry)
         self.entries.append(entry)
         self.patch_rows.addWidget(entry.row)
         return entry
@@ -493,10 +507,19 @@ class BatchView(QWidget):
         entry = Entry(Path(root).name, root=root, note="Waiting")
         entry.row = Row(entry, StepTrack())
         entry.row.opened.connect(self._open)
+        self._show_projects(entry)
         self.builds[path_key(root)] = entry
         self.build_rows.addWidget(entry.row)
         self.build_heading.show()
         return entry
+
+    def _show_projects(self, entry: Entry):
+        found = self.host.projects.of(entry.root) if entry.root else ()
+        entry.row.dots.show_projects(found)
+
+    def projects_changed(self):
+        for entry in (*self.entries, *self.builds.values()):
+            self._show_projects(entry)
 
     def finished(self, message: str):
         """The last patch is through. Builds may still run."""

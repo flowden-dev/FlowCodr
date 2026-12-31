@@ -59,6 +59,8 @@ class C:
     YELLOW = "#ffd84a"
     YELLOW_OVER = "#ffe278"
     ON_YELLOW = "#05222b"
+    # around the star of a favorite, so that it is seen on white too
+    STAR_LINE = "#ffd84a"
     VIOLET = "#c792ea"
     REMOVED = "#ff7088"
     REMOVED_SOFT = "#45222a"
@@ -105,6 +107,7 @@ LIGHT = DARK | {
     "AMBER_SOFT_OVER": "#f7e2ba",
     "YELLOW": "#ffd23a",
     "YELLOW_OVER": "#ffdd66",
+    "STAR_LINE": "#b17c00",
     "VIOLET": "#7a3bb0",
     "REMOVED": "#b3223f",
     "REMOVED_SOFT": "#f8dde2",
@@ -128,6 +131,30 @@ _LIGHT_CODE = {
     "#b9b9be": "#55555a",
     "#c9c9ce": "#45454a",
     "#8fc7ff": "#1f5fa8",
+}
+# for projects, in the order they are given away: about the same brightness, and apart from the
+# accent and the colors of a state. The dark one and the light one
+PROJECT_COLORS = {
+    "#5b9dff": "#1b57b5",
+    "#b48bf2": "#7a3bb0",
+    "#ff8fc7": "#a8286a",
+    "#a5c255": "#4d6400",
+    "#e18c5f": "#97450e",
+    "#d57cce": "#91388b",
+    "#9195e7": "#5453a4",
+    "#5fb7a5": "#006958",
+    "#c3af86": "#6e5b32",
+    "#db8a99": "#914455",
+    "#86b990": "#336640",
+    "#bca9e0": "#665487",
+    "#88bfe6": "#296287",
+    "#c69889": "#7e5344",
+    "#9ba6b1": "#545d68",
+    "#e3a8d5": "#814b76",
+    "#96984b": "#5f5f00",
+    "#a57ee6": "#7243b1",
+    "#ba90a7": "#795067",
+    "#4d9ebc": "#006481",
 }
 THEMES = ("system", "dark", "light")
 _theme = "dark"
@@ -161,19 +188,32 @@ def contrast(a: str, b: str) -> float:
 
 
 @lru_cache(maxsize=512)
+def mixed(color: str, ground: str, part: float) -> str:
+    """A color over another one, as if it let some of it through."""
+    pairs = ((int(color[i : i + 2], 16), int(ground[i : i + 2], 16)) for i in (1, 3, 5))
+    return "#" + "".join(f"{round(a * part + b * (1 - part)):02x}" for a, b in pairs)
+
+
+def _light(color: str) -> str:
+    parts = [int(color[i : i + 2], 16) for i in (1, 3, 5)]
+    while contrast("#{:02x}{:02x}{:02x}".format(*parts), LIGHT["CODE"]) < 4.5:
+        parts = [int(part * 0.94) for part in parts]
+    return "#{:02x}{:02x}{:02x}".format(*parts)
+
+
+@lru_cache(maxsize=512)
 def shown(color: str) -> str:
     """The color of the theme in use for a color of the dark theme."""
     if _theme == "dark" or not re.fullmatch("#[0-9a-f]{6}", color):
         return color
     if color in _LIGHT_CODE:
         return _LIGHT_CODE[color]
+    if color in PROJECT_COLORS:
+        return PROJECT_COLORS[color]
     role = next((role for role, value in DARK.items() if value == color), None)
     if role:
         return LIGHT[role]
-    parts = [int(color[i : i + 2], 16) for i in (1, 3, 5)]
-    while contrast("#{:02x}{:02x}{:02x}".format(*parts), LIGHT["CODE"]) < 4.5:
-        parts = [int(part * 0.94) for part in parts]
-    return "#{:02x}{:02x}{:02x}".format(*parts)
+    return _light(color)
 
 
 _COLOR = re.compile(r"""((?:bg)?color(?:=["']|:\s*))(#[0-9a-f]{6})""")
@@ -411,7 +451,7 @@ QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 
 QCheckBox {{ spacing: 8px; background: transparent; }}
-QCheckBox::indicator, QTreeWidget#repoChoices::indicator {{ width: 14px; height: 14px; border: 1px solid {C.OUTLINE}; border-radius: 3px; background: transparent; }}
+QCheckBox::indicator, QTreeWidget#repoChoices::indicator {{ width: 14px; height: 14px; border: 1px solid {C.OUTLINE}; border-radius: 8px; background: transparent; }}
 QCheckBox::indicator:hover {{ border-color: {C.SIGNAL}; }}
 QCheckBox::indicator:checked, QTreeWidget#repoChoices::indicator:checked {{ background: {C.SIGNAL}; border-color: {C.SIGNAL}; image: url("{_asset("check.svg")}"); }}
 QCheckBox::indicator:disabled {{ border-color: {C.LINE_STRONG}; }}
@@ -448,6 +488,7 @@ QListView#commits {{ border: 0; background: {C.CODE}; outline: 0; }}
 QLabel#commitSubject {{ font-size: 12pt; font-weight: 600; }}
 QLabel#commitAuthor {{ font-size: 10pt; font-weight: 600; }}
 QLabel#commitBody {{ color: {C.TEXT}; }}
+QPushButton#popupRow {{ text-align: left; padding: 5px 6px; border-radius: 4px; }}
 QPushButton#commitId {{ font-family: {m}; font-size: 9pt; color: {C.DIM}; background: {C.RAISED}; border: 1px solid {C.RAISED}; border-radius: 4px; padding: 1px 8px; min-height: 18px; }}
 QPushButton#commitId:hover {{ color: {C.TEXT}; background: {C.HOVER}; }}
 QPushButton#commitId:focus {{ border-color: {C.SIGNAL}; }}

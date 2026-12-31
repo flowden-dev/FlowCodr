@@ -66,8 +66,9 @@ def _write(stream, data: bytes):
 
 def _tasks() -> dict:
     from .comparison import compared, pictures_of
+    from .excerpt import built
 
-    return {"compare": compared, "pictures": pictures_of}
+    return {"compare": compared, "pictures": pictures_of, "excerpt": built}
 
 
 def serve():
@@ -313,6 +314,20 @@ def pictures(work, turn: Turn | None = None):
             cancel.check()
             work = _careful(work, exc)
     return pictures_of(work)
+
+
+def excerpt(work):
+    """The changed lines of a commit, from a helper if there is one."""
+    from .excerpt import built
+
+    shared = _shared
+    if shared is not None:
+        try:
+            return shared.run("excerpt", work)
+        except HelperGone as exc:
+            log.info("Changed lines here: %s", exc)
+            cancel.check()
+    return built(work)
 
 
 def compare(work, turn: Turn | None = None):

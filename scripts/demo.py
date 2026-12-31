@@ -847,6 +847,13 @@ class Stage:
                     undone=bool(undone),
                 )
             )
+        roots = {Path(root).name: root for root in window.saved_repos()}
+        for name, members in (
+            ("Game", ("game-tools", "shader-lab")),
+            ("Scripts", ("build-scripts",)),
+        ):
+            found = [roots[member] for member in members if member in roots]
+            window.projects.create(name, roots=found)
         window.show_history()
         self.wait(lambda: not window.history_view.busy())
         self.save("history.png")
@@ -980,8 +987,20 @@ class TeamStage(Stage):
         # two of them have a picture, as on GitHub
         for person, tone, shirt in (("mara", "#5b7fd6", "#f2c9a5"), ("aiko", "#d9775f", "#2f2f38")):
             self.window.avatars._pictures[f"{person}@example.invalid"] = face(tone, shirt)
+        self._projects()
         self.window.resize(1440, 860)
         self.window.show()
+
+    def _projects(self):
+        projects = self.window.projects
+        roots = {Path(root).name: root for root in self.window.saved_repos()}
+        for name, members in (
+            ("Game", ("stats-hud", "map-editor", "launcher", "shader-lab")),
+            ("Server", ("asset-server", "net-proxy")),
+            ("Tools", ("game-tools", "build-scripts")),
+        ):
+            projects.create(name, roots=[roots[member] for member in members])
+        projects.set_favorite([roots["stats-hud"], roots["asset-server"]], True)
 
     def _commit(self, repo: Path, person: str, subject: str, ago: int):
         path = repo / "src" / "client.py"
@@ -1039,6 +1058,7 @@ class TeamStage(Stage):
         first = view.commits.rows()[2]
         view.commits.setCurrentIndex(view.commits.model().index(2))
         self.wait(lambda: view.detail.details and view.detail.details.commit.oid == first.oid)
+        self.wait(lambda: view.detail._reading is None and view.detail.feed.files)
         self.save("repositories.png")
 
     def close(self):

@@ -15,8 +15,9 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
+from itertools import islice
 from pathlib import Path
 
 from . import buildlog, cancel, guard, hazards, pythonproject, testcopy
@@ -709,13 +710,22 @@ def reports_folder(logs: Path, root: Path | str) -> Path:
     return logs / testcopy.folder_for(Path(), Path(root)).parent.name
 
 
+def last_report(logs: Path, root: Path | str) -> Report | None:
+    """The last build of the real folder. Reads no more than it has to."""
+    return next((report for report in _reports(logs, root) if not report.test), None)
+
+
 def reports(logs: Path, root: Path | str, limit: int = KEPT_REPORTS) -> list[Report]:
     """The last builds of a repository, the newest first."""
-    found = []
+    return list(islice(_reports(logs, root), limit))
+
+
+def _reports(logs: Path, root: Path | str) -> Iterator[Report]:
     folder = reports_folder(logs, root)
-    for file in sorted(folder.glob("*.json"), reverse=True)[:limit]:
+    for file in sorted(folder.glob("*.json"), reverse=True):
         try:
-            found.append(Report.load(json.loads(file.read_text(encoding="utf-8"))))
+            report = Report.load(json.loads(file.read_text(encoding="utf-8")))
         except (OSError, ValueError, KeyError, TypeError) as exc:
             logging.getLogger("flowcodr").info("Build report %s: %s", file.name, exc)
-    return found
+            continue
+        yield report

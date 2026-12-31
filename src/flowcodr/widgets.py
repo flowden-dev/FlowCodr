@@ -216,17 +216,25 @@ class CodeEditor(QPlainTextEdit):
                 painter.fillRect(QRectF(0, top, width, height), fill[0])
                 emphasis = lines.emphasis.get(row)
                 if emphasis:
-                    drawn = block.layout().lineAt(0)
-                    for start, length in emphasis:
-                        left = drawn.cursorToX(start)[0]
-                        right = drawn.cursorToX(start + length)[0]
-                        painter.fillRect(
-                            QRectF(shift.x() + left, top, right - left, height), fill[1]
-                        )
+                    self._paint_words(painter, block.layout(), emphasis, top, height, fill[1])
             top += height
             block = block.next()
         painter.end()
         super().paintEvent(event)
+
+    def _paint_words(self, painter, layout, emphasis, top, height, brush):
+        """The changed words, in every line of the screen that a wrapped line has."""
+        count, shift = layout.lineCount(), self.contentOffset().x()
+        for at in range(count):
+            drawn = layout.lineAt(at)
+            begin, end = drawn.textStart(), drawn.textStart() + drawn.textLength()
+            above, tall = (drawn.y(), drawn.height()) if count > 1 else (0, height)
+            for start, length in emphasis:
+                first, last = max(start, begin), min(start + length, end)
+                if first >= last:
+                    continue
+                left, right = drawn.cursorToX(first)[0], drawn.cursorToX(last)[0]
+                painter.fillRect(QRectF(shift + left, top + above, right - left, tall), brush)
 
     def _color(self, block, row: int):
         self._colored[row] = 1

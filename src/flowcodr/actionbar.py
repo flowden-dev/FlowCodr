@@ -147,9 +147,11 @@ class BarButton(QAbstractButton):
 class Figure(QAbstractButton):
     """A number with its name. A click shows only what was counted."""
 
-    def __init__(self, name: str, tone: str, tip: str):
+    ICON = 18
+
+    def __init__(self, name: str, tone: str, tip: str, icon: str):
         super().__init__()
-        self.name, self.tone = name, tone
+        self.name, self.tone, self.symbol = name, tone, icon
         self.number = 0
         self.setCheckable(True)
         self.setEnabled(False)
@@ -166,6 +168,7 @@ class Figure(QAbstractButton):
         if number != self.number:
             self.number = number
             self._name_it()
+            self.updateGeometry()
             self.update()
         self.setEnabled(bool(number) or self.isChecked())
 
@@ -177,8 +180,10 @@ class Figure(QAbstractButton):
         return small, large
 
     def sizeHint(self):
-        small, _ = self._fonts()
-        return QSize(max(62, QFontMetrics(small).horizontalAdvance(self.name) + 20), HEIGHT - 12)
+        small, large = self._fonts()
+        words = QFontMetrics(small).horizontalAdvance(self.name)
+        number = QFontMetrics(large).horizontalAdvance(f"{self.number:,}") + self.ICON + 6
+        return QSize(max(70, max(words, number) + 20), HEIGHT - 12)
 
     minimumSizeHint = sizeHint
 
@@ -201,9 +206,12 @@ class Figure(QAbstractButton):
         painter.setFont(small)
         painter.setPen(QColor(C.DIM if self.number else C.FAINT))
         painter.drawText(QRect(wide.left(), 5, wide.width(), 15), left, self.name)
+        place = QRect(wide.left() - 1, 23, self.ICON, self.ICON)
+        icons.icon(self.symbol, self.tone if self.number else "off").paint(painter, place)
         painter.setFont(large)
-        painter.setPen(QColor(icons.tone_color(self.tone) if self.number else C.FAINT))
-        painter.drawText(QRect(wide.left(), 20, wide.width(), 24), left, f"{self.number:,}")
+        painter.setPen(QColor(C.TEXT if self.number else C.FAINT))
+        area = QRect(place.right() + 7, 20, wide.width(), 24)
+        painter.drawText(area, left, f"{self.number:,}")
 
     def enterEvent(self, event):
         self.update()

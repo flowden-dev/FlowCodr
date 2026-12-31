@@ -262,7 +262,7 @@ def test_python_repositories_have_their_own_group(qtbot, place):  # noqa: F811
     window = opened(qtbot, place)
     window.show_builds(str(tool))
     view = ready(qtbot, window)
-    assert names(view) == ["engine", "Python", "tool"]
+    assert names(view) == ["Visual Studio", "engine", "Python", "tool"]
     assert view.main_button.text() == "Run" and view.modes.currentText() == "Syntax"
     assert not view.rebuild_button.isVisible() and not view.run_button.isVisible()
     assert not view.pages.isTabVisible(PAGE_PROJECT)
@@ -286,7 +286,7 @@ def test_repositories_leave_the_list_and_come_back(qtbot, place):  # noqa: F811
     window = opened(qtbot, place)
     window.show_builds(str(alpha))
     view = ready(qtbot, window)
-    assert names(view) == ["alpha", "beta"] and not view.more_button.isVisible()
+    assert names(view) == ["alpha", "beta"] and view.add_row.isVisible()
     view.remove([str(alpha)])
     assert names(view) == ["beta"] and view.root == str(beta)
     assert not window.builds.tests(alpha) and view._left_out() == [str(alpha)]

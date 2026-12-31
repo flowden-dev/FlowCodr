@@ -35,8 +35,7 @@ def words(view, root):
 
 
 def spot(view, root) -> QPoint:
-    at = roots(view).index(str(root))
-    return view.list.visualItemRect(view.list.item(at)).topLeft() + QPoint(60, 12)
+    return view.list.visualItemRect(view.list.item_of(root)).topLeft() + QPoint(60, 12)
 
 
 def entries(view, roots_):
@@ -154,12 +153,12 @@ def test_a_number_chooses_what_it_counts(qtbot, place):  # noqa: F811
     ready(qtbot, window)
     qtbot.mouseClick(view.figures["failed"], LEFT)
     assert view.chosen() == [str(beta)] and view.root == str(beta)
-    assert view.list.item(0).isHidden() and not view.list.item(1).isHidden()
+    assert roots(view) == [str(beta)]
     (beta / SESSION).write_text("int Run() { return 1; }\n")
     view.build()
     ready(qtbot, window)
     # it works again, so there is nothing left to show and the whole list is back
-    assert view._figure == "" and not view.list.item(0).isHidden()
+    assert view._figure == "" and roots(view) == [str(alpha), str(beta)]
     assert view.chosen() == [str(beta)]
 
 

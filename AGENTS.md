@@ -41,6 +41,7 @@ Everything
 
 - Tests and samples put example keys together from parts, so that no scanner reports them
 - Run `python -m ruff check .`, `python -m ruff format --check .` and `python -m pytest -q`, with `QT_QPA_PLATFORM=offscreen` on a system without a screen
+- A list of repositories is a `RepoPanel` and shows only what `Projects.scope` lets through. New places that list repositories follow both
 - Colors belong in `theme.py` for both themes, icons in `icons.py`, hotkeys in `keys.py`, where every action also gets its place in the settings. Tooltips get theirs through `hints.py`, never as text
 - The actions of a view are in the `ActionBar` at its top, never at the bottom. A patch keeps its own bar, because its steps follow the review
 - Whatever opens a patch decides where its closing button leads, see `MainWindow.way_back`

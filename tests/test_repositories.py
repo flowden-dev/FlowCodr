@@ -2,11 +2,10 @@
 
 from types import SimpleNamespace
 
-import pytest
 from conftest import run
 from test_ui import make_window, ready
 
-from flowcodr.storage import MAX_REPOSITORIES, REPOSITORY_LIMIT, ListFull, Store
+from flowcodr.storage import Store
 
 
 def clone(source, target):
@@ -50,51 +49,37 @@ def test_the_most_relevant_ones_come_first(tmp_path, repo, engine, patch):
     assert found[-1].status == "blocked"
 
 
-def test_the_limit_can_be_changed(tmp_path):
+def test_there_is_room_for_many(tmp_path, monkeypatch):
+    monkeypatch.setattr("flowcodr.storage.MAX_REPOSITORIES", 60)
     store = Store(tmp_path / "prefs")
-    for i in range(REPOSITORY_LIMIT):
-        store.remember(tmp_path / f"r{i}")
-    with pytest.raises(ListFull, match="Limit of 20 repositories reached"):
-        store.remember(tmp_path / "more")
-    # one that is on the list can always be used again
-    store.remember(tmp_path / "r3")
-    store.used(tmp_path / "more")
-    assert store.repos()[0].endswith("r3") and len(store.repos()) == REPOSITORY_LIMIT
-    store.set("repository_limit", 30)
-    store.remember(tmp_path / "more")
-    assert len(store.repos()) == 21
-    # nothing is dropped by a lower or a broken value
-    for broken in (5, "many", None, -3):
-        store.set("repository_limit", broken)
-        assert store.repository_limit() == 21
-    store.set("repository_limit", 5000)
-    assert store.repository_limit() == MAX_REPOSITORIES
+    places = [tmp_path / f"r{i}" for i in range(58)]
+    assert store.remember(*places) == []
+    # the last one that was added is the first of the list
+    assert store.repos()[0].endswith("r57") and store.repos()[-1].endswith("r0")
+    more = [tmp_path / name for name in ("a", "r3", "b", "c")]
+    assert store.remember(*more) == [tmp_path / "c"]
+    assert len(store.repos()) == 60 and store.is_saved(tmp_path / "b")
+    assert not store.is_saved(tmp_path / "c")
+    # one that is on the list can always be used again, and nothing is dropped for another one
+    store.used(tmp_path / "r5")
+    store.used(tmp_path / "c")
+    assert store.repos()[0].endswith("r5") and len(store.repos()) == 60
 
 
-def test_a_full_list_is_explained(qtbot, tmp_path, repo, patch):
+def test_a_full_list_is_explained(qtbot, tmp_path, repo, patch, monkeypatch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
-    for i in range(REPOSITORY_LIMIT - 1):
-        window.store.remember(tmp_path / f"r{i}")
-    before = window.saved_repos()
+    for name in ("storage", "window"):
+        monkeypatch.setattr(f"flowcodr.{name}.MAX_REPOSITORIES", 1)
     assert not window.remember_repo(tmp_path / "more")
-    assert tab.status.label.text() == "Limit of 20 repositories reached"
-    assert window.saved_repos() == before
-    tab.status.action.click()
-    assert window.store.repository_limit() == 30
-    assert window.saved_repos() == [str(tmp_path / "more"), *before]
-    for i in range(19, 48):
-        window.store.set("repository_limit", 50)
-        window.store.remember(tmp_path / f"r{i}")
-    assert not window.remember_repo(tmp_path / "too many")
+    assert tab.status.label.text() == "Limit of 1 repositories reached"
+    assert window.saved_repos() == [str(repo)]
     tab.status.action.click()
     assert window.shows_repos()
 
 
 def test_more_than_the_blocks(qtbot, tmp_path, repo, patch):
     more = [other(tmp_path, f"repo-{i:02}") for i in range(23)]
-    store = Store(tmp_path / "prefs")
-    store.set("repository_limit", 50)
     window = make_window(qtbot, tmp_path, repo, patch, more)
     tab = ready(qtbot, window)
     tab.detect()

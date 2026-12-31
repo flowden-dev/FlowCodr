@@ -23,8 +23,8 @@ from . import cancel
 from .patch import PatchError
 
 HISTORY_LIMIT = 5000
-# how many repositories the list takes, and how many the user can allow
-REPOSITORY_LIMIT, MAX_REPOSITORIES = 20, 50
+# more would only be a mistake, such as adding a whole drive
+MAX_REPOSITORIES = 1000
 HISTORY_FILES = 400
 # seconds until the settings file is looked at again
 LOOK_AGAIN = 3.0
@@ -58,7 +58,7 @@ def path_key(path: Path | str) -> str:
     return _path_key(str(path))
 
 
-@lru_cache(maxsize=1024)
+@lru_cache(maxsize=8 * 1024)
 def _path_key(path: str) -> str:
     # asked all the time by the window, and looking at the disk for it is slow on Windows
     return os.path.normcase(str(Path(path).resolve()))
@@ -122,10 +122,6 @@ def _from_backup(file: Path) -> HistoryEntry | None:
         return None
 
 
-class ListFull(ValueError):
-    """The list of repositories has as many as the user allows."""
-
-
 class Store:
     def __init__(self, folder: Path | None = None):
         self.folder = folder or data_directory()
@@ -137,6 +133,7 @@ class Store:
         # settings and repositories are asked for all the time, so they stay in the memory
         self._settings: dict[str, str] | None = None
         self._repos: list[str] | None = None
+        self._repo_keys: frozenset[str] = frozenset()
         self._known = threading.Lock()
         self._writing = threading.Lock()
         self._stamp: tuple[int, int] = (0, 0)
@@ -246,6 +243,7 @@ class Store:
                     row[0]
                     for row in db.execute("SELECT path FROM repositories ORDER BY used DESC, path")
                 ]
+            self._repo_keys = frozenset(map(path_key, self._repos))
 
     def get(self, key: str, default: Any = None) -> Any:
         with self._known:
@@ -275,36 +273,32 @@ class Store:
         with self._known:
             self._repos = None
 
-    def repository_limit(self) -> int:
-        """Repositories that are on the list already always fit."""
-        chosen = self.get("repository_limit", REPOSITORY_LIMIT)
-        limit = chosen if type(chosen) is int else REPOSITORY_LIMIT
-        return min(MAX_REPOSITORIES, max(1, limit, len(self.repos())))
+    def is_saved(self, path: Path | str) -> bool:
+        with self._known:
+            self._load()
+            return path_key(path) in self._repo_keys
 
     def used(self, path: Path | str) -> None:
         """A repository was chosen for a patch. The list has the last used ones first."""
-        try:
-            self.remember(path)
-        except ListFull:
-            pass
+        self.remember(path)
 
-    def remember(self, path: Path | str, limit: int = 0) -> None:
-        resolved = Path(path).resolve()
-        known = {path_key(repo) for repo in self.repos()}
-        limit = limit or self.repository_limit()
-        if path_key(resolved) not in known and len(known) >= limit:
-            raise ListFull(f"Limit of {limit} repositories reached")
-        with self.connect() as db:
-            db.execute(
-                "INSERT OR REPLACE INTO repositories VALUES (?, ?, ?)",
-                (path_key(resolved), str(resolved), time.time()),
-            )
-            db.execute(
-                "DELETE FROM repositories WHERE path_key NOT IN "
-                "(SELECT path_key FROM repositories ORDER BY used DESC LIMIT ?)",
-                (MAX_REPOSITORIES,),
-            )
-        self._forget_repos()
+    def remember(self, *paths: Path | str) -> list[Path | str]:
+        """Put repositories on the list, the last one at its top. Returns those without room."""
+        keys = {path_key(repo) for repo in self.repos()}
+        rows, left, now = [], [], time.time() - len(paths) * 1e-5
+        for path in paths:
+            resolved = Path(path).resolve()
+            key = path_key(resolved)
+            if key not in keys and len(keys) >= MAX_REPOSITORIES:
+                left.append(path)
+                continue
+            keys.add(key)
+            rows.append((key, str(resolved), now + (len(rows) + 1) * 1e-5))
+        if rows:
+            with self.connect() as db:
+                db.executemany("INSERT OR REPLACE INTO repositories VALUES (?, ?, ?)", rows)
+            self._forget_repos()
+        return left
 
     def forget(self, *paths: Path | str) -> list[tuple]:
         """Take repositories off the list. `restore` puts back what this returns."""
@@ -444,8 +438,6 @@ class Store:
                     pass
         except FileNotFoundError:
             pass
-        if len(repos) > REPOSITORY_LIMIT:
-            self.set("repository_limit", min(MAX_REPOSITORIES, len(repos)))
         for repo in reversed(repos[:MAX_REPOSITORIES]):
             if isinstance(repo, str) and Path(repo).is_absolute():
                 self.remember(repo)

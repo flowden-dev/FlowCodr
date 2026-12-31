@@ -44,6 +44,11 @@ def show_page(host, root: str):
         QDesktopServices.openUrl(QUrl(page))
 
 
+def show_history(host, root: str):
+    """The patches that were applied to a repository."""
+    host.show_history_of(root)
+
+
 def add_places(menu: QMenu, host, root: str):
     there = Path(root).is_dir()
     add = menu.addAction
@@ -57,6 +62,7 @@ def add_places(menu: QMenu, host, root: str):
         )
     for entry in entries:
         entry.setEnabled(there)
+    add(icons.icon("history"), "Applied patches", lambda: show_history(host, root))
     if page_of(host, root):
         add(icons.icon("globe"), "Open in browser", lambda: show_page(host, root))
     add(icons.icon("copy"), "Copy path", lambda: QApplication.clipboard().setText(root))

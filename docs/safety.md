@@ -60,7 +60,7 @@ These are refused with a message:
 | Picture | 67 megapixels, shown with up to 4,096 pixels per side |
 | Secret check of a push | 128 MiB of changes |
 | Open patches, patches in a ZIP | 30 |
-| Saved repositories | 50 |
+| Saved repositories | 1,000 |
 | Applied patches in the history | 5,000 |
 | Build reports per repository | 15 |
 | Commit hooks / push | 300 / 180 seconds |

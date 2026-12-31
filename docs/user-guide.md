@@ -18,18 +18,39 @@ This view opens when FlowCodr is started without a patch, and with <kbd>Alt</kbd
 
 The bar at the top has what you can do with the chosen repositories. The numbers beside it are about all of them. Click one to see only what it counts, for example the commits that are not pushed yet. Another click or <kbd>Esc</kbd> brings the whole list back. The chart has a bar for each of the last 14 days, and a click goes to the commits of that day.
 
-The list on the left has those with an update first, then those with a problem. The icons:
+Every repository in the list has a dot for its state, and the line below its name says it in words:
 
-| Icon | Meaning |
+| Dot | Meaning |
 | --- | --- |
-| Arrow down | New commits on the server |
-| Arrow up | Your commits are not pushed yet |
-| Green check | Up to date |
-| Triangle | Needs you: own and new commits, no answer from the server, or a merge that is not finished |
-| Red cross | The folder is missing or not readable |
-| Circle | Not checked, or a branch that is only on this computer |
+| Blue | New commits on the server |
+| Yellow | Needs you: commits that are not pushed, own and new commits, no answer from the server, or a merge that is not finished |
+| Red | The folder is missing or not readable |
+| Gray | Nothing to do |
 
-The servers are asked when the view opens, when you come back to it after two minutes, and every ten minutes while it is open. <kbd>Ctrl</kbd>+<kbd>F5</kbd> asks at once.
+The servers are asked when the view opens, when you come back to it after two minutes, and every ten minutes while it is open. With hundreds of repositories they are asked less often. <kbd>Ctrl</kbd>+<kbd>F5</kbd> asks at once.
+
+### Favorites and projects
+
+Click the star behind a name to make it a favorite, or press <kbd>Alt</kbd>+<kbd>F</kbd> for the chosen repositories. Favorites are at the top of the list.
+
+A project is a name for some repositories. Create one with **New project** below the filter icon, or with a right-click on repositories under **Projects**. It gets a color that no other project has. Its repositories have a tag with the name, and their tile has the color. A repository can be in several projects.
+
+The two icons above the list decide what is shown:
+
+| Icon | Shows |
+| --- | --- |
+| Star | Only the favorites |
+| Filter | One project with a click on its name, several with their boxes. **No project** has the rest |
+
+**Repositories**, **Builds** and **History** share this choice, and it is still there after a restart. The numbers, **Pull all** and the commits are only about what is shown. <kbd>Esc</kbd> in the list brings everything back.
+
+The pencil in the list of projects changes the name, the color and the repositories, or deletes the project. The repositories stay when it is deleted.
+
+### The list
+
+Type a letter in the list to search it, or press <kbd>Ctrl</kbd>+<kbd>G</kbd>. The search finds names, branches and projects.
+
+The icon at the right end has the order, groups by status or project, narrow rows, and the place of the panel. Click the line above a group to close it. A right-click on it pulls or builds the whole group.
 
 ### Pull and push
 
@@ -51,23 +72,24 @@ People have their profile picture when the repository is on GitHub and their add
 | --- | --- |
 | Arrow down | On the server, not pulled |
 | Arrow up | Yours, not pushed |
-| Dot | From somebody else, new since you last closed FlowCodr |
+| New | From somebody else and pulled already, new since you last closed FlowCodr. A click on the commit takes the word away |
 | Label | The tags of the commit, such as a version |
 
 **New** shows only the new ones, and the check beside it marks them as seen. The search finds words, people, repositories and commit IDs.
 
-On the right is the commit with its message and files. Click a file, or press <kbd>Enter</kbd> on a commit, to see what changed. <kbd>F8</kbd> goes to the next file, <kbd>F6</kbd> to the next change, and <kbd>Esc</kbd> back to the commits.
+A click on a commit shows its message, its files and every changed line on the right. Click a file above the lines to go there. Click the name of a file in the lines, or press <kbd>Enter</kbd>, to see the whole file before and after. <kbd>F8</kbd> then goes to the next file, <kbd>F6</kbd> to the next change, and <kbd>Esc</kbd> back to the commits. Files with more than 600 changed lines are only shown there.
 
 ### Add and remove
 
-Click the plus or drop folders onto the window. A folder that is no repository is searched for repositories, two levels deep. The button beside the plus has the order of the list, the limit (20 at first, up to 50) and **Remove missing**.
+Click **Add** below the list or drop folders onto the window. A folder that is no repository is searched for repositories, two levels deep. There is room for 1,000.
 
-**Options** and the menu of a right-click have:
+A right-click on a repository also has:
 
-| Option | Meaning |
+| Entry | Meaning |
 | --- | --- |
 | Check for updates | Ask the server here and before a patch is applied |
 | Only apply | You commit and push in another program |
+| Applied patches | Its entries in the history |
 | Remove | Take it off the list. The folder stays, and **Undo** brings it back |
 
 ## Find the repository
@@ -88,7 +110,7 @@ A number such as `+14` stands for the rest. It is compared too, and a click open
 
 The buttons at the bottom left change between **Repositories**, **Patches**, **Builds** and **History**. The gears open the settings.
 
-Every view except the history has a side panel. Drag its top line to move it. Near the left or right edge it docks, anywhere else it becomes a window of its own. The arrow in the line has the same places, and a double click switches between docked and floating.
+Every view except the history has a side panel. Drag its top line to move it. Near the left or right edge it docks, anywhere else it becomes a window of its own. The arrow in the line has the same places, in the lists of repositories the icon at its end under **Position**, and a double click switches between docked and floating.
 
 <kbd>Ctrl</kbd>+<kbd>B</kbd> or the button below the menu hides the panel and brings it back in the same size. The next start has it at the same place, and never hidden. **Reset layout** in the menu restores the original one.
 
@@ -247,7 +269,7 @@ Known formats are recognized reliably, for example keys of GitHub, AWS, Google, 
 
 ## Builds
 
-The hammer at the bottom left (<kbd>Alt</kbd>+<kbd>W</kbd>) shows every repository with a Visual Studio solution, and Python projects below them. <kbd>Del</kbd> removes one from the list, **+** adds one. A solution that is only an example or a library in a repository does not count, but **+** and **Setup** still offer it.
+The hammer at the bottom left (<kbd>Alt</kbd>+<kbd>W</kbd>) shows every repository with a Visual Studio solution, and Python projects below them. <kbd>Del</kbd> removes one from the list, **Add** brings it back. A solution that is only an example or a library in a repository does not count, but **Add** and **Setup** still offer it. The list has the same [favorites, projects](#favorites-and-projects) and search as **Repositories**.
 
 ![A build with its output and the memory it uses](images/build.png)
 
@@ -319,7 +341,7 @@ A single file with a huge table can make the compiler fill all memory. Every bui
 
 ## History
 
-The clock at the bottom left (<kbd>Alt</kbd>+<kbd>E</kbd>) lists every applied patch with its commit, by day. Open one again, undo it, or search for a file. **Back** in the patch returns to the list.
+The clock at the bottom left (<kbd>Alt</kbd>+<kbd>E</kbd>) lists every applied patch with its commit, by day. Open one again, undo it, or search for a file. The star and the filter show only favorites or [projects](#favorites-and-projects). **Back** in the patch returns to the list.
 
 ![The history of applied patches](images/history.png)
 

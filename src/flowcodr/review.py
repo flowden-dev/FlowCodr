@@ -346,6 +346,7 @@ class ReviewTab(QWidget):
         column.setContentsMargins(12, 12, 12, 10)
         column.setSpacing(8)
         self.repos = RepoCombo()
+        self.repos.projects = self.host.projects
         self.repos.setMinimumContentsLength(10)
         self.repos.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -1581,7 +1582,9 @@ class ReviewTab(QWidget):
             self.repos.clear()
             known = {path_key(c.root): c for c in candidates}
             seen, paths = set(), []
-            for path in [str(c.root) for c in candidates] + self.host.saved_repos():
+            favorite = self.host.projects.is_favorite
+            others = sorted(self.host.saved_repos(), key=lambda path: not favorite(path))
+            for path in [str(c.root) for c in candidates] + others:
                 key = path_key(path)
                 if key not in seen:
                     seen.add(key)

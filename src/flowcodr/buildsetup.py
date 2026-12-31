@@ -166,7 +166,7 @@ class ModeDelegate(QStyledItemDelegate):
             box = QRectF(rect.left() + 9.5, rect.center().y() - 6.5, 14, 14)
             painter.setPen(QColor(C.SIGNAL if ticked else C.OUTLINE))
             painter.setBrush(QColor(C.SIGNAL) if ticked else Qt.BrushStyle.NoBrush)
-            painter.drawRoundedRect(box, 3, 3)
+            painter.drawEllipse(box)
         if ticked:
             place = QRect(rect.left() + 10, rect.center().y() - 6, 13, 13)
             icons.icon("check", "void" if key else "signal").paint(painter, place)

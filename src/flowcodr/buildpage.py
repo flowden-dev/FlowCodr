@@ -7,13 +7,12 @@ import time
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QRectF, QSignalBlocker, QSize, Qt, QUrl, Signal
+from PySide6.QtCore import QPoint, QRectF, QSignalBlocker, QSize, Qt, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFontMetrics, QPainter
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QLabel,
-    QListWidgetItem,
     QMenu,
     QMessageBox,
     QPushButton,
@@ -29,9 +28,8 @@ from .actionbar import ActionBar, BarButton, Field, Figure
 from .builder import reports, setup_for, solutions
 from .buildmodel import Report, Setup, State
 from .builds import Ticket
-from .buildsetup import Facts, ModePicker, SetupPage, look_at, small_button
+from .buildsetup import Facts, ModePicker, SetupPage, look_at
 from .buildview import OutputView, ProblemsView
-from .commitview import Head
 from .components import (
     ROLE_INFO,
     IconLabel,
@@ -39,7 +37,6 @@ from .components import (
     Splitter,
     StatusBanner,
     mono,
-    rule,
 )
 from .days import ago, exact
 from .desktop import open_with_system
@@ -48,10 +45,27 @@ from .history import when_text
 from .jobs import Job
 from .keys import in_menu, named, page_tip
 from .projectpage import ProjectPage
-from .repolist import RepoList, Row, names_of
+from .projects import Scope
+from .repolist import (
+    ERROR,
+    FAVORITES,
+    LOOK,
+    NEWS,
+    REST,
+    Row,
+    Section,
+    arranged,
+    by_name,
+    by_project,
+    counted,
+    finds,
+    latest,
+    names_of,
+)
 from .repomenu import add_places, show_folder, show_solution
+from .repopanel import RepoPanel
 from .repos import Pulled
-from .sidepanel import MIN_WIDTH, PanelHeader
+from .scopes import add_project_entries, section_entries
 from .solution import Mode
 from .storage import path_key
 from .theme import C
@@ -59,11 +73,14 @@ from .theme import C
 PAGE_OUTPUT, PAGE_PROBLEMS, PAGE_PROJECT, PAGE_SETUP = range(4)
 # seconds until all builds are compared with their files again. The chosen ones always are
 FRESH = 30.0
-# the numbers in the bar: what they count, their color and their tooltip
+GROUPS = (("kind", "Kind"), ("project", "Project"), ("none", "Nothing"))
+SORTS = (("name", "Name"), ("latest", "Latest build"))
+STUDIO, PYTHON = "Visual Studio", "Python"
+# the numbers in the bar: what they count, their color, tooltip and icon
 FIGURES = (
-    ("updates", "Updates", "signal", "Repositories with new commits on the server"),
-    ("outdated", "Outdated", "warn", "Files are newer than the build"),
-    ("failed", "Failed", "error", "The last build failed"),
+    ("updates", "Updates", "signal", "Repositories with new commits on the server", "download"),
+    ("outdated", "Outdated", "warn", "Files are newer than the build", "outdated"),
+    ("failed", "Failed", "error", "The last build failed", "x-circle"),
 )
 
 
@@ -161,6 +178,9 @@ class BuildView(QWidget):
         self._shown_report: Report | None = None
         self.names: dict[str, str] = {}
         self._figure = ""
+        # every repository that can be built, also those that are not on screen
+        self._known: dict[str, Row] = {}
+        self._sections: dict[str, list[str]] = {}
         # the result in the status bar
         self._said = ""
         # when all builds were compared with their files
@@ -179,6 +199,8 @@ class BuildView(QWidget):
         self.builds.finished.connect(self._finished)
         self.builds.looked.connect(self._solutions_found)
         self.builds.dated.connect(self._dated)
+        self.host.projects.changed.connect(self._projects_changed)
+        self.host.projects.scoped.connect(self._scoped)
 
     # construction
 
@@ -194,26 +216,23 @@ class BuildView(QWidget):
         self.splitter.setChildrenCollapsible(False)
         self.stack.addWidget(self.splitter)
         self.stack.addWidget(self._build_empty())
-        side = QWidget()
-        side.setObjectName("sidebar")
-        side.setMinimumWidth(MIN_WIDTH)
-        self.sidebar = side
-        column = QVBoxLayout(side)
-        column.setContentsMargins(0, 0, 0, 0)
-        column.setSpacing(0)
-        self.panel_header = PanelHeader(self.host.build_panels, self, "Repositories")
-        self.list_title = self.panel_header.title
-        self.more_button = small_button("plus", "Add to the list", self._show_more)
-        # it is the first button of the view and would take the focus when the view opens
-        self.more_button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
-        self.panel_header.add_button(self.more_button)
-        column.addWidget(self.panel_header)
-        column.addWidget(rule())
-        self.list = RepoList(self)
+        side = self.sidebar = RepoPanel(
+            self,
+            self.host.build_panels,
+            "build",
+            GROUPS,
+            SORTS,
+            "Add a repository",
+            self._show_more,
+        )
+        side.searched.connect(self._fill_list)
+        side.rearranged.connect(self._fill_list)
+        self.panel_header, self.list = side.header, side.list
+        self.add_row = side.add_button
         self.list.currentItemChanged.connect(self._repo_picked)
         self.list.itemSelectionChanged.connect(self._selected)
         self.list.customContextMenuRequested.connect(self._repo_menu)
-        column.addWidget(self.list, 1)
+        self.list.section_menu.connect(self._section_menu)
         self.splitter.addWidget(side)
         self.pages = QTabWidget()
         self.pages.setObjectName("pages")
@@ -241,7 +260,13 @@ class BuildView(QWidget):
             self.pages.addTab(page, icons.icon(icon_name), name)
         self.pages.setCornerWidget(self._build_corner())
         self.pages.currentChanged.connect(self._page_changed)
-        self.splitter.addWidget(self.pages)
+        # beside a list without a row there is nothing to show
+        self.main = QStackedWidget()
+        self.main.addWidget(self.pages)
+        nothing = QWidget()
+        nothing.setObjectName("placeholder")
+        self.main.addWidget(nothing)
+        self.splitter.addWidget(self.main)
         self.splitter.setStretchFactor(1, 1)
         self.host.build_panels.add(self)
         self.status = StatusBanner(self)
@@ -345,8 +370,8 @@ class BuildView(QWidget):
         bar.add(self.run_button, self.studio_button, self.folder_button, self.options_button)
         bar.add_stretch()
         self.figures = {}
-        for name, text, tone, tip in FIGURES:
-            figure = self.figures[name] = Figure(text, tone, tip)
+        for name, text, tone, tip, icon in FIGURES:
+            figure = self.figures[name] = Figure(text, tone, tip, icon)
             figure.clicked.connect(lambda on, name=name: self._filter_list(name if on else ""))
             bar.add(figure)
         bar.spare = [
@@ -366,7 +391,7 @@ class BuildView(QWidget):
     @property
     def beside(self) -> QWidget:
         """What the side panel is docked to."""
-        return self.pages
+        return self.main
 
     def focus_panel(self):
         self.list.setFocus()
@@ -455,10 +480,19 @@ class BuildView(QWidget):
     def _row(self, root: str) -> Row:
         name = self.names.get(root) or Path(root).name
         plan, ticket = self.builds.plan(root), self.builds.ticket(root)
-        usual = Row(root, name, icon="code" if plan.python else "hammer", button="hammer")
+        report, projects = self.builds.report(root), self.host.projects
+        usual = Row(
+            root,
+            name,
+            button="hammer",
+            kind="code" if plan.python else "studio",
+            favorite=projects.is_favorite(root),
+            projects=tuple(projects.of(root)),
+            when=report.started if report is not None else 0.0,
+        )
         if self.host.repos.pulling(root) or path_key(root) in self._pull_first:
             return replace(
-                usual, icon="download", words=(("Pulling", "signal"),), turning=True, ready=False
+                usual, state=NEWS, words=(("Pulling", "signal"),), turning=True, ready=False
             )
         if ticket is not None:
             words = state_words(ticket.state)
@@ -467,20 +501,17 @@ class BuildView(QWidget):
             tone = "signal" if running else "dim"
             return replace(usual, words=((words, tone),), turning=running, ready=False)
         behind = self.host.repos.behind(root)
-        report, words, marks = self.builds.report(root), [], set()
+        words, marks = [], set()
         if self.host.repos.can_pull(root):
             marks.add("updates")
         if report is None:
             words.append((mode_words(plan.modes) or plan.solution, "dim"))
         elif report.stopped == "cancelled":
-            usual = replace(usual, icon="ring")
             words += [("Cancelled", "dim"), (ago(report.started), "dim")]
         elif report.ok:
             old = self.builds.outdated(root)
-            usual = replace(
-                usual, icon="outdated" if old else "check-circle", tone="warn" if old else "ok"
-            )
             if old:
+                usual = replace(usual, state=LOOK)
                 marks.add("outdated")
                 words.append(("Outdated", "warn"))
             words += [(mode_words(report.modes), "dim"), (ago(report.started), "dim")]
@@ -488,15 +519,19 @@ class BuildView(QWidget):
             marks.add("failed")
             count = report.errors
             text = "Stopped" if report.stopped else f"{count} error{'s' if count != 1 else ''}"
-            usual = replace(usual, icon="x-circle", tone="error")
+            usual = replace(usual, state=ERROR)
             words += [(text, "error"), (ago(report.started), "dim")]
         if behind:
             words.insert(0, (f"{behind} behind", "signal"))
+            if not marks & {"failed", "outdated"}:
+                usual = replace(usual, state=NEWS)
         return replace(usual, words=tuple(words), marks=frozenset(marks))
 
     def tip(self, row: Row) -> str:
         report = self.builds.report(row.root)
         lines = [row.root, self.builds.plan(row.root).solution]
+        if row.projects:
+            lines.append(", ".join(project.name for project in row.projects))
         if report is not None:
             lines.append(f"{report.summary}, {exact(report.started)}")
         if newer := self.builds.outdated(row.root) and self.builds.newer[path_key(row.root)]:
@@ -506,89 +541,120 @@ class BuildView(QWidget):
     def mouse_left(self):
         """The list never changes its order by itself."""
 
-    def _rows(self) -> list[Row | Head]:
-        """The repositories by kind. The title of the list names the first one."""
-        roots = [root for root in self.host.saved_repos() if self.builds.shown(root)]
-        self.names = names_of(roots)
-        roots.sort(key=lambda root: self.names[root].casefold())
-        kinds = {"Visual Studio": [], "Python": []}
-        for root in roots:
-            kinds["Python" if self.builds.plan(root).python else "Visual Studio"].append(root)
-        used = [name for name, members in kinds.items() if members]
-        self.list_title.setText(used[0] if len(used) > 1 else "Repositories")
-        rows = []
-        for name in used:
-            if rows:
-                rows.append(Head(name))
-            rows += [self._row(root) for root in kinds[name]]
-        return rows
+    # the list
+
+    def _scope_roots(self) -> list[str]:
+        return [row.root for row in self._known.values() if self.host.projects.shows(row.root)]
+
+    def _parts(self, rows: list[Row]) -> list[tuple[Section, list[Row]]]:
+        """The favorites are always at the top."""
+        rows = sorted(rows, key=latest if self.sidebar.sort == "latest" else by_name)
+        top = []
+        if not self.host.projects.scope.favorites:
+            top = [(Section(FAVORITES, "Favorites"), [row for row in rows if row.favorite])]
+            rows = [row for row in rows if not row.favorite]
+        scope = self.host.projects.scope
+        if self.sidebar.group == "project" and not scope.single:
+            return top + by_project(rows)
+        if self.sidebar.group in ("none", "project"):
+            return [*top, (Section(REST, "Others"), rows)]
+        kinds = ((STUDIO, "studio"), (PYTHON, "code"))
+        return top + [
+            (Section(f"kind:{kind}", text), [row for row in rows if row.kind == kind])
+            for text, kind in kinds
+        ]
+
+    def sections(self) -> list[str]:
+        return [row.key for row in self.list.listed() if isinstance(row, Section)]
 
     def _fill_list(self, again: bool = False):
-        rows = self._rows()
-
-        def key(row):
-            return row.root if isinstance(row, Row) else row
-
-        known = [self.list.item(i).data(ROLE_INFO) for i in range(self.list.count())]
-        chosen = self.chosen()
-        with QSignalBlocker(self.list):
-            if list(map(key, known)) != list(map(key, rows)):
-                self.list.clear()
-                for row in rows:
-                    item = QListWidgetItem()
-                    item.setData(ROLE_INFO, row)
-                    if isinstance(row, Head):
-                        item.setFlags(Qt.ItemFlag.NoItemFlags)
-                    self.list.addItem(item)
-            for i, row in enumerate(rows):
-                self.list.item(i).setData(ROLE_INFO, row)
-        places = {path_key(row.root): i for i, row in enumerate(rows) if isinstance(row, Row)}
-        self.stack.setCurrentIndex(0 if places else 1)
-        self.bar.setVisible(bool(places))
+        saved = self.host.saved_repos()
+        roots = [root for root in saved if self.builds.shown(root)]
+        self.names = names_of(roots)
+        self._known = {path_key(root): self._row(root) for root in roots}
         searching = self.builds.looking
+        self.stack.setCurrentIndex(0 if roots else 1)
+        self.bar.setVisible(bool(roots))
         self.empty_text.setText("Looking for solutions" if searching else "Nothing to build")
         self.add_button.setVisible(not searching)
-        self.more_button.setVisible(bool(self._left_out()))
-        if self._wished and path_key(self._wished) in places:
+        chosen = self.chosen()
+        wished = bool(self._wished) and path_key(self._wished) in self._known
+        if wished:
             self.root, self._wished = self._wished, ""
-            chosen = []
-            self._figure = ""
+            chosen = [self.root]
+            self._show_everything(self.root)
         elif not searching:
             self._wished = ""
-        if places:
-            wanted = places.get(path_key(self.root), min(places.values()))
-            root = rows[wanted].root
-            same = self.list.currentRow() == wanted and self.root == root
-            kept = [at for r in chosen if (at := places.get(path_key(r))) is not None]
-            with QSignalBlocker(self.list):
-                if wanted not in kept:
-                    self.list.clearSelection()
-                if not (same and kept):
-                    keep = QItemSelectionModel.SelectionFlag.NoUpdate
-                    self.list.setCurrentItem(self.list.item(wanted), keep)
-                # a view that gets the focus has a current row that is not selected
-                for at in kept if wanted in kept else [wanted]:
-                    self.list.item(at).setSelected(True)
-            if again or not same or not self.setup_page.root:
-                self._repo_picked()
-        else:
-            self.root = ""
-        self._hide_rows()
+        scope, words = self._scope_roots(), self.sidebar.words
+        rows = [self._known[path_key(root)] for root in scope]
+        if self._figure:
+            rows = [row for row in rows if self._figure in row.marks]
+        if words:
+            rows = [row for row in rows if finds(row, words)]
+        parts = self._parts(rows)
+        self._sections = {section.key: [r.root for r in found] for section, found in parts if found}
+        if wished:
+            own = (key for key, found in self._sections.items() if self.root in found)
+            self.sidebar.closed.discard(next(own, ""))
+        projects = self.host.projects
+        self.list.name_projects(
+            self.sidebar.group == "project", projects.scope, bool(projects.all())
+        )
+        self.list.nothing = self.sidebar.nothing(bool(self._figure))
+        self.list.show_rows(arranged(parts, self.sidebar.shut(bool(self._figure))))
+        self.sidebar.show_number(len(rows), len(roots))
+        self._choose_from(chosen, again)
         self.show_panel()
         self._controls()
 
+    def _choose_from(self, chosen: list[str], again: bool):
+        """Keep what was chosen, as far as it still is on screen."""
+        there = self.list.roots()
+        self.main.setCurrentIndex(0 if there else 1)
+        if not there:
+            if self.root:
+                self.root = ""
+                self._shown_report = self._program = None
+                self.status.set("Ready")
+            return
+        keys = {path_key(root): root for root in there}
+        root = keys.get(path_key(self.root)) if self.root else None
+        same = root is not None and self.root == root
+        root = root or there[0]
+        kept = [keys[path_key(r)] for r in chosen if path_key(r) in keys]
+        self.list.select(kept if root in kept else [root], root)
+        self.root = root
+        if again or not same or self.setup_page.root != root:
+            self._repo_picked()
+
+    def _show_everything(self, root: str):
+        """Whatever would hide this repository ends."""
+        with QSignalBlocker(self.sidebar.search):
+            self.sidebar.search.clear()
+        self._end_figure()
+        self.host.projects.reveal(root)
+
+    def _scoped(self):
+        """Another part of the repositories, chosen here or in another view."""
+        if self.host.shows_builds():
+            self._end_figure()
+            self._fill_list()
+
+    def _projects_changed(self):
+        if self.host.shows_builds():
+            self._fill_list()
+
+    def fill_list_menu(self, menu: QMenu):
+        """Nothing that only the builds have."""
+
     def chosen(self) -> list[str]:
         """The selected repositories. The pages show the one that was clicked last."""
-        rows = [item.data(ROLE_INFO) for item in self.list.selectedItems()]
-        found = [row.root for row in rows if isinstance(row, Row)]
-        return found or ([self.root] if self.root else [])
+        return self.list.selected_roots() or ([self.root] if self.root else [])
 
     def _update_rows(self):
-        for i in range(self.list.count()):
-            item = self.list.item(i)
-            row = item.data(ROLE_INFO)
-            if isinstance(row, Row) and (fresh := self._row(row.root)) != row:
-                item.setData(ROLE_INFO, fresh)
+        self._known = {key: self._row(row.root) for key, row in self._known.items()}
+        for row in self.list.rows():
+            self.list.put(self._known[path_key(row.root)])
         self._count_figures()
 
     def _dated(self):
@@ -596,12 +662,11 @@ class BuildView(QWidget):
             self._update_rows()
 
     def _update_row(self, root: str):
-        for i in range(self.list.count()):
-            item = self.list.item(i)
-            row = item.data(ROLE_INFO)
-            if isinstance(row, Row) and path_key(row.root) == path_key(root):
-                if (fresh := self._row(row.root)) != row:
-                    item.setData(ROLE_INFO, fresh)
+        key = path_key(root)
+        known = self._known.get(key)
+        if known is not None:
+            self._known[key] = self._row(known.root)
+            self.list.put(self._known[key])
 
     def _facts_changed(self, root: str):
         """Its server was asked, or a pull goes on."""
@@ -612,12 +677,16 @@ class BuildView(QWidget):
     # the numbers
 
     def _count_figures(self):
-        rows = [self.list.item(i).data(ROLE_INFO) for i in range(self.list.count())]
-        rows = [row for row in rows if isinstance(row, Row)]
+        rows = [self._known[path_key(root)] for root in self._scope_roots()]
         for name, figure in self.figures.items():
             figure.show_number(sum(name in row.marks for row in rows))
         if self._figure and not self.figures[self._figure].number:
             self._filter_list("")
+
+    def _end_figure(self):
+        self._figure = ""
+        for figure in self.figures.values():
+            figure.setChecked(False)
 
     def _filter_list(self, name: str):
         """Only the repositories a number stands for, all of them chosen, so one more click
@@ -626,35 +695,24 @@ class BuildView(QWidget):
         for key, figure in self.figures.items():
             figure.setChecked(key == name)
             figure.setEnabled(bool(figure.number) or key == name)
-        self._hide_rows()
-        first = None
-        with QSignalBlocker(self.list):
-            self.list.clearSelection()
-            for i in range(self.list.count()):
-                item = self.list.item(i)
-                row = item.data(ROLE_INFO)
-                own = isinstance(row, Row) and path_key(row.root) == path_key(self.root)
-                if isinstance(row, Row) and (name in row.marks if name else own):
-                    item.setSelected(True)
-                    first = item if first is None or own else first
-            if first is not None:
-                self.list.setCurrentItem(first, QItemSelectionModel.SelectionFlag.NoUpdate)
-        if first is not None and path_key(first.data(ROLE_INFO).root) != path_key(self.root):
-            self._repo_picked()
-        self._controls()
+        if not name and self.root:
+            self.list.select([self.root])
+        self._fill_list()
+        if name:
+            self.list.select(self.list.roots(), self.root)
+            self._selected()
 
     def end_filter(self) -> bool:
-        """Back to the whole list. Tells whether it was shorter."""
-        shorter = bool(self._figure)
-        if shorter:
+        """Back to more of the list, one step at a time. Tells whether it was shorter."""
+        if self.sidebar.end_search():
+            return True
+        if self._figure:
             self._filter_list("")
-        return shorter
-
-    def _hide_rows(self):
-        for i in range(self.list.count()):
-            row = self.list.item(i).data(ROLE_INFO)
-            marks = row.marks if isinstance(row, Row) else ()
-            self.list.item(i).setHidden(bool(self._figure and self._figure not in marks))
+            return True
+        if self.host.projects.scope:
+            self.host.projects.show(Scope())
+            return True
+        return False
 
     def _left_out(self) -> list[str]:
         """Saved repositories that are not in the list."""
@@ -662,11 +720,20 @@ class BuildView(QWidget):
         return sorted(roots, key=lambda root: Path(root).name.casefold())
 
     def _show_more(self):
+        """Those that are not on this list, or another folder."""
+        others = self._left_out()
+        if not others:
+            self.add_requested.emit()
+            return
         menu = QMenu(self)
-        for root in self._left_out():
-            action = menu.addAction(Path(root).name, lambda root=root: self._add(root))
+        menu.setToolTipsVisible(True)
+        for root in others:
+            name = Path(root).name.replace("&", "&&")
+            action = menu.addAction(name, lambda root=root: self._add(root))
             action.setToolTip(root)
-        menu.exec(self.more_button.mapToGlobal(self.more_button.rect().bottomLeft()))
+        menu.addSeparator()
+        menu.addAction(icons.icon("folder-plus"), "Another folder", self.add_requested.emit)
+        menu.exec(self.add_row.mapToGlobal(QPoint(self.list.itemDelegate().left(), 0)))
         menu.deleteLater()
 
     def _add(self, root: str):
@@ -691,10 +758,38 @@ class BuildView(QWidget):
         self.run(work, done)
 
     def _pick(self, root: str):
-        self.root = root
-        with QSignalBlocker(self.list):
-            self.list.clearSelection()
+        self.root = self._wished = root
         self._fill_list(again=True)
+
+    def _section_menu(self, key: str, spot: QPoint):
+        """What can be done with all repositories of a section."""
+        roots = self._sections.get(key, [])
+        menu = QMenu(self)
+        free = [root for root in roots if self._is_free(root)]
+        text = f"Build {counted(len(roots), 'repository')}"
+        build = menu.addAction(icons.icon("hammer"), text, lambda: self._build_section(key, False))
+        pull = menu.addAction(
+            icons.icon("download"), "Pull and build", lambda: self._build_section(key, True)
+        )
+        for action in (build, pull):
+            action.setEnabled(bool(free))
+        menu.addAction(icons.icon("check"), "Choose all", lambda: self._choose_section(key))
+        section_entries(menu, self.host, key)
+        menu.exec(spot)
+        menu.deleteLater()
+
+    def _choose_section(self, key: str):
+        """All of its repositories, so the bar is about them."""
+        self.sidebar.open_section(key)
+        roots = self._sections.get(key, [])
+        self.list.select(roots, self.root)
+        if roots and self.root not in roots:
+            self._repo_picked()
+        self._selected()
+
+    def _build_section(self, key: str, pull: bool):
+        self._choose_section(key)
+        self.build_all(self._sections.get(key, []), pull=pull)
 
     def _repo_menu(self, point):
         item = self.list.itemAt(point)
@@ -763,6 +858,8 @@ class BuildView(QWidget):
             menu.addSeparator()
             add_places(menu, self.host, root)
         menu.addSeparator()
+        add_project_entries(menu, self.host, roots)
+        menu.addSeparator()
         hide = add(icons.icon("x"), "Remove from the list\tDel", lambda: self.remove(roots))
         hide.setEnabled(len(free) == len(roots))
 
@@ -794,8 +891,15 @@ class BuildView(QWidget):
             self._fill_list(again=True)
 
         name = Path(roots[0]).name if len(roots) == 1 else f"{len(roots)} repositories"
-        self.status.set(f"{name} removed from the list")
-        self.status.offer("undo", "Undo", undo)
+        self.offer_undo(f"{name} removed from the list", undo)
+
+    def offer_undo(self, text: str, undo):
+        def back():
+            self.status.set("Ready")
+            undo()
+
+        self.status.set(text)
+        self.status.offer("undo", "Undo", back)
 
     def _choose_solution(self, name: str):
         root, before = self.root, self.setup()
@@ -1172,11 +1276,7 @@ class BuildView(QWidget):
     def _spin(self, frame: int):
         if self.main_button.working:
             self.main_button.turn(frame)
-        self.list.itemDelegate().frame = frame
-        for i in range(self.list.count()):
-            row = self.list.item(i).data(ROLE_INFO)
-            if isinstance(row, Row) and row.turning:
-                self.list.viewport().update(self.list.visualItemRect(self.list.item(i)))
+        self.list.turn(frame)
 
     def _page_changed(self, index: int):
         self._controls()

@@ -15,7 +15,7 @@ from test_update_flow import Team, text
 from flowcodr.commits import WORK, Commit
 from flowcodr.commitview import Head, initials, with_heads
 from flowcodr.days import ago, day_date, day_name, full_date
-from flowcodr.repolist import RepoDelegate, Row
+from flowcodr.repolist import RepoDelegate, Row, Section
 from flowcodr.repopage import PAGE_CHANGES, PAGE_COMMITS
 from flowcodr.storage import Store
 from flowcodr.window import MainWindow
@@ -79,7 +79,7 @@ def words(view, name):
 
 def listed(view):
     items = [view.list.item(i).data(Qt.ItemDataRole.UserRole + 1) for i in range(view.list.count())]
-    return [row.text if isinstance(row, Head) else row.name for row in items]
+    return [row.text if isinstance(row, Section) else row.name for row in items]
 
 
 def subjects(view):
@@ -170,13 +170,13 @@ def test_what_every_repository_is_up_to(qtbot, start, teams, tmp_path):
     window = start(teams, store=store)
     view = window.repo_view
     assert listed(view) == [
-        "All repositories", "Updates", "alpha", "Problems", "beta", "gone", "No updates", "gamma"
+        "All repositories", "alpha", "beta", "gone", "gamma"
     ]  # fmt: skip
     assert rows(view)["alpha"].pull == 2 and rows(view)["alpha"].branch == "main"
     assert words(view, "beta") == "1 behind 1 ahead"
     assert words(view, "gone") == "Folder missing"
     assert words(view, "gamma").startswith("1 changed")
-    assert words(view, "All repositories") == "4 repositories"
+    assert view.panel_header.note.text() == "4"
     assert numbers(view) == {"updates": 1, "unpushed": 1, "changed": 1, "problems": 2}
     assert label(view.main_button) == "Pull all 1" and view.main_button.isEnabled()
     # the number is only on the button of the mode while another one is in front
@@ -226,11 +226,11 @@ def test_one_repository_and_its_commit(qtbot, start, teams):
     assert detail.subject.text() == "Speed up the list" and detail.body.text() == "It was slow."
     assert detail.author.text() == "Mate Alpha" and detail.files.count() == 1
     assert not view.pages.isTabEnabled(PAGE_CHANGES)
-    qtbot.mouseClick(
-        detail.files.viewport(),
-        LEFT,
-        pos=detail.files.visualItemRect(detail.files.item(0)).center(),
-    )
+    # the lines are there without another click, and the name of the file leads to both versions
+    qtbot.waitUntil(lambda: bool(detail.feed.files), timeout=WAIT)
+    assert not detail.files.isVisible() and "by the team" in detail.feed.toPlainText()
+    place = detail.feed.head_area(0).center().toPoint()
+    qtbot.mouseClick(detail.feed.viewport(), LEFT, pos=place)
     assert view.pages.currentIndex() == PAGE_CHANGES
     qtbot.waitUntil(lambda: bool(view.changes.diff.rendered.left), timeout=WAIT)
     assert view.changes.title.text() == "other.txt" and len(view.changes.diff.changes) == 1
@@ -293,7 +293,7 @@ def test_pull_one_with_its_button(qtbot, start, teams):
     assert words(view, "alpha").startswith("1 pulled") and rows(view)["alpha"].pull == 0
     assert view.status.label.text() == "alpha pulled, 1 commit" and view.status.tone == "ok"
     # it keeps its place, so the next one is where it was
-    assert listed(view)[1:4] == ["Updates", "alpha", "beta"]
+    assert listed(view)[1:3] == ["alpha", "beta"]
     pulled = next(c for c in window.repos.look_of(alpha.repo).commits if not c.outgoing)
     assert pulled.new and not pulled.incoming
 
@@ -313,7 +313,7 @@ def test_pull_all(qtbot, start, teams):
     assert beta.subjects() == ["Start"] and "mine" in (beta.repo / "main.txt").read_text()
     assert view.status.label.text() == "Pulled 2 repositories, 2 commits, not pulled: beta"
     assert "blocked by local changes: main.txt" in view.status.label.toolTip()
-    assert rows(view)["beta"].icon == "alert"
+    assert rows(view)["beta"].state == "look"
     view.status.action.click()
     assert view.chosen == [str(beta.repo)]
     assert "blocked by local changes: main.txt" in view.problem.text()
@@ -492,6 +492,28 @@ def test_the_window_closes_while_everything_is_read(qtbot, tmp_path, teams):
 # what was seen
 
 
+def test_a_new_commit_is_not_new_after_a_click(qtbot, start, teams):
+    alpha = teams[0]
+    window = start(teams)
+    window.close()
+    for subject in ("First", "Second"):
+        alpha.team_pushes(message=subject)
+    run(alpha.repo, "pull", "-q", "--ff-only")
+    view = start([], store=window.store).repo_view
+    commits = view.commits
+    # it is on screen because the list opened, and nobody chose it
+    assert view.new_button.text() == "New 2" and commits.current().new
+    rect = commits.visualRect(commits.currentIndex())
+    qtbot.mouseClick(commits.viewport(), LEFT, pos=rect.center())
+    assert view.new_button.text() == "New 1"
+    # the list of the new ones does not end while somebody goes through it
+    view.new_button.click()
+    qtbot.keyClick(commits, Qt.Key.Key_Down)
+    assert view.new_button.text() == "New 2" and len(subjects(view)) == 2
+    view.new_button.click()
+    assert not view.new_button.isVisible() and not view.seen_button.isVisible()
+
+
 def test_new_commits_until_the_next_start(qtbot, start, teams):
     alpha = teams[0]
     window = start(teams)
@@ -532,18 +554,16 @@ def test_a_folder_with_several_is_added(qtbot, start, teams, tmp_path):
     settled(qtbot, window)
 
 
-def test_more_than_the_limit(qtbot, start, teams, tmp_path):
-    store = Store(tmp_path / "settings")
-    store.set("repository_limit", 2)
-    window = start([teams[0]], store=store)
+def test_more_than_the_limit(qtbot, start, teams, tmp_path, monkeypatch):
+    monkeypatch.setattr("flowcodr.storage.MAX_REPOSITORIES", 2)
+    monkeypatch.setattr("flowcodr.repopage.MAX_REPOSITORIES", 2)
+    window = start([teams[0]])
     view = window.repo_view
     view.add_folders([tmp_path])
     qtbot.waitUntil(lambda: view._finding is None, timeout=WAIT)
     assert len(window.saved_repos()) == 2
     assert view.status.label.text() == "Limit of 2 repositories reached, 4 not added"
-    view.status.action.click()
     settled(qtbot, window)
-    assert len(window.saved_repos()) == 6 and store.repository_limit() == 20
 
 
 def test_dropped_folders_are_repositories(qtbot, start, teams, tmp_path):
@@ -589,14 +609,13 @@ def test_remove_missing(qtbot, start, teams):
     view = window.repo_view
     shutil.rmtree(teams[2].repo)
     menu = QMenu()
-    view._fill_list_menu(menu)
+    view.sidebar.fill_menu(menu)
     assert not next(a for a in menu.actions() if a.text() == "Remove missing").isEnabled()
     window.repos._read_all = None
     window.repos.came_back()
     settled(qtbot, window)
     assert words(view, "gamma") == "Folder missing"
-    menu.clear()
-    view._fill_list_menu(menu)
+    view.sidebar.fill_menu(menu)
     next(a for a in menu.actions() if a.text() == "Remove missing").trigger()
     assert str(teams[2].repo) not in window.saved_repos() and len(window.saved_repos()) == 2
 
@@ -647,12 +666,15 @@ def test_the_order_of_the_list(qtbot, start, teams, monkeypatch):
     teams[2].team_pushes()
     window = start(teams)
     view = window.repo_view
-    assert listed(view)[1:3] == ["Updates", "gamma"]
-    view._sort("name")
+    assert listed(view) == ["All repositories", "gamma", "alpha", "beta"]
+    view.sidebar.choose_group("status")
+    assert listed(view)[1:4] == ["Updates", "gamma", "No updates"]
+    view.sidebar.choose_group("none")
+    view.sidebar.choose_sort("name")
     assert listed(view) == ["All repositories", "alpha", "beta", "gamma"]
-    view._sort("latest")
+    view.sidebar.choose_sort("latest")
     assert listed(view)[1] == "gamma"
-    qtbot.waitUntil(lambda: window.store.get("repo_order") == "latest")
+    qtbot.waitUntil(lambda: window.store.get("repo_list", {}).get("sort") == "latest")
 
 
 def test_rows_stay_under_the_mouse(qtbot, start, teams, monkeypatch):
@@ -667,7 +689,7 @@ def test_rows_stay_under_the_mouse(qtbot, start, teams, monkeypatch):
     assert rows(view)["gamma"].pull == 1
     under[0] = False
     view.mouse_left()
-    assert listed(view)[1:3] == ["Updates", "gamma"]
+    assert listed(view)[1:3] == ["gamma", "alpha"]
 
 
 def test_a_short_trip_reads_only_what_changed(qtbot, start, teams, monkeypatch):
@@ -725,9 +747,7 @@ def test_the_menus_and_the_clipboard(qtbot, start, teams, monkeypatch):
     view._show_repo_menu(view.list.visualItemRect(item_of(view, "alpha")).center())
     assert seen[-1][:3] == ["Pull", "Push", "Check now"] and seen[-1][-1].startswith("Remove")
     assert "Open terminal" in seen[-1] and "Open in browser" not in seen[-1]
-    view._fill_options()
-    options = [action.text() for action in view.options_menu.actions()]
-    assert options[:2] == ["Check for updates", "Only apply"]
+    assert {"Check for updates", "Only apply", "Applied patches"} <= set(seen[-1])
     qtbot.waitUntil(lambda: view.detail.details is not None, timeout=WAIT)
     view._show_commit_menu(view.commits.visualRect(view.commits.currentIndex()).center())
     assert seen[-1] == ["Copy commit ID\tCtrl+C", "Copy message"]
@@ -831,7 +851,7 @@ def test_a_number_shows_what_it_counts(qtbot, start, teams):
     assert not view.figures["problems"].isEnabled()
 
     def shown():
-        return [r.name for i, r in enumerate(view._rows()) if not item_of(view, r.name).isHidden()]
+        return [row.name for row in view._rows()]
 
     for name, repository, commits in (
         ("updates", "alpha", ["Speed up the list"]),
@@ -840,7 +860,7 @@ def test_a_number_shows_what_it_counts(qtbot, start, teams):
     ):
         view.figures[name].click()
         assert shown() == ["All repositories", repository] and subjects(view) == commits
-        assert view.figures[name].isChecked() and words(view, "All repositories") == "1 of 3"
+        assert view.figures[name].isChecked() and view.panel_header.note.text() == "1 of 3"
     view.figures["changed"].click()
     assert len(shown()) == 4 and "Start" in subjects(view)
     # the last one is done, so everything is back

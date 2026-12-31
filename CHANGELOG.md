@@ -1,5 +1,33 @@
 # Changelog
 
+## 2.4.2 (2026-12-31)
+
+### Added
+
+- **Favorites**: the star behind a name, or <kbd>Alt</kbd>+<kbd>F</kbd>, puts a repository at the top of the lists
+- **Projects**: give some repositories a name. Each project gets a color of its own, and its repositories have a tag and a tile in it
+- The star and the filter above the lists show only favorites, one project or several. The choice is the same in **Repositories**, **Builds** and **History**, and stays after a restart
+- A click on a commit shows every changed line beside the list, with colors and the names of the files. A click on a name opens the whole file before and after
+- A search, groups, an order and narrow rows for the lists of repositories
+- A right-click on a group pulls or builds all of it. One on a repository also leads to its applied patches
+- Icons for the numbers in **Repositories** and **Builds**
+- The page of a commit names its repository, and the list of all commits shows it in smaller windows too
+
+### Changed
+
+- The lists of repositories have a new look: a dot for the state, a tile with the first letter, and the project at the right. The colored icons in every row are gone
+- There is room for 1,000 repositories, and the setting for the limit is gone. The merged list of commits stays quick with hundreds of them
+- A new commit has the word **New** instead of a dot, and a click on it takes the word away
+- Check boxes are round
+- **Add** is the last row of the list, also in **Builds**
+- The button **Options** in **Repositories** is gone. A right-click has its entries
+- **Open patch** in the history is called **Open**
+- Projects are shown in the history, in **Patch all** and in the repository list of a patch
+
+### Fixed
+
+- A click on an SVG picture could close FlowCodr
+
 ## 2.4.1 (2026-12-31)
 
 ### Added

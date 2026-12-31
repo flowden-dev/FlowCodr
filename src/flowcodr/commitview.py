@@ -16,6 +16,7 @@ from PySide6.QtCore import (
     QPoint,
     QRect,
     QRectF,
+    QSignalBlocker,
     QSize,
     Qt,
     QTimer,
@@ -49,13 +50,16 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import commits, helpers, icons
+from . import commits, excerpt, helpers, icons
+from .changefeed import ChangeFeed
 from .commits import WORK, Changed, Commit, Details
 from .components import (
     ROLE_INFO,
     ElidedLabel,
     FileList,
     FileRow,
+    FileRowDelegate,
+    ProjectDots,
     mono,
     paint_day,
     rule,
@@ -74,6 +78,8 @@ SHOWN = 2000
 # the colors of the people, readable in both themes. Red and green mean something else
 PEOPLE = ("#3fdcf5", "#c792ea", "#ffd166", "#8fc7ff", "#ff8f6b")
 # after so many characters a message is only in the repository
+# names of files above the changed lines before they scroll
+FILES_SHOWN = 6
 MAX_MESSAGE = 20_000
 
 
@@ -265,6 +271,8 @@ class CommitDelegate(QStyledItemDelegate):
     HEIGHT = 32
     FACE = 22
     MAX_TAGS = 2
+    # what a message has at least before other columns are shown
+    SUBJECT = 150
 
     def __init__(self, avatars, parent=None):
         super().__init__(parent)
@@ -275,6 +283,10 @@ class CommitDelegate(QStyledItemDelegate):
         self.pages: dict[str, str] = {}
         # how the repositories are called in the list beside this one
         self.names: dict[str, str] = {}
+        # and the colors of their projects
+        self.colors: dict[str, str] = {}
+        # new commits the user looked at
+        self.read: set[str] = set()
         self.set_fonts()
 
     def name_of(self, root: str) -> str:
@@ -292,6 +304,7 @@ class CommitDelegate(QStyledItemDelegate):
         self.sign.setPointSizeF(6.6)
         self.sign.setBold(True)
         self.metrics, self.code_metrics = QFontMetrics(self.font), QFontMetrics(self.code)
+        self.small_metrics = QFontMetrics(self.small)
 
     def measure(self, rows: list, several: bool):
         """The names of people and repositories form two columns."""
@@ -299,7 +312,7 @@ class CommitDelegate(QStyledItemDelegate):
         # the style sheet sets the font of the list only now
         self.parent().ensurePolished()
         self.set_fonts()
-        metrics, small = self.metrics, self.code_metrics
+        metrics, small = self.metrics, self.small_metrics
         found = [row for row in rows if isinstance(row, Commit) and row.oid != WORK]
         people = {commit.author for commit in found}
         places = {self.name_of(root) for root in {c.root for c in found}} if several else ()
@@ -345,9 +358,13 @@ class CommitDelegate(QStyledItemDelegate):
         people, places = self.widths
         painter.setFont(font)
         left, right = rect.left() + 66, rect.right() - 14
-        # a narrow list leaves out the repository first, and then the name of the person
-        wide_enough = rect.width() >= 560, rect.width() >= 420
-        if wide_enough[1] and people and not work:
+        # the message comes first, then the repository, and a picture says the person as well
+        room = right - left - 88 - self.SUBJECT
+        beside = places + (34 if self.colors else 18)
+        with_place = self.several and room >= beside
+        if with_place:
+            room -= beside
+        if people and room >= people + 18 and not work:
             painter.setPen(QColor(C.TEXT if chosen else C.DIM))
             name = metrics.elidedText(row.author, Qt.TextElideMode.ElideRight, people)
             painter.drawText(QRect(left, rect.top(), people, rect.height()), middle, name)
@@ -362,13 +379,20 @@ class CommitDelegate(QStyledItemDelegate):
         far = middle | Qt.AlignmentFlag.AlignRight
         painter.drawText(QRect(right - wide, rect.top(), wide, rect.height()), far, when)
         right -= wide + 14
-        if self.several and wide_enough[0]:
-            painter.setFont(self.code)
-            name = self.code_metrics.elidedText(
+        if with_place:
+            name = self.small_metrics.elidedText(
                 self.name_of(row.root), Qt.TextElideMode.ElideMiddle, places
             )
             painter.drawText(QRect(right - places, rect.top(), places, rect.height()), far, name)
-            right -= places + 18
+            if color := self.colors.get(row.root):
+                end = right - self.small_metrics.horizontalAdvance(name) - 9
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(QColor(shown(color)))
+                painter.drawEllipse(QRectF(end - 7, y - 3, 7, 7))
+            right -= beside
+        # one that is not pulled has its arrow
+        if row.new and not row.incoming and row.oid not in self.read:
+            right = self._paint_new(painter, right, rect)
         if row.tags and right - left > 240:
             left = self._paint_tags(painter, left, rect, row.tags)
         painter.setFont(font)
@@ -398,16 +422,21 @@ class CommitDelegate(QStyledItemDelegate):
             left += wide + 8
         return left
 
+    def _paint_new(self, painter: QPainter, right: int, rect: QRect) -> int:
+        """Somebody else made it since the last visit. Returns where the message ends."""
+        painter.setFont(self.small)
+        painter.setPen(QColor(C.SIGNAL))
+        wide = self.small_metrics.horizontalAdvance("New")
+        place = QRect(right - wide, rect.top(), wide + 2, rect.height())
+        painter.drawText(place, Qt.AlignmentFlag.AlignVCenter, "New")
+        return right - wide - 12
+
     @staticmethod
     def _paint_state(painter: QPainter, place: QRect, commit: Commit):
         if commit.incoming:
             icons.icon("download", "signal").paint(painter, place)
         elif commit.outgoing:
             icons.icon("upload", "warn").paint(painter, place)
-        elif commit.new:
-            painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(C.SIGNAL))
-            painter.drawEllipse(QRectF(place.center().x() - 2.5, place.center().y() - 2.5, 6, 6))
 
 
 class CommitList(QListView):
@@ -562,7 +591,11 @@ class CommitList(QListView):
 
     def mousePressEvent(self, event):
         self.touched = True
+        before = self.current()
         super().mousePressEvent(event)
+        # the first one is chosen already when the list opens, and a click still means it
+        if before is not None and self.current() is before:
+            self.picked.emit(before)
 
     def keyPressEvent(self, event):
         self.touched = True
@@ -596,10 +629,13 @@ class CommitDetail(QWidget):
         row = QHBoxLayout(head)
         row.setContentsMargins(12, 0, 6, 0)
         row.setSpacing(4)
-        title = QLabel("Commit")
-        title.setObjectName("section")
-        row.addWidget(title)
-        row.addStretch(1)
+        # the repository, by the name it has in the list
+        self.names: dict[str, str] = {}
+        self.place = ElidedLabel()
+        self.place.setObjectName("section")
+        self.dots = ProjectDots()
+        row.addWidget(self.dots)
+        row.addWidget(self.place, 1)
         self.web_button = tool_button("globe", "Open in browser", self._open_page)
         self.web_button.setFixedSize(24, 26)
         row.addWidget(self.web_button)
@@ -675,16 +711,23 @@ class CommitDetail(QWidget):
         self.files = FileList()
         self.files.setObjectName("historyFiles")
         self.files.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.files.itemClicked.connect(lambda _: self._pick(True))
+        self.files.itemClicked.connect(lambda _: self._to_file())
         self.files.itemActivated.connect(lambda _: self._pick(True))
-        self.files.currentRowChanged.connect(lambda _: self._pick(False))
-        column.addWidget(self.files, 1)
+        self.files.currentRowChanged.connect(self._file_changed)
+        column.addWidget(self.files)
+        self.files_line = rule()
+        column.addWidget(self.files_line)
+        self.feed = ChangeFeed()
+        self.feed.open_wanted.connect(self._open_file)
+        self.feed.reached.connect(self._reached)
+        column.addWidget(self.feed, 1)
         self.setMinimumWidth(280)
         # the buttons and files of the last commit stay while the next one is read in a moment
         self._late = QTimer(self)
         self._late.setSingleShot(True)
         self._late.setInterval(150)
         self._late.timeout.connect(self._show_files)
+        self._reading: Job | None = None
         self.show_commit(None)
 
     def show_commit(self, commit: Commit | None):
@@ -701,8 +744,11 @@ class CommitDetail(QWidget):
         for part in (self.message, self.line, self.totals):
             part.setVisible(commit is not None)
         self.web_button.setVisible(False)
+        self.show_place()
         if commit is None:
             self.files.show_rows(())
+            self._place_files()
+            self.feed.clear_changes()
             return
         work = commit.oid == WORK
         self.subject.setText("Not committed" if work else commit.subject)
@@ -740,13 +786,44 @@ class CommitDetail(QWidget):
         job.finished.connect(finished)
         job.start()
 
+    def show_place(self):
+        root = self.commit.root if self.commit is not None else ""
+        self.place.setText(self.names.get(root) or Path(root).name if root else "Commit")
+        self.place.setToolTip(root)
+        self.dots.show_projects(self.host.projects.of(root) if root else ())
+
     def stop(self):
         """Nobody waits for the commit any more. It ends in the background."""
         self._late.stop()
-        job, self._job = self._job, None
-        if job is not None:
-            job.token.cancel()
-            self.host.retire(job)
+        for name in ("_job", "_reading"):
+            job = getattr(self, name)
+            if job is not None:
+                setattr(self, name, None)
+                job.token.cancel()
+                self.host.retire(job)
+
+    def _read_lines(self):
+        """The changed lines come behind the names of the files."""
+        engine, commit, files = self.host.engine, self.commit, self.details.files
+
+        def work():
+            return helpers.excerpt(excerpt.read(engine, commit, files))
+
+        job = self._reading = Job(work, self)
+
+        def finished():
+            job.deleteLater()
+            if job.abandoned:
+                return
+            self._reading = None
+            if job.error is not None:
+                logging.getLogger("flowcodr").warning("Lines of %s: %s", commit.oid, job.error)
+                self.feed.clear_changes()
+                return
+            self.feed.show_changes(job.value, files)
+
+        job.finished.connect(finished)
+        job.start()
 
     def _show_facts(self):
         """What changes while a commit is on screen: how long ago it was, and where it is."""
@@ -799,8 +876,9 @@ class CommitDetail(QWidget):
         if found.committer and found.committer != found.commit.author:
             self.author.setToolTip(f"{found.commit.email}\nCommitted by {found.committer}")
         self.web_button.setVisible(bool(found.address))
-        self._fit()
         self._show_files()
+        self._fit()
+        self._read_lines()
 
     def _show_files(self, problem: str = ""):
         self._late.stop()
@@ -809,6 +887,8 @@ class CommitDetail(QWidget):
         if found is None:
             self.summary.setText(problem)
             self.files.show_rows(())
+            self._place_files()
+            self.feed.clear_changes()
             return
         files = found.files
         count = "1 file" if len(files) == 1 else f"{len(files):,} files"
@@ -824,6 +904,37 @@ class CommitDetail(QWidget):
             tuple(FileRow(file.path, file.kind, file.counts, file.binary) for file in files)
         )
         self.files.blockSignals(False)
+        self._place_files()
+
+    def _place_files(self):
+        """The names lead to the places below. A single file has its name there already."""
+        count = self.files.count()
+        self.totals.setVisible(self.commit is not None and count != 1)
+        self.files.setVisible(count > 1)
+        self.files_line.setVisible(count > 1)
+        rows = min(count, FILES_SHOWN, max(3, self.height() // 4 // FileRowDelegate.HEIGHT))
+        self.files.setFixedHeight(rows * FileRowDelegate.HEIGHT + 4)
+
+    def _file_changed(self, _):
+        self._to_file()
+        self._pick(False)
+
+    def _to_file(self):
+        row = self.files.currentRow()
+        if row >= 0:
+            self.feed.show_file(row)
+
+    def _open_file(self, index: int):
+        """A click on the name of a file in the lines."""
+        with QSignalBlocker(self.files):
+            self.files.setCurrentRow(index)
+        self._pick(True)
+
+    def _reached(self, index: int):
+        """The list goes along while somebody reads."""
+        if index >= 0 and self.files.currentRow() >= 0 and not self.files.hasFocus():
+            with QSignalBlocker(self.files):
+                self.files.setCurrentRow(index)
 
     def _pick(self, chosen: bool):
         row = self.files.currentRow()
@@ -843,11 +954,12 @@ class CommitDetail(QWidget):
         return "" if row < 0 or 0 <= row + direction < total else "wrap"
 
     def _fit(self):
-        """The message gets the height it needs, and at most half of the room."""
+        """The message gets the height it needs, and at most a third of the room."""
         page = self.message.widget()
         wide = self.width() or 300
         needed = page.layout().heightForWidth(wide)
-        self.message.setFixedHeight(max(80, min(needed + 2, self.height() // 2)))
+        self.message.setFixedHeight(max(80, min(needed + 2, self.height() * 2 // 5)))
+        self._place_files()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -858,6 +970,9 @@ class CommitDetail(QWidget):
         super().changeEvent(event)
         if event.type() == QEvent.Type.StyleChange and self.details is not None:
             self._show_files()
+
+    def set_code_font(self, size: int, family: str):
+        self.feed.set_code_font(size, family)
 
     def _open_page(self):
         if self.details is not None and self.details.address:

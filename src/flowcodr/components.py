@@ -736,6 +736,33 @@ class Stepper(QWidget):
         return self.box.value()
 
 
+class ProjectDots(QWidget):
+    """The projects of a repository in front of its name."""
+
+    STEP = 11
+
+    def __init__(self):
+        super().__init__()
+        self.colors: tuple[str, ...] = ()
+        self.setFixedSize(0, 9)
+        self.hide()
+
+    def show_projects(self, found):
+        self.colors = tuple(project.color for project in found)
+        self.setToolTip("\n".join(project.name for project in found))
+        self.setFixedWidth(self.STEP * len(self.colors))
+        self.setVisible(bool(self.colors))
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        for at, color in enumerate(self.colors):
+            painter.setBrush(QColor(icons.tone_color(color)))
+            painter.drawEllipse(QRectF(at * self.STEP, 1, 7, 7))
+
+
 class Switch(QCheckBox):
     """A setting on one line: the name at the left, the switch at the right edge."""
 
@@ -922,8 +949,9 @@ def _repo_parts(index) -> tuple[str, str, str, str]:
     return path, name, status, branch
 
 
-def _paint_repo(painter: QPainter, rect: QRect, parts, listed: bool = False):
-    """The name first, below it the branch and what is wrong with it. The list adds the path."""
+def _paint_repo(painter: QPainter, rect: QRect, parts, projects, listed: bool = False):
+    """The name first with its star and its projects, below it the branch and what is wrong with
+    it. The list adds the path."""
     path, name, status, branch = parts
     painter.save()
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
@@ -943,6 +971,17 @@ def _paint_repo(painter: QPainter, rect: QRect, parts, listed: bool = False):
     painter.setPen(QColor(C.TEXT))
     shown = QFontMetrics(bold).elidedText(name, Qt.TextElideMode.ElideMiddle, room)
     painter.drawText(QRect(x, top, room, height), middle, shown)
+    if projects is not None:
+        left = x + QFontMetrics(bold).horizontalAdvance(shown) + 6
+        if projects.is_favorite(path) and left + 13 <= rect.right():
+            icons.icon("star-full", "yellow").paint(painter, QRect(left, top + 1, 13, 13))
+            left += 18
+        painter.setPen(Qt.PenStyle.NoPen)
+        for project in projects.of(path):
+            if left + 7 <= rect.right():
+                painter.setBrush(QColor(icons.tone_color(project.color)))
+                painter.drawEllipse(QRectF(left, top + height / 2 - 3.5, 7, 7))
+                left += 11
     line = QRect(x, top + height + 1, room, below)
     painter.setFont(small)
     metrics = QFontMetrics(small)
@@ -974,7 +1013,7 @@ class RepoDelegate(QStyledItemDelegate):
         hovered = bool(option.state & QStyle.StateFlag.State_MouseOver)
         if selected or hovered:
             painter.fillRect(option.rect, QColor(C.SIGNAL_SOFT if selected else C.HOVER))
-        _paint_repo(painter, option.rect, _repo_parts(index), True)
+        _paint_repo(painter, option.rect, _repo_parts(index), self.parent().projects, True)
 
     def sizeHint(self, option, index):
         return QSize(320, 46)
@@ -988,7 +1027,35 @@ class RepoCombo(QComboBox):
         self.setObjectName("repos")
         self.setItemDelegate(RepoDelegate(self))
         self.setMaxVisibleItems(12)
+        # favorites and projects, from the window
+        self.projects = None
+        self._letters = ""
+        self._pause = QElapsedTimer()
         self.view().setMouseTracking(True)
+        self.view().installEventFilter(self)
+
+    def eventFilter(self, watched, event):
+        """Typed letters look for a name. The list itself would compare them with the paths."""
+        if watched is self.view() and event.type() == QEvent.Type.KeyPress:
+            if event.text().strip() and event.text().isprintable():
+                self._look_for(event.text().casefold())
+                return True
+        return super().eventFilter(watched, event)
+
+    def _look_for(self, letters: str):
+        if (
+            self._pause.isValid()
+            and self._pause.elapsed() < QApplication.keyboardInputInterval() * 2
+        ):
+            letters = self._letters + letters
+        self._letters = letters
+        self._pause.start()
+        names = [_repo_parts(self.model().index(i, 0))[1].casefold() for i in range(self.count())]
+        found = next((i for i, name in enumerate(names) if name.startswith(letters)), None)
+        if found is None:
+            found = next((i for i, name in enumerate(names) if letters in name), None)
+        if found is not None:
+            self.view().setCurrentIndex(self.model().index(found, 0))
 
     def showPopup(self):
         self.view().setMinimumWidth(max(self.width(), 480))
@@ -1016,7 +1083,10 @@ class RepoCombo(QComboBox):
             return
         model = self.model()
         _paint_repo(
-            painter, area.adjusted(-6, 0, 0, 0), _repo_parts(model.index(self.currentIndex(), 0))
+            painter,
+            area.adjusted(-6, 0, 0, 0),
+            _repo_parts(model.index(self.currentIndex(), 0)),
+            self.projects,
         )
 
 

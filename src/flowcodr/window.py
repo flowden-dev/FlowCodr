@@ -55,6 +55,7 @@ from .jobs import Job, Writer
 from .keys import KEYS, in_menu, named, sequences
 from .notes import Notes
 from .patch import Patch, PatchError
+from .projects import Projects
 from .repopage import RepositoriesView
 from .repos import Pull, Repos
 from .review import (
@@ -71,9 +72,7 @@ from .sidepanel import SidePanels
 from .sources import Expanded, Source, expand, is_patch_name, natural_key
 from .storage import (
     MAX_REPOSITORIES,
-    REPOSITORY_LIMIT,
     HistoryEntry,
-    ListFull,
     Store,
     path_key,
 )
@@ -185,10 +184,15 @@ class MainWindow(QMainWindow):
         self.asking = False
         self._close_warned = False
         self._waived: dict[tuple[str, str], str] = {}
+        self.projects = Projects(self)
         self.builds = Builds(self)
         # of the button for the builds, when one runs or failed
         self._build_tone = ""
         self.repos = Repos(self)
+        self._counting = QTimer(self)
+        self._counting.setSingleShot(True)
+        self._counting.setInterval(60)
+        self._counting.timeout.connect(self._count_repos)
         self.avatars = Avatars(store.folder / "people", self)
         self.avatars.switch(self._options["profile_pictures"])
         # every view has its own side panel, only the history has none
@@ -270,6 +274,7 @@ class MainWindow(QMainWindow):
         layout.addWidget(self.stack, 1)
         self.build_view = BuildView(self)
         self.build_view.add_requested.connect(self.add_repo)
+        self.projects.changed.connect(self._projects_changed)
         self.stack.addWidget(self.build_view)
         # made when they are wanted
         self.history_view: HistoryView | None = None
@@ -530,7 +535,7 @@ class MainWindow(QMainWindow):
             ("Mark file reviewed", "mark", on_tab("_toggle_mark")),
             ("Find in code", "find", self.focus_find),
             ("Find in all files", "find_all", on_tab("switch_find_scope")),
-            ("Filter files", "goto_file", on_tab("focus_filter")),
+            ("Filter files", "goto_file", self.focus_filter),
             (
                 "Show spaces and tabs",
                 "whitespace",
@@ -565,6 +570,7 @@ class MainWindow(QMainWindow):
                 on_tab("remove_file_comments"),
             ),
             ("Side panel", "panel", self.toggle_panel),
+            ("Favorite", "favorite", self.toggle_favorite),
             ("Open in editor", "editor", self.open_in_editor),
             ("Open folder", "reveal", self.open_place),
             ("Copy commit message", "copy_commit", on_tab("_copy_commit")),
@@ -712,6 +718,14 @@ class MainWindow(QMainWindow):
         front = self.other_view() or self.current_tab()
         if front is not None:
             front.focus_find()
+
+    def focus_filter(self):
+        """The filter of the side panel: files, or repositories."""
+        tab = self.shown_tab()
+        if self.shows_repos() or self.shows_builds():
+            self.other_view().sidebar.find()
+        elif tab is not None:
+            tab.focus_filter()
 
     def open_in_editor(self):
         tab = self.shown_tab()
@@ -1459,49 +1473,62 @@ class MainWindow(QMainWindow):
             self._status(f"Repository list not readable: {exc}", "error")
             return []
 
+    def is_saved(self, root) -> bool:
+        return self.store.is_saved(root)
+
     def remember_repo(self, root: Path) -> bool:
         """Put a repository on the list, or say why there is no room for it."""
         try:
-            self.store.remember(root)
-            return True
-        except ListFull as full:
-            self._status(str(full), "warn")
-            status = self.current_tab().status if self.current_tab() else self.empty.status
-            if self.store.repository_limit() < MAX_REPOSITORIES:
-                status.offer("plus", "Raise limit", lambda: self._add_with_room(root))
-            else:
-                status.offer("repo", "Repositories", self.show_repos)
+            left = self.store.remember(root)
         except Exception as exc:
             self._save_failed(exc)
-        return False
+            return False
+        if left:
+            self._status(f"Limit of {MAX_REPOSITORIES:,} repositories reached", "warn")
+            status = self.current_tab().status if self.current_tab() else self.empty.status
+            status.offer("repo", "Repositories", self.show_repos)
+        return not left
 
-    def remember_repos(self, places: list[Path]) -> list[Path]:
-        """Put several on the list at once. Returns those without room."""
-        left = []
-        for place in places:
-            try:
-                self.store.remember(place)
-            except ListFull:
-                left.append(place)
-            except Exception as exc:
-                self._save_failed(exc)
-                return places[places.index(place) :]
-        return left
+    def remember_repos(self, places: list[Path]) -> list[Path] | None:
+        """Put several on the list at once. Returns those without room, or None when it could not
+        be saved."""
+        try:
+            return self.store.remember(*places)
+        except Exception as exc:
+            self._save_failed(exc)
+            return None
 
-    def set_repository_limit(self, limit: int):
-        self.save(lambda: self.store.set("repository_limit", limit))
+    def set_compact_lists(self, compact: bool):
+        """Narrow rows in the lists of the repositories, in every view."""
+        self.save_later(lambda: self.store.set("compact_lists", compact))
+        for view in (self.build_view, self.repo_view):
+            if view is not None:
+                view.list.set_compact(compact)
 
-    def make_room(self, count: int):
-        """Raise the limit so that some more repositories fit."""
-        needed = len(self.saved_repos()) + count
-        steps = range(REPOSITORY_LIMIT, MAX_REPOSITORIES, 10)
-        self.set_repository_limit(next((n for n in steps if n >= needed), MAX_REPOSITORIES))
+    def toggle_favorite(self):
+        """The chosen repositories, or the one of the patch on screen."""
+        tab, view = self.shown_tab(), self.other_view()
+        if view is None:
+            roots = [tab.target()] if tab is not None else []
+        elif view is self.history_view:
+            roots = [view.current().repository] if view.current() is not None else []
+        else:
+            roots = view.chosen() if view is self.build_view else view.chosen
+        roots = [root for root in roots if root and self.is_saved(root)]
+        if roots:
+            self.projects.toggle_favorite(roots)
 
-    def _add_with_room(self, root: Path):
-        self.make_room(1)
-        if self.remember_repo(root):
-            self._status(f"{root.name} added", "ok")
-            self.repos_changed()
+    def offer_undo(self, text: str, undo):
+        """Something was deleted, and the view on screen can bring it back."""
+        view = self.other_view()
+        if view is not None:
+            view.offer_undo(text, undo)
+
+    def _projects_changed(self):
+        for tab in self.tabs():
+            tab.repos.update()
+        if self.overview is not None:
+            self.overview.projects_changed()
 
     def save(self, action) -> bool:
         try:
@@ -1791,8 +1818,15 @@ class MainWindow(QMainWindow):
     def repos_counted(self):
         """The number on the button: repositories with something to pull."""
         shown = self.shows_repos()
-        due = 0 if shown else sum(map(self.repos.can_pull, self.saved_repos()))
-        self.repos_button.set_count(due)
+        if shown:
+            self.repos_button.set_count(0)
+        elif not self._counting.isActive():
+            # many repositories answer within a moment
+            self._counting.start()
+
+    def _count_repos(self):
+        if not self.shows_repos():
+            self.repos_button.set_count(sum(map(self.repos.can_pull, self.saved_repos())))
 
     def show_history(self):
         self.history_button.setChecked(True)
@@ -1807,6 +1841,11 @@ class MainWindow(QMainWindow):
         self.panels.show(None)
         self.history_view.opened()
         self._update_chrome()
+
+    def show_history_of(self, root: str):
+        """The patches of one repository."""
+        self.show_history()
+        self.history_view.show_repository(root)
 
     # builds
 
@@ -2976,7 +3015,7 @@ class MainWindow(QMainWindow):
         if not self.save(forget):
             return None
         self._elsewhere, self._unchecked = kept, unchecked
-        setups = self.builds.forget(paths)
+        setups, places = self.builds.forget(paths), self.projects.forget(paths)
         self.build_view.project_page.forget(paths)
         self.repos.forget(paths)
         for tab in self.tabs():
@@ -2996,6 +3035,7 @@ class MainWindow(QMainWindow):
             if self.save(put_back):
                 self._elsewhere, self._unchecked = known
                 self.builds.restore(setups)
+                self.projects.restore(places)
                 self._list_changed()
                 for tab in self.tabs():
                     tab.repos_changed()

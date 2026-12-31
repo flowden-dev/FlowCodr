@@ -9,9 +9,10 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QDesktopServices, QFont
+from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (
     QApplication,
+    QHBoxLayout,
     QHeaderView,
     QLabel,
     QStyledItemDelegate,
@@ -41,6 +42,7 @@ from .hints import Hint
 from .jobs import Job
 from .overview import counts_html
 from .patch import Patch, PatchError
+from .scopes import Scopes
 from .storage import HistoryEntry
 from .theme import C
 
@@ -135,6 +137,9 @@ class HistoryView(QWidget):
         self._divided = False
         self._today = date.today()
         self.commit_found.connect(self._update_entry)
+        self.projects = window.projects
+        self.projects.scoped.connect(self._regroup)
+        self.projects.changed.connect(self._regroup)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
@@ -177,6 +182,24 @@ class HistoryView(QWidget):
         self.load(self.current().id if self.current() else 0)
         self.search.setFocus()
         self._clock.start()
+
+    def _regroup(self):
+        """Other projects, or another part of the repositories."""
+        if self.host.shows_history():
+            self._filter()
+
+    def show_repository(self, root: str):
+        self.projects.reveal(root)
+        self.search.setText(Path(root).name)
+        self._filter()
+
+    def offer_undo(self, text: str, undo):
+        def back():
+            self.status.set("Ready")
+            undo()
+
+        self.status.set(text)
+        self.status.offer("undo", "Undo", back)
 
     def _tick(self):
         if self._today != date.today():
@@ -289,7 +312,7 @@ class HistoryView(QWidget):
     def _build_bar(self) -> QWidget:
         bar = self.bar = ActionBar()
         self.open_button = BarButton(
-            "patch", "Open patch", self._open, Hint("Open the patch again", "apply"), main=True
+            "patch", "Open", self._open, Hint("Open the patch again", "apply"), main=True
         )
         self.undo_button = BarButton("undo", "Undo", self._undo, "Put back the files from before")
         self.commit_button = BarButton("commit", "Commit ID", self._copy, "Copy the commit ID")
@@ -316,11 +339,20 @@ class HistoryView(QWidget):
         bar.add_divider()
         bar.add(self.commit_button, self.folder_button, self.backup_button, self.recovery_button)
         bar.add_stretch()
-        self.search = SearchField("search", "Search patch, repository, commit or file")
-        self.search.setFixedWidth(320)
+        self.scopes = Scopes(self.host, self)
+        shown = QWidget()
+        row = QHBoxLayout(shown)
+        row.setContentsMargins(0, 0, 6, 0)
+        row.setSpacing(2)
+        for button in self.scopes.buttons:
+            button.setFixedSize(26, 26)
+            row.addWidget(button)
+        bar.add(shown)
+        self.search = SearchField("search", "Search patch, commit or file")
+        self.search.setFixedWidth(260)
         self.search.textChanged.connect(self._filter_soon)
         bar.add(self.search)
-        bar.spare = [self.recovery_button, self.backup_button]
+        bar.spare = [self.recovery_button, self.backup_button, self.folder_button]
         return bar
 
     # background work
@@ -400,7 +432,11 @@ class HistoryView(QWidget):
     def _filter(self, *_, selected: int = 0):
         self._typed.stop()
         words = self.search.text().casefold().split()
-        found = [e for e in self.entries if e.matches(words)] if words else self.entries
+        found = self.entries
+        if self.projects.scope:
+            found = [entry for entry in found if self.projects.shows(entry.repository)]
+        if words:
+            found = [entry for entry in found if entry.matches(words)]
         keep = selected or (self.current().id if self.current() else 0)
         self.list.blockSignals(True)
         self.list.clear()
@@ -449,9 +485,16 @@ class HistoryView(QWidget):
             item.setText(column, text)
         item.setData(0, Qt.ItemDataRole.UserRole, entry)
         item.setIcon(0, icons.icon(icon, tone))
+        own = self.projects.of(entry.repository)
+        # an empty ring keeps the names below each other
+        if own:
+            item.setIcon(2, icons.icon("disc-full", own[0].color, None))
+        else:
+            item.setIcon(2, icons.icon("disc", "faint") if self.projects.all() else QIcon())
         item.setToolTip(0, words)
         item.setToolTip(1, entry.patch)
-        item.setToolTip(2, entry.repository + (f"\n{entry.branch}" if entry.branch else ""))
+        names = ", ".join(project.name for project in own)
+        item.setToolTip(2, "\n".join(filter(None, (entry.repository, entry.branch, names))))
         item.setToolTip(3, entry.commit_id)
         for column, color in ((0, C.DIM), (1, C.TEXT), (2, C.TEXT), (3, C.DIM)):
             item.setForeground(column, QColor(C.FAINT if entry.undone else color))

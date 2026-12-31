@@ -81,15 +81,23 @@ class PanelHeader(QWidget):
         self.title.setObjectName("section")
         self.title.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
         row.addWidget(self.title)
+        # how much of the list is shown
+        self.note = QLabel()
+        self.note.setObjectName("faint")
+        self.note.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.note.hide()
+        row.addWidget(self.note)
         row.addStretch(1)
-        self._row = row
+        self._row = QHBoxLayout()
+        self._row.setSpacing(2)
+        row.addLayout(self._row)
         self.menu_button = tool_button("chevron-down", "Panel position")
         self.menu_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         self.menu_button.setFixedSize(24, 26)
         menu = QMenu(self.menu_button)
         menu.aboutToShow.connect(lambda: panels.fill_menu(menu))
         self.menu_button.setMenu(menu)
-        row.addWidget(self.menu_button)
+        self._row.addWidget(self.menu_button)
         self._pressed: QPoint | None = None
         self._dragging = False
         self._pace = Pace(DRAG_PACE, panels.drag_to, self)
@@ -99,11 +107,16 @@ class PanelHeader(QWidget):
         button.setFixedSize(24, 26)
         self._row.insertWidget(self._row.count() - 1, button)
 
+    def say(self, text: str):
+        self.note.setText(text)
+        self.note.setVisible(bool(text))
+
     def paintEvent(self, event):
         painter = QPainter(self)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(C.OUTLINE if self.underMouse() else C.LINE_STRONG))
-        left = self.title.geometry().right() + 10
+        last = self.title if self.note.isHidden() else self.note
+        left = last.geometry().right() + 10
         middle = self.height() // 2
         buttons = self.findChildren(QToolButton, options=Qt.FindChildOption.FindDirectChildrenOnly)
         right = min(b.x() for b in buttons if b.isVisibleTo(self))

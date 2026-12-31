@@ -37,7 +37,9 @@ flowchart LR
 | `widgets`, `overview`, `formatted`, `pictureview`, `hover`, `inspector`, `popups`, `components`, `hints` | Parts of the window, tooltips with their hotkey |
 | `review`, `codetools`, `sidepanel` | One patch tab, the place of a side panel |
 | `batchview` | The tab of Patch all |
-| `repos`, `repopage`, `repolist`, `commitview` | What is known about the repositories and the work for it, their view, list and commits |
+| `repos`, `repopage`, `commitview` | What is known about the repositories and the work for it, their view and commits |
+| `projects`, `scopes`, `repolist`, `repopanel` | Favorites and projects, choosing and editing them, the list of repositories, the side panel around it |
+| `merge`, `excerpt`, `changefeed` | One list from the commits of many repositories, the changed lines of a commit, and their place on its page |
 | `builds`, `buildpage`, `buildview`, `buildsetup`, `projectpage` | Build queue, build view and its pages |
 | `window`, `dialogs`, `hotkeypage`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
 
@@ -92,6 +94,16 @@ Changed files are a `Commit` with the ID `WORK`. `commits.details` and `commits.
 `Avatars` keeps the pictures in the folder `people` for a week. GitHub also answers for an address nobody has, so that answer is asked for once and everybody who gets the same one keeps the initials. The downloads run in a thread of their own that ends with the program, because a download cannot be stopped.
 
 The rows only change their place when a round is through and the mouse is not over them.
+
+`Tallies` keeps what each repository adds to the merged list of commits until it is read again, so a list from hundreds of repositories only merges sorted parts.
+
+`excerpt.read` gets all changed lines of a commit with one `git diff`. `excerpt.built` makes one text of them and colors it in a helper process. `ChangeFeed` draws the names of the files over rows of that text.
+
+## Favorites and projects
+
+`Projects` has the favorites, the projects with their repositories, and the `Scope`, which is the part of the list that is shown. The window has one, so a filter is the same in every view. It is saved with `set_many` before it counts. `free_color` takes the next color of `theme.PROJECT_COLORS` that looks different from those in use.
+
+`RepoPanel` is the side panel of `RepositoriesView` and `BuildView`. A view gives it `Row` objects in sections, `arranged` leaves out the closed ones, and `RepoList` only makes items for the rest. `Row.state` is the dot, and `RepoDelegate` decides what fits into a row: the name and what is up come first, then the projects, then the branch and quiet words.
 
 ## Repositories of a patch
 

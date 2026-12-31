@@ -86,7 +86,7 @@ def test_closing_does_not_wait_for_a_running_read(qtbot, window, monkeypatch):
 def test_the_details_are_beside_the_list(qtbot, window):
     applied(qtbot, window, window.current_tab())
     dialog = open_history(qtbot, window)
-    assert dialog.search.placeholderText() == "Search patch, repository, commit or file"
+    assert dialog.search.placeholderText() == "Search patch, commit or file"
 
     def place(widget):
         return widget.mapTo(dialog, widget.rect().topLeft())
