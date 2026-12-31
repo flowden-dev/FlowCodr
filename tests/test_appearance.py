@@ -4,6 +4,7 @@ import re
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QFont
 from PySide6.QtWidgets import QApplication, QLabel
 
 from flowcodr import theme
@@ -107,3 +108,16 @@ def test_the_setting_is_saved(qtbot, tmp_path, appearance):
     window.store.set("theme", "light")
     window._apply_theme()
     assert appearance.choice == "light"
+
+
+def test_lists_and_menus_have_the_font_of_the_window(qapp):
+    """Windows gives them one of their own when the application starts."""
+    looks = Appearance(qapp, "IBM Plex Mono")
+    before = qapp.font()
+    other = QFont(before)
+    other.setPointSizeF(before.pointSizeF() + 3)
+    names = ("QAbstractItemView", "QMenu")
+    for name in names:
+        qapp.setFont(other, name)
+    looks._keep_fonts()
+    assert all(qapp.font(name) == before for name in names)

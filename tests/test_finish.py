@@ -28,7 +28,7 @@ def elsewhere(qtbot, tmp_path, repo, patch, message="Return two", todo=()):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
     wait_idle(qtbot, window)
-    window.set_commits_elsewhere(tab.target(), True)
+    window.set_commits_elsewhere([tab.target()], True)
     return window, tab
 
 

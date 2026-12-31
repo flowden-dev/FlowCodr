@@ -151,11 +151,12 @@ def test_the_order_of_the_repository_buttons(window):
 
 
 def test_the_rail_has_the_menu_on_top_and_the_history_below(window):
-    menu, panel, patches, builds, history, settings = window.rail_buttons
+    menu, panel, repos, patches, builds, history, settings = window.rail_buttons
     names = [button.accessibleName() for button in window.rail_buttons]
-    assert names == ["Menu", "Hide side panel", "Patches", "Builds", "History", "Settings"]
-    assert menu.y() < panel.y() < window.rail_tools.y() < patches.y()
-    assert patches.y() < builds.y() < history.y() < settings.y()
+    assert names[:5] == ["Menu", "Hide side panel", "Repositories", "Patches", "Builds"]
+    assert names[5:] == ["History", "Settings"]
+    assert menu.y() < panel.y() < window.rail_tools.y() < repos.y()
+    assert repos.y() < patches.y() < builds.y() < history.y() < settings.y()
     entries = [action.text() for action in window.menu_button.menu().actions()]
     assert "Open patches or ZIP…" in entries
     assert "Reset layout" in entries

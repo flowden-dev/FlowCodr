@@ -694,8 +694,10 @@ def test_a_repository_that_is_forgotten_loses_its_setup(qtbot, place):
     repo = place.repository("alpha")
     window = opened(qtbot, place)
     window.builds.save_setup(repo, RELEASE)
-    window._forget_repos([str(repo)])
+    restore = window.forget_repos([str(repo)])
     assert not window.builds.is_ready(repo) and place.store.get("builds") == []
+    restore()
+    assert window.builds.setup(repo) == RELEASE and window.saved_repos() == [str(repo)]
 
 
 def test_single_modes_and_clean(qtbot, place):

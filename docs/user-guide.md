@@ -1,6 +1,6 @@
 # User guide
 
-[Open](#open-patches) · [Repositories](#repositories) · [Layout](#layout) · [Review](#review) · [Pictures](#pictures) · [Names](#look-up-names) · [Annotations](#annotations) · [Edit](#edit-a-patch) · [Apply](#apply-commit-and-push) · [Secrets](#secret-check) · [Builds](#builds) · [Projects](#project-settings) · [Build guard](#build-guard) · [History](#history) · [Hotkeys](#hotkeys) · [Settings](#settings)
+[Open](#open-patches) · [Repositories](#repositories) · [Find](#find-the-repository) · [Layout](#layout) · [Review](#review) · [Pictures](#pictures) · [Names](#look-up-names) · [Annotations](#annotations) · [Edit](#edit-a-patch) · [Apply](#apply-commit-and-push) · [Secrets](#secret-check) · [Builds](#builds) · [Projects](#project-settings) · [Build guard](#build-guard) · [History](#history) · [Hotkeys](#hotkeys) · [Settings](#settings)
 
 ## Open patches
 
@@ -11,6 +11,57 @@ A ZIP is read without unpacking it. If it has a `__README.html` report from the 
 ![The Notes page with a summary and a to-do list](images/notes.png)
 
 ## Repositories
+
+This view opens when FlowCodr is started without a patch, and with <kbd>Alt</kbd>+<kbd>A</kbd>. It shows what is new in every saved repository.
+
+![The repositories with their updates and the latest commits](images/repositories.png)
+
+The list on the left has those with an update first, then those with a problem. The icons:
+
+| Icon | Meaning |
+| --- | --- |
+| Arrow down | New commits on the server |
+| Arrow up | Your commits are not pushed yet |
+| Green check | Up to date |
+| Triangle | Needs you: own and new commits, no answer from the server, or a merge that is not finished |
+| Red cross | The folder is missing or not readable |
+| Circle | Not checked, or a branch that is only on this computer |
+
+The servers are asked when the view opens, when you come back to it after two minutes, and every ten minutes while it is open. <kbd>Ctrl</kbd>+<kbd>F5</kbd> asks at once.
+
+### Pull
+
+The button with the number in a row pulls this repository. **Pull all** gets every update. To pull some of them, choose them with <kbd>Ctrl</kbd> or <kbd>Shift</kbd> and click **Pull**.
+
+A pull only moves the branch forward. When you and the server both have new commits, or a changed file is in the way, nothing is touched, and the reason is above the commits of the repository. A pull waits for a patch or a build that uses the same repository.
+
+### Commits
+
+**All repositories** has the commits of all of them by day, the latest first. Choose a repository to see only its own, with those you have not pulled at the top. The list has the current branch.
+
+| Mark | Commit |
+| --- | --- |
+| Arrow down | On the server, not pulled |
+| Arrow up | Yours, not pushed |
+| Dot | From somebody else, new since you last closed FlowCodr |
+
+**New** shows only the new ones, and the check beside it marks them as seen. The search finds words, people, repositories and commit IDs.
+
+On the right is the commit with its message and files. Click a file, or press <kbd>Enter</kbd> on a commit, to see what changed. <kbd>F8</kbd> goes to the next file, <kbd>F6</kbd> to the next change, and <kbd>Esc</kbd> back to the commits.
+
+### Add and remove
+
+Click the plus or drop folders onto the window. A folder that is no repository is searched for repositories, two levels deep. The button beside the plus has the order of the list, the limit (20 at first, up to 50) and **Remove missing**.
+
+**Options** and the menu of a right-click have:
+
+| Option | Meaning |
+| --- | --- |
+| Check for updates | Ask the server here and before a patch is applied |
+| Only apply | You commit and push in another program |
+| Remove | Take it off the list. The folder stays, and **Undo** brings it back |
+
+## Find the repository
 
 A patch is compared with every repository on your list. The squares in the side panel show the result: green fits, amber is applied already, gray does not fit. Click a square to choose its repository.
 
@@ -24,13 +75,11 @@ There are 20 squares, for the most relevant repositories in this order:
 
 A number such as `+14` stands for the rest. It is compared too, and a click opens the whole list. The repository you choose always has a square.
 
-**Settings**, **Repositories** has the limit of the list. It is 20 at first and can be 50.
-
 ## Layout
 
-The buttons at the bottom left change between **Patches**, **Builds** and **History**. The gears open the settings.
+The buttons at the bottom left change between **Repositories**, **Patches**, **Builds** and **History**. The gears open the settings.
 
-Patches and builds have a side panel each. Drag its top line to move it. Near the left or right edge it docks, anywhere else it becomes a window of its own. The arrow in the line has the same places, and a double click switches between docked and floating.
+Every view except the history has a side panel. Drag its top line to move it. Near the left or right edge it docks, anywhere else it becomes a window of its own. The arrow in the line has the same places, and a double click switches between docked and floating.
 
 <kbd>Ctrl</kbd>+<kbd>B</kbd> or the button below the menu hides the panel and brings it back in the same size. The next start has it at the same place, and never hidden. **Reset layout** in the menu restores the original one.
 
@@ -267,7 +316,6 @@ The defaults are made for the left hand, with the right one at the mouse. They f
 | Commit | What follows a review and an apply, secret check |
 | Build | Which repositories test and build their patches, memory limit, compilers at once, MSBuild, variables for every build, folder of the test copies |
 | Code-Patcher | How reports are used |
-| Repositories | Update check and **Only apply** per repository, and how many the list takes |
 | System | Explorer menu, data folder |
 
 ![FlowCodr with the light theme](images/light.png)

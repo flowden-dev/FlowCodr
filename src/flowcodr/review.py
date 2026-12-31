@@ -121,7 +121,7 @@ from .storage import path_key
 from .updates import Updated, UpdateState, forecast
 from .updates import check as check_updates
 from .updates import update as install_update
-from .widgets import DiffView, SourceEditor
+from .widgets import DiffView, SourceEditor, prepared
 
 TAB_COMPARE, TAB_NOTES, TAB_COMMIT, TAB_SOURCE, TAB_BUILD, TAB_LOG = range(6)
 # narrower tabs do not list the steps in the status bar
@@ -2191,7 +2191,7 @@ class ReviewTab(QWidget):
         finally:
             self._asking = False
         if stop and choice != "cancel":
-            self.host.set_checks_updates(items[0][0].root, False)
+            self.host.set_checks_updates([items[0][0].root], False)
         answered(choice)
         self._catch_up()
         self.host.job_finished(self)
@@ -2609,12 +2609,7 @@ class ReviewTab(QWidget):
         view, turn = self.view, Turn(shown is not None)
 
         def compared():
-            rendered = helpers.compare(self._work(view, index, encoding), turn)
-            if rendered.picture is not None:
-                return self._with_pictures(rendered)
-            if rendered.formatted is None:
-                return rendered
-            return dataclasses.replace(rendered, formatted=decode_images(rendered.formatted))
+            return prepared(helpers.compare(self._work(view, index, encoding), turn))
 
         job = Job(compared, self)
         job.view, job.turn, job.waiting = view, turn, shown
@@ -2642,13 +2637,6 @@ class ReviewTab(QWidget):
         if isinstance(view, Preview):
             return view.comparison(index, encoding)
         return Comparison.of(view, index, encoding)
-
-    @staticmethod
-    def _with_pictures(rendered):
-        picture = drawn(rendered.picture, draw_svg)
-        if picture.before is None and picture.after is None:
-            return dataclasses.replace(rendered, picture=None, remark=picture.problem)
-        return dataclasses.replace(rendered, picture=picture)
 
     def _show_page(self, page: int):
         """Another page of a PDF, another size of an icon or another frame."""

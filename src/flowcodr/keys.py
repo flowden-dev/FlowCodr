@@ -57,7 +57,7 @@ GROUPS = (
         "Apply",
         (
             Action("through", "upload", "Apply, commit and push", "F4"),
-            Action("apply_all", "bolt", "Patch all", "F3"),
+            Action("apply_all", "bolt", "Patch or pull all", "F3"),
             Action("apply", "bolt", "Next step", "Ctrl+Return"),
             Action("undo", "undo", "Undo apply", "Ctrl+Shift+Z"),
             Action("finish", "power", "Close patch or window", "Ctrl+Q"),
@@ -66,6 +66,7 @@ GROUPS = (
     (
         "Views",
         (
+            Action("repositories", "repo", "Repositories", "Alt+[A]"),
             Action("patches", "patch", "Patches", "Alt+[Q]"),
             Action("builds", "hammer", "Builds", "Alt+[W]"),
             Action("history", "history", "History", "Alt+[E]"),

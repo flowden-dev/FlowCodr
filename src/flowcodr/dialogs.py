@@ -19,7 +19,6 @@ from PySide6.QtWidgets import (
     QFontComboBox,
     QGridLayout,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QListWidget,
@@ -42,7 +41,6 @@ from .components import (
     Stepper,
     Switch,
     app_pixmap,
-    brief,
     file_tag,
     icon_label,
     linked_options,
@@ -53,12 +51,11 @@ from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
 from .hotkeypage import HotkeyPage
 from .integration import KIND_LABELS, KINDS
 from .jobs import Job
-from .storage import MAX_REPOSITORIES, path_key
 from .theme import C, code_family
 
 REPOSITORY_URL = "https://github.com/flowden-dev/FlowCodr"
 COL_PATH, COL_UPDATES, COL_ONLY = range(3)
-PAGES = ("General", "Hotkeys", "Commit", "Build", "Code-Patcher", "Repositories", "System")
+PAGES = ("General", "Hotkeys", "Commit", "Build", "Code-Patcher", "System")
 THEMES = (("system", "System"), ("dark", "Dark"), ("light", "Light"))
 OPTION_GROUPS = (
     (
@@ -158,8 +155,6 @@ class SettingsDialog(QDialog):
         self.categories.currentRowChanged.connect(self._show_page)
         outer.addWidget(self.categories)
         outer.addWidget(self.pages, 1)
-        self.added = False
-        self._add_job = None
         self._editor_paths = dict(store.get("editor_paths", {}) or {})
 
         layout = self._add_page("General", "gears")
@@ -279,64 +274,6 @@ class SettingsDialog(QDialog):
         stay.setEnabled(self.report_options["use_reports"].isChecked())
         self.report_options["use_reports"].toggled.connect(stay.setEnabled)
         layout.addStretch()
-
-        layout = self._add_page("Repositories", "repo")
-        self.repo_heading = layout.itemAt(0).widget()
-        self.repo_list = QTreeWidget()
-        self.repo_list.setObjectName("repoChoices")
-        self.repo_list.setMinimumHeight(220)
-        self.repo_list.setIconSize(QSize(14, 14))
-        self.repo_list.setRootIsDecorated(False)
-        self.repo_list.setHeaderLabels(["Path", "Check for updates", "Only apply"])
-        titles = self.repo_list.headerItem()
-        titles.setToolTip(COL_UPDATES, "Look for new commits on the server before applying")
-        titles.setToolTip(COL_ONLY, "You commit and push in another program")
-        header = self.repo_list.header()
-        header.setStretchLastSection(False)
-        header.setSectionsMovable(False)
-        header.setSectionResizeMode(COL_PATH, QHeaderView.ResizeMode.Stretch)
-        for column in (COL_UPDATES, COL_ONLY):
-            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        self.repo_list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
-        self.repo_list.setSelectionMode(QTreeWidget.SelectionMode.ExtendedSelection)
-        layout.addWidget(self.repo_list, 1)
-        self.repo_note = _note(name="warnNote")
-        self.repo_note.setTextFormat(Qt.TextFormat.PlainText)
-        self.repo_note.hide()
-        layout.addWidget(self.repo_note)
-        repo_buttons = QHBoxLayout()
-        repo_buttons.setSpacing(4)
-        self.add_repo = QPushButton(icons.icon("folder-plus"), " Add")
-        self.add_repo.setToolTip("Add a repository" if window.engine else "Git not found")
-        self.add_repo.setEnabled(window.engine is not None)
-        self.add_repo.clicked.connect(self._add_repo)
-        self.remove_repo = QPushButton(icons.icon("trash"), " Remove")
-        self.remove_repo.setToolTip("Take them off this list. The folders stay.")
-        self.remove_repo.clicked.connect(self._remove_selected)
-        self.remove_missing = QPushButton(icons.icon("x-circle"), " Remove missing")
-        self.remove_missing.setToolTip("Take folders that no longer exist off this list")
-        self.remove_missing.clicked.connect(self._remove_missing)
-        repo_buttons.addWidget(self.add_repo)
-        repo_buttons.addWidget(self.remove_repo)
-        repo_buttons.addWidget(self.remove_missing)
-        repo_buttons.addStretch()
-        limit = QLabel("Limit")
-        limit.setObjectName("dim")
-        self.repo_limit = Stepper(
-            1, MAX_REPOSITORIES, store.repository_limit(), "", "Repository limit"
-        )
-        self.repo_limit.setToolTip("How many repositories a patch is compared with")
-        repo_buttons.addWidget(limit)
-        repo_buttons.addSpacing(4)
-        repo_buttons.addWidget(self.repo_limit)
-        layout.addLayout(repo_buttons)
-        self._elsewhere = {path_key(path): path for path in window.elsewhere_repos()}
-        self._unchecked = {path_key(path): path for path in window.unchecked_repos()}
-        self.repo_list.itemSelectionChanged.connect(
-            lambda: self.remove_repo.setEnabled(bool(self.repo_list.selectedItems()))
-        )
-        self._fill_repos()
-        self.repo_list.itemChanged.connect(self._repo_ticked)
 
         layout = self._add_page("System", "plug")
         layout.addWidget(_heading("Context menu installation"))
@@ -629,133 +566,12 @@ class SettingsDialog(QDialog):
         self.editor_problem.setText(problem)
         self.editor_problem.setVisible(bool(problem))
 
-    def _repo_ticked(self, item, column):
-        path = item.data(COL_PATH, Qt.ItemDataRole.UserRole)
-        ticked = item.checkState(column) == Qt.CheckState.Checked
-        for owner, paths, listed in (
-            (COL_ONLY, self._elsewhere, ticked),
-            (COL_UPDATES, self._unchecked, not ticked),
-        ):
-            if column == owner:
-                paths.pop(path_key(path), None)
-                if listed:
-                    paths[path_key(path)] = path
-
-    def _fill_repos(self):
-        blocker = QSignalBlocker(self.repo_list)
-        self.repo_list.clear()
-        repos = self.window.saved_repos()
-        for path in repos:
-            exists = Path(path).is_dir()
-            item = QTreeWidgetItem([path, "", ""])
-            item.setData(COL_PATH, Qt.ItemDataRole.UserRole, path)
-            item.setSizeHint(COL_PATH, QSize(0, 28))
-            for column, ticked in (
-                (COL_UPDATES, path_key(path) not in self._unchecked),
-                (COL_ONLY, path_key(path) in self._elsewhere),
-            ):
-                item.setCheckState(
-                    column, Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked
-                )
-            item.setToolTip(COL_PATH, path if exists else f"{path}\nThis folder no longer exists.")
-            if not exists:
-                item.setIcon(COL_PATH, icons.icon("x-circle", "error"))
-                item.setForeground(COL_PATH, Qt.GlobalColor.gray)
-            self.repo_list.addTopLevelItem(item)
-        blocker.unblock()
-        self.repo_heading.setText(f"Repositories: {len(repos)}")
-        # those on the list are never dropped by a lower limit
-        self.repo_limit.box.setMinimum(max(1, len(repos)))
-        self.remove_repo.setEnabled(False)
-        self.remove_missing.setEnabled(any(not Path(p).is_dir() for p in repos))
-
-    def _say(self, text: str = "", tip: str = ""):
-        self.repo_note.setText(text)
-        self.repo_note.setToolTip(tip)
-        self.repo_note.setVisible(bool(text))
-
-    def _add_repo(self):
-        if self._add_job is not None or self.window.engine is None:
-            return
-        self._say()
-        folder = QFileDialog.getExistingDirectory(self, "Add repository")
-        if not folder:
-            return
-        engine, name = self.window.engine, Path(folder).name or folder
-        job = Job(lambda: engine.repo_state(Path(folder)), self.window)
-        self._add_job = job
-
-        def finished():
-            if job.abandoned:
-                return
-            self._add_job = None
-            self.add_repo.setEnabled(True)
-            job.deleteLater()
-            if job.error is None:
-                self._remember_repo(job.value.root)
-                return
-            problem = str(job.error)
-            if "not a git repository" in problem.casefold():
-                self._say(f"Not a Git repository: {name}", problem)
-            else:
-                self._say(f"{name} not added: {brief(problem)}", problem)
-
-        self.add_repo.setEnabled(False)
-        self._say(f"Checking {name}…")
-        job.finished.connect(finished)
-        job.start()
-
-    def _remember_repo(self, root: Path):
-        """Saved at once, like a removal."""
-        key = path_key(root)
-        known = {path_key(path) for path in self.window.saved_repos()}
-        if key not in known:
-            limit = self.repo_limit.value()
-            if len(known) >= limit:
-                self._say(f"Limit of {limit} repositories reached")
-                return
-            if not self.window.save(lambda: self.window.store.remember(root, limit)):
-                self._say(f"{root.name} not saved")
-                return
-            self.added = True
-            self._fill_repos()
-        self._say()
-        for i in range(self.repo_list.topLevelItemCount()):
-            item = self.repo_list.topLevelItem(i)
-            if path_key(item.data(COL_PATH, Qt.ItemDataRole.UserRole)) == key:
-                self.repo_list.clearSelection()
-                self.repo_list.setCurrentItem(item)
-                self.repo_list.scrollToItem(item)
-                break
-
     def done(self, result):
-        # the check ends in the background, so the window closes at once
-        job, self._add_job = self._add_job, None
-        if job is not None:
-            job.token.cancel()
-            self.window.retire(job)
         job, self._space_job = self._space_job, None
         if job is not None:
             job.token.cancel()
             self.window.retire(job)
         super().done(result)
-
-    def _remove_repos(self, paths):
-        self._say()
-        if paths and self.window._forget_repos(paths):
-            for path in paths:
-                self._elsewhere.pop(path_key(path), None)
-                self._unchecked.pop(path_key(path), None)
-            self._fill_repos()
-
-    def _remove_selected(self):
-        chosen = self.repo_list.selectedItems()
-        paths = [item.data(COL_PATH, Qt.ItemDataRole.UserRole) for item in chosen]
-        self._remove_repos(paths)
-
-    def _remove_missing(self):
-        paths = [p for p in self.window.saved_repos() if not Path(p).is_dir()]
-        self._remove_repos(paths)
 
     def _chosen_kinds(self) -> list[str]:
         return [kind for kind, box in self.menu_kinds.items() if box.isChecked()]
@@ -784,9 +600,6 @@ class SettingsDialog(QDialog):
             "menu_kinds": self._chosen_kinds(),
             "ignored_secrets": self._ignored,
             "hotkeys": dict(self.hotkeys.chosen),
-            "repository_limit": self.repo_limit.value(),
-            "commit_elsewhere": list(self._elsewhere.values()),
-            "skip_update_check": list(self._unchecked.values()),
             **{key: box.isChecked() for key, box in self.options.items()},
             **{key: box.isChecked() for key, box in self.report_options.items()},
         }

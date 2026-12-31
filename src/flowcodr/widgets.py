@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 import threading
 from bisect import bisect_left, bisect_right
+from dataclasses import replace
 from functools import lru_cache, partial
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
@@ -34,12 +35,13 @@ from PySide6.QtWidgets import (
 from . import icons
 from .components import IconLabel, Splitter
 from .diff import Rendered, character_index, colors_of, utf16_length
-from .formatted import FormattedView
+from .formatted import FormattedView, decode_images
 from .glide import COMPLETE, MOVED, next_view, on_screen, start_over
 from .keys import named
 from .lines import ADDED, EQUAL, GAP, REMOVED, Colors, Lines
 from .overview import OVERVIEW_WIDTH, ChangeOverview, OverviewData
-from .pictureview import PictureView
+from .pictures import drawn
+from .pictureview import PictureView, draw_svg
 from .symbols import Scope, chain
 from .theme import MONO_FAMILY, C, shown, theme
 
@@ -55,6 +57,18 @@ SCOPE_ICONS = {
 
 
 NOTHING = Lines.of(())
+
+
+def prepared(rendered: Rendered) -> Rendered:
+    """The work on pictures that is left after a comparison. It takes a moment, so for a job."""
+    if rendered.picture is not None:
+        picture = drawn(rendered.picture, draw_svg)
+        if picture.before is None and picture.after is None:
+            return replace(rendered, picture=None, remark=picture.problem)
+        return replace(rendered, picture=picture)
+    if rendered.formatted is None:
+        return rendered
+    return replace(rendered, formatted=decode_images(rendered.formatted))
 
 
 @lru_cache(maxsize=512)

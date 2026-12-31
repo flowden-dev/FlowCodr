@@ -1258,6 +1258,7 @@ class DropOverlay(QWidget):
     def __init__(self, parent):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.icon, self.text = "patch", "Drop to review"
         self.hide()
 
     def paintEvent(self, event):
@@ -1272,7 +1273,7 @@ class DropOverlay(QWidget):
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(frame, 10, 10)
         center = self.rect().center()
-        icons.icon("patch", "signal").paint(
+        icons.icon(self.icon, "signal").paint(
             painter, QRect(center.x() - 28, center.y() - 70, 56, 56)
         )
         painter.setFont(mono(13, True))
@@ -1280,7 +1281,7 @@ class DropOverlay(QWidget):
         painter.drawText(
             QRect(0, center.y() - 4, self.width(), 30),
             Qt.AlignmentFlag.AlignCenter,
-            "Drop to review",
+            self.text,
         )
 
 
@@ -1358,7 +1359,6 @@ class Notice(QWidget):
 class EmptyState(QWidget):
     open_requested = Signal()
     folder_requested = Signal()
-    add_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -1389,21 +1389,14 @@ class EmptyState(QWidget):
         self.folder_button = QPushButton(icons.icon("folder"), " Open folder")
         hint(self.folder_button, Hint("Open every patch in a folder", "open_folder"))
         self.folder_button.clicked.connect(self.folder_requested)
-        self.add_button = QPushButton(icons.icon("folder-plus"), " Add repository")
-        self.add_button.clicked.connect(self.add_requested)
-        for button in (self.open_button, self.folder_button, self.add_button):
+        for button in (self.open_button, self.folder_button):
             buttons.addWidget(button)
         buttons.addStretch()
-        self.facts = QLabel()
-        self.facts.setObjectName("faint")
-        self.facts.setAlignment(Qt.AlignmentFlag.AlignCenter)
         column.addWidget(logo)
         column.addSpacing(6)
         column.addWidget(title)
         column.addSpacing(14)
         column.addLayout(buttons)
-        column.addSpacing(16)
-        column.addWidget(self.facts)
         outer.addLayout(column)
         outer.addStretch(4)
 

@@ -3,6 +3,7 @@
 Usage: python scripts/demo.py [output-folder]   (default: docs/images)
 """
 
+import contextlib
 import json
 import os
 import subprocess
@@ -935,6 +936,98 @@ class BatchStage(Stage):
         self.wait(lambda: view.over)
 
 
+class TeamStage(Stage):
+    """The view of the repositories, with a team that works on them."""
+
+    PEOPLE = ("Mara Lind", "Jonas Weber", "Aiko Tanaka", "Sam Okoro")
+    # commits of the team, and how many of them were not pulled yet
+    REPOS = (
+        ("stats-hud", 2, "Show the ping in the lobby", "Speed up the ring buffer"),
+        ("map-editor", 3, "Load large maps in parts", "Undo a moved wall", "Keep the zoom"),
+        ("launcher", 1, "Retry a broken download", "Remember the last server"),
+        ("game-tools", 0, "Read Unicode names", "Split the parser into two files"),
+        ("notes-cli", 0, "Sort by date", "Explain the export format"),
+        ("shader-lab", 0, "Cache compiled shaders", "Name the line of an error"),
+        ("build-scripts", 0, "Update the runners", "Remove an unused step"),
+        ("asset-server", 1, "Limit the size of an upload", "Log slow requests"),
+        ("net-proxy", 0, "Check the port before connecting", "Close idle sessions"),
+    )
+    BODY = "The answer of the server came after the first draw, so the value was missing.\n\n"
+    BODY += "- one request instead of three\n- the old value stays until the new one is there"
+
+    def __init__(self, app, output: Path, folder: Path):
+        self.app, self.output, self.folder = app, output, folder
+        self.shots: list[Path] = []
+        self.store = Store(folder / "settings")
+        self.now = int(time.time())
+        for number, (name, waiting, *subjects) in enumerate(self.REPOS):
+            self.store.remember(self._repository(number, name, waiting, subjects))
+        self.window = MainWindow(self.store, [])
+        self.window.resize(1440, 860)
+        self.window.show()
+
+    def _commit(self, repo: Path, person: str, subject: str, ago: int):
+        path = repo / "src" / "client.py"
+        path.parent.mkdir(exist_ok=True)
+        with path.open("a") as file:
+            file.write(f"\n\ndef step_{ago}(value):\n    return value + {ago % 9}\n")
+        git(repo, "add", ".")
+        mail = f"{person.split()[0].lower()}@example.invalid"
+        for role in ("user.name", person), ("user.email", mail):
+            git(repo, "config", *role)
+        with self._at(ago):
+            git(repo, "commit", "-qm", f"{subject}\n\n{self.BODY}")
+
+    @contextlib.contextmanager
+    def _at(self, ago: int):
+        """Commits are made so many seconds ago."""
+        names = "GIT_COMMITTER_DATE", "GIT_AUTHOR_DATE"
+        os.environ.update(dict.fromkeys(names, f"{self.now - ago} +0000"))
+        try:
+            yield
+        finally:
+            for name in names:
+                del os.environ[name]
+
+    def _repository(self, number: int, name: str, waiting: int, subjects) -> Path:
+        with self._at(86400 * 20):
+            repo = make_repo(self.folder / "dev", name, {"README.md": f"# {name}\n"})
+        origin = self.folder / f"{name}.git"
+        for i, subject in enumerate(("Add the license", *subjects)):
+            ago = (len(subjects) - i) * 5200 + number * 2300 + 400
+            ago += 0 if i > len(subjects) - max(1, waiting) else 86400 * (1 + number % 3)
+            self._commit(repo, self.PEOPLE[(number + i) % 4], subject, ago)
+        git(repo, "clone", "-q", "--bare", str(repo), str(origin))
+        git(repo, "remote", "add", "origin", str(origin))
+        git(repo, "fetch", "-q")
+        git(repo, "branch", "-q", "--set-upstream-to=origin/main")
+        if waiting:
+            git(repo, "reset", "-q", "--hard", f"HEAD~{waiting}")
+        git(repo, "config", "user.name", "Demo")
+        git(repo, "config", "user.email", "demo@example.invalid")
+        if name == "asset-server":
+            (repo / "own.txt").write_text("own\n")
+            git(repo, "add", ".")
+            with self._at(9000):
+                git(repo, "commit", "-qm", "Try another limit")
+        if name == "notes-cli":
+            (repo / "README.md").write_text("# notes\n")
+        return repo
+
+    def run(self):
+        self.wait(lambda: self.window.engine and self.window.idle())
+        view = self.window.repo_view
+        end = time.monotonic() + 1
+        self.wait(lambda: view.detail.details and time.monotonic() > end)
+        first = view.commits.rows()[2]
+        view.commits.setCurrentIndex(view.commits.model().index(2))
+        self.wait(lambda: view.detail.details and view.detail.details.commit.oid == first.oid)
+        self.save("repositories.png")
+
+    def close(self):
+        self.window.close()
+
+
 def main() -> int:
     output = Path(sys.argv[1] if len(sys.argv) > 1 else "docs/images").resolve()
     output.mkdir(parents=True, exist_ok=True)
@@ -959,7 +1052,10 @@ def main() -> int:
         batch = BatchStage(app, output, folder / "batch")
         batch.run()
         batch.close()
-    for shot in (*stage.shots, *batch.shots):
+        team = TeamStage(app, output, folder / "team")
+        team.run()
+        team.close()
+    for shot in (*stage.shots, *batch.shots, *team.shots):
         print(f"Saved {shot}")
     return 0
 

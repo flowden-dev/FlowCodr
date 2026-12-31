@@ -39,10 +39,11 @@ Automatic tests do not cover these. Check them on Windows:
 1. Run `Setup-Windows.cmd` over an older version. Settings, history and the Explorer menu must move, with one menu entry left.
 2. Search for FlowCodr in the Start menu. The entry must have its icon.
 3. Open a patch, a ZIP and a folder from Explorer, also while the app is running.
-4. Drag the side panels of the patches and the builds to the right edge, out of the window, onto a second screen and back. Restart in between: they must be where they were.
+4. Drag the side panels of the repositories, the patches and the builds to the right edge, out of the window, onto a second screen and back. Restart in between: they must be where they were.
 5. Switch the keyboard of Windows between German and English while the app is open. The tooltip of **Annotate** must change, and so must the key that works.
 6. Look at both themes at 100, 150 and 200 % scaling, and switch the theme of Windows while the app is open.
 7. Press <kbd>Ctrl</kbd>+<kbd>E</kbd> with the solution open in Visual Studio. The file must open at its line.
 8. Run `python -m pytest tests/test_real_build.py`, then build a solution with every Visual Studio version you have. Stop a build and look in Task Manager for `cl.exe` and `MSBuild.exe`: none may be left.
 9. Set the memory limit to 30 % and build a file with a table of a million objects with default values. The build must stop and name the file.
-10. Commit and push through Git Credential Manager, signed in and signed out.
+10. Open **Repositories** with some that are behind, pull one and then all. Drop a folder with several repositories onto the window.
+11. Commit and push through Git Credential Manager, signed in and signed out.

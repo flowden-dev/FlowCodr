@@ -1,0 +1,780 @@
+import shutil
+import time
+from pathlib import Path
+from subprocess import CalledProcessError
+
+import pytest
+from conftest import run
+from PySide6.QtCore import QMimeData, QPoint, QPointF, Qt, QUrl
+from PySide6.QtGui import QDropEvent
+from PySide6.QtWidgets import QApplication, QFileDialog, QMenu
+from test_update_flow import Team, text
+
+from flowcodr.commits import Commit
+from flowcodr.commitview import Head, ago, day_name, initials, with_heads
+from flowcodr.repolist import RepoDelegate, Row
+from flowcodr.repopage import PAGE_CHANGES, PAGE_COMMITS
+from flowcodr.storage import Store
+from flowcodr.window import MainWindow
+
+LEFT = Qt.MouseButton.LeftButton
+WAIT = 20000
+
+
+@pytest.fixture
+def teams(tmp_path):
+    found = []
+    for name in ("alpha", "beta", "gamma"):
+        team = Team(tmp_path, name)
+        run(team.mate, "config", "user.name", f"Mate {name.title()}")
+        run(team.mate, "config", "user.email", f"{name}@example.invalid")
+        found.append(team)
+    return found
+
+
+@pytest.fixture
+def start(qtbot, tmp_path):
+    """Opens the tool, as a double click on its icon does."""
+
+    def opened(repos, *patches, store=None):
+        store = store or Store(tmp_path / "settings")
+        for repo in repos:
+            store.remember(getattr(repo, "repo", repo))
+        window = MainWindow(store, [str(path) for path in patches])
+        qtbot.addWidget(window)
+        window.resize(1400, 800)
+        window.show()
+        settled(qtbot, window)
+        return window
+
+    return opened
+
+
+def settled(qtbot, window):
+    qtbot.waitUntil(lambda: window._git_searched and window.idle(), timeout=WAIT)
+    qtbot.wait(150)
+    view = window.repo_view
+    if view is not None:
+        qtbot.waitUntil(lambda: view.detail._job is None and not view._later.isActive())
+
+
+def rows(view):
+    return {row.name: row for row in view._rows()}
+
+
+def words(view, name):
+    return " ".join(text for text, _ in rows(view)[name].words)
+
+
+def listed(view):
+    items = [view.list.item(i).data(Qt.ItemDataRole.UserRole + 1) for i in range(view.list.count())]
+    return [row.text if isinstance(row, Head) else row.name for row in items]
+
+
+def subjects(view):
+    return [row.subject for row in view.commits.rows() if isinstance(row, Commit)]
+
+
+def item_of(view, name):
+    return next(
+        view.list.item(i)
+        for i in range(view.list.count())
+        if getattr(view.list.item(i).data(Qt.ItemDataRole.UserRole + 1), "name", "") == name
+    )
+
+
+def click(qtbot, view, name, keys=Qt.KeyboardModifier.NoModifier):
+    place = view.list.visualItemRect(item_of(view, name)).topLeft() + QPoint(60, 12)
+    qtbot.mouseClick(view.list.viewport(), LEFT, keys, place)
+
+
+# starting
+
+
+def test_without_a_patch_the_repositories_open(qtbot, start, teams):
+    window = start(teams)
+    assert window.shows_repos() and window.repos_button.isChecked()
+    assert window.windowTitle() == "Repositories - FlowCodr"
+    assert window.repo_view.list.hasFocus()
+
+
+def test_with_a_patch_the_patches_open(qtbot, start, teams, tmp_path):
+    path = tmp_path / "one.patch"
+    path.write_bytes(teams[0].patch({3: "new"}))
+    window = start(teams, path)
+    assert window.shows_patches() and window.patches_button.isChecked()
+    assert window.repo_view is None and not window.repos.look_of(teams[0].repo)
+
+
+def test_a_patch_later_leads_to_the_patches(qtbot, start, teams, tmp_path):
+    window = start([teams[0]])
+    path = tmp_path / "one.patch"
+    path.write_bytes(teams[0].patch({3: "new"}))
+    window.enqueue(str(path))
+    qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=WAIT)
+    assert window.shows_patches() and window.current_tab().review is not None
+
+
+def test_the_order_of_the_modes(qtbot, start, teams):
+    window = start(teams)
+    buttons = [window.repos_button, window.patches_button, window.build_button]
+    buttons.append(window.history_button)
+    assert [b.accessibleName() for b in buttons] == ["Repositories", "Patches", "Builds", "History"]
+    assert [b.y() for b in buttons] == sorted(b.y() for b in buttons)
+    window.show_history()
+    qtbot.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.AltModifier)
+    assert window.shows_repos()
+    window.show_patches()
+    assert window.front_panels() is None and not window.repos.active
+
+
+def test_without_repositories(qtbot, start, teams, monkeypatch):
+    window = start([])
+    view = window.repo_view
+    assert view.stack.currentIndex() == 1 and not view.dock.isVisible()
+    monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *a: str(teams[0].repo))
+    qtbot.mouseClick(view.first_button, LEFT)
+    qtbot.waitUntil(lambda: view._finding is None, timeout=WAIT)
+    settled(qtbot, window)
+    assert window.saved_repos() == [str(teams[0].repo)]
+    assert view.stack.currentIndex() == 0 and view.dock.isVisible()
+    assert view.status.label.text() == "alpha added" and subjects(view) == ["Start"]
+
+
+# overview
+
+
+def test_what_every_repository_is_up_to(qtbot, start, teams, tmp_path):
+    alpha, beta, gamma = teams
+    alpha.team_pushes(message="Speed up the list")
+    alpha.team_pushes(message="Remove a warning")
+    beta.team_pushes()
+    beta.user_commits()
+    (gamma.repo / "main.txt").write_text("edited")
+    gone = tmp_path / "gone"
+    gone.mkdir()
+    store = Store(tmp_path / "settings")
+    store.remember(gone)
+    gone.rmdir()
+    window = start(teams, store=store)
+    view = window.repo_view
+    assert listed(view) == [
+        "All repositories", "Updates", "alpha", "Problems", "beta", "gone", "No updates", "gamma"
+    ]  # fmt: skip
+    assert rows(view)["alpha"].pull == 2 and rows(view)["alpha"].branch == "main"
+    assert words(view, "beta") == "1 behind 1 ahead"
+    assert words(view, "gone") == "Folder missing"
+    assert words(view, "gamma").startswith("1 changed")
+    assert words(view, "All repositories") == "1 update 2 problems"
+    assert view.main_button.text().split() == ["Pull", "all", "1"] and view.main_button.isEnabled()
+    # the number is only on the button of the mode while another one is in front
+    assert window.repos_button.count == 0
+    window.show_patches()
+    qtbot.waitUntil(lambda: window.repos_button.count == 1)
+
+
+def test_the_commits_of_all_repositories(qtbot, start, teams):
+    alpha, beta, _ = teams
+    alpha.team_pushes(message="Speed up the list")
+    beta.team_pushes(message="Remove a warning")
+    window = start(teams)
+    view = window.repo_view
+    assert set(subjects(view)[:2]) == {"Speed up the list", "Remove a warning"}
+    total = len(subjects(view))
+    assert view.new_button.text() == "New 2"
+    view.new_button.click()
+    assert len(subjects(view)) == 2
+    view.new_button.click()
+    view.search.setText("mate alpha")
+    qtbot.waitUntil(lambda: subjects(view) == ["Speed up the list"])
+    assert view.search.note == "1"
+    view.search.setText("nothing like that")
+    qtbot.waitUntil(lambda: view.commit_stack.currentIndex() == 1)
+    assert view.nothing_text.text() == "No match" and view.detail.commit is None
+    view.search.clear()
+    qtbot.waitUntil(lambda: len(subjects(view)) == total)
+    people = [view.people.itemText(i).split("   ")[0] for i in range(view.people.count())]
+    assert people[0] == "Everyone" and set(people[1:]) == {"Someone", "Mate Alpha", "Mate Beta"}
+    view.people.setCurrentIndex(people.index("Mate Alpha"))
+    view._person_picked()
+    assert subjects(view) == ["Speed up the list"]
+
+
+def test_one_repository_and_its_commit(qtbot, start, teams):
+    alpha = teams[0]
+    alpha.team_pushes({30: "by the team"}, message="Speed up the list\n\nIt was slow.")
+    window = start(teams)
+    view = window.repo_view
+    click(qtbot, view, "alpha")
+    assert view.chosen == [str(alpha.repo)]
+    assert [r.text for r in view.commits.rows() if isinstance(r, Head)] == ["Not pulled", "Today"]
+    detail = view.detail
+    qtbot.waitUntil(lambda: detail.details is not None, timeout=WAIT)
+    assert detail.subject.text() == "Speed up the list" and detail.body.text() == "It was slow."
+    assert detail.author.text() == "Mate Alpha" and detail.files.count() == 1
+    assert not view.pages.isTabEnabled(PAGE_CHANGES)
+    qtbot.mouseClick(
+        detail.files.viewport(),
+        LEFT,
+        pos=detail.files.visualItemRect(detail.files.item(0)).center(),
+    )
+    assert view.pages.currentIndex() == PAGE_CHANGES
+    qtbot.waitUntil(lambda: bool(view.changes.diff.rendered.left), timeout=WAIT)
+    assert view.changes.title.text() == "other.txt" and len(view.changes.diff.changes) == 1
+    # nothing of that touched the repository
+    assert alpha.subjects() == ["Start"] and not alpha.changed()
+    qtbot.keyClick(view.changes, Qt.Key.Key_Escape)
+    assert view.pages.currentIndex() == PAGE_COMMITS
+    view.commits.setCurrentIndex(view.commits.model().index(len(view.commits.rows()) - 1))
+    assert view.changes.file is None and not view.pages.isTabEnabled(PAGE_CHANGES)
+
+
+def test_files_and_changes_with_the_keyboard(qtbot, start, teams):
+    alpha = teams[0]
+    (alpha.mate / "zebra.txt").write_text("one\n")
+    alpha.team_pushes({3: "a", 40: "b"}, message="Two files")
+    window = start([alpha])
+    view = window.repo_view
+    qtbot.waitUntil(lambda: view.detail.details is not None, timeout=WAIT)
+    qtbot.keyClick(window, Qt.Key.Key_F8)
+    qtbot.waitUntil(lambda: len(view.changes.diff.changes) == 2, timeout=WAIT)
+    assert view.changes.file.path == "other.txt"
+    qtbot.keyClick(window, Qt.Key.Key_F6)
+    assert view.changes.diff.change_index == 1
+    qtbot.keyClick(window, Qt.Key.Key_F6)
+    assert window.notice.text() == "First change"
+    qtbot.keyClick(window, Qt.Key.Key_F8)
+    assert view.changes.file.path == "zebra.txt"
+    qtbot.keyClick(window, Qt.Key.Key_F8)
+    assert view.changes.file.path == "other.txt" and window.notice.text() == "First file"
+    qtbot.waitUntil(lambda: window.idle() and view.changes._job is None, timeout=WAIT)
+
+
+def test_enter_opens_a_commit_that_is_still_read(qtbot, start, teams):
+    window = start([teams[0]])
+    view = window.repo_view
+    view.detail.commit = None
+    view.detail.show_commit(view.commits.current())
+    assert view.detail.details is None
+    qtbot.keyClick(view.commits, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: view.pages.currentIndex() == PAGE_CHANGES, timeout=WAIT)
+    qtbot.waitUntil(lambda: view.changes._job is None and bool(view.changes.diff.rendered.right))
+
+
+# pulls
+
+
+def test_pull_one_with_its_button(qtbot, start, teams):
+    alpha, beta, _ = teams
+    alpha.team_pushes(message="Speed up the list")
+    beta.team_pushes()
+    window = start(teams)
+    view = window.repo_view
+    rect = view.list.visualItemRect(item_of(view, "alpha"))
+    pill = RepoDelegate.pill(rect, rows(view)["alpha"])
+    qtbot.mouseClick(view.list.viewport(), LEFT, pos=pill.center())
+    # the other repositories stay chosen
+    assert view.chosen == []
+    settled(qtbot, window)
+    assert alpha.subjects() == ["Speed up the list", "Start"] and beta.subjects() == ["Start"]
+    assert words(view, "alpha").startswith("1 pulled") and rows(view)["alpha"].pull == 0
+    assert view.status.label.text() == "alpha pulled, 1 commit" and view.status.tone == "ok"
+    # it keeps its place, so the next one is where it was
+    assert listed(view)[1:4] == ["Updates", "alpha", "beta"]
+    pulled = next(c for c in window.repos.look_of(alpha.repo).commits if not c.outgoing)
+    assert pulled.new and not pulled.incoming
+
+
+def test_pull_all(qtbot, start, teams):
+    alpha, beta, gamma = teams
+    for team in teams:
+        team.team_pushes({5: "theirs"}, file="main.txt")
+    (beta.repo / "main.txt").write_text(text({5: "mine"}))
+    window = start(teams)
+    view = window.repo_view
+    assert view.main_button.text().split()[-1] == "3"
+    qtbot.mouseClick(view.main_button, LEFT)
+    assert not view.main_button.isEnabled() and view.status.working
+    settled(qtbot, window)
+    assert alpha.subjects()[0] == gamma.subjects()[0] == "Teamwork"
+    assert beta.subjects() == ["Start"] and "mine" in (beta.repo / "main.txt").read_text()
+    assert view.status.label.text() == "Pulled 2 repositories, 2 commits, not pulled: beta"
+    assert "blocked by local changes: main.txt" in view.status.label.toolTip()
+    assert rows(view)["beta"].icon == "alert"
+    view.status.action.click()
+    assert view.chosen == [str(beta.repo)]
+    assert "blocked by local changes: main.txt" in view.problem.text()
+
+
+def test_pull_the_chosen_ones(qtbot, start, teams):
+    for team in teams:
+        team.team_pushes()
+    window = start(teams)
+    view = window.repo_view
+    click(qtbot, view, "alpha")
+    click(qtbot, view, "beta", Qt.KeyboardModifier.ControlModifier)
+    assert len(view.chosen) == 2
+    assert view.main_button.text().strip() == "Pull 2 repositories"
+    assert view.all_button.text().split()[-1] == "3"
+    qtbot.keyClick(window, Qt.Key.Key_Return, Qt.KeyboardModifier.ControlModifier)
+    settled(qtbot, window)
+    assert [len(team.subjects()) for team in teams] == [2, 2, 1]
+
+
+def test_own_and_new_commits_are_not_merged(qtbot, start, teams):
+    alpha = teams[0]
+    alpha.team_pushes()
+    alpha.user_commits()
+    window = start(teams)
+    view = window.repo_view
+    click(qtbot, view, "alpha")
+    assert not view.main_button.isEnabled()
+    assert view.main_button.toolTip() == "Has to be merged in your Git program"
+    assert "FlowCodr does not merge them" in view.problem.text()
+    view.pull_all()
+    assert view.status.label.text() == "Nothing to pull" and alpha.subjects() == ["Own", "Start"]
+
+
+def test_a_server_that_is_away(qtbot, start, teams):
+    teams[0].goes_offline()
+    window = start(teams)
+    view = window.repo_view
+    assert words(view, "alpha").startswith("Server not reached")
+    teams[0].goes_offline(False)
+    teams[0].team_pushes()
+    qtbot.keyClick(window, Qt.Key.Key_F5, Qt.KeyboardModifier.ControlModifier)
+    settled(qtbot, window)
+    assert rows(view)["alpha"].pull == 1
+
+
+def test_commits_of_other_programs_appear(qtbot, start, teams):
+    window = start(teams)
+    view = window.repo_view
+    teams[1].user_commits()
+    window.repos.watch()
+    qtbot.waitUntil(lambda: "Own" in subjects(view), timeout=WAIT)
+    settled(qtbot, window)
+    assert words(view, "beta").startswith("1 not pushed")
+
+
+def test_a_pull_waits_for_a_patch(qtbot, start, teams, monkeypatch):
+    alpha = teams[0]
+    alpha.team_pushes()
+    window = start(teams)
+    busy = [True]
+    monkeypatch.setattr(window, "patches_running", lambda root: busy[0])
+    window.repo_view.pull([str(alpha.repo)])
+    qtbot.wait(50)
+    assert window.repos.pulling(alpha.repo) == "waiting" and alpha.subjects() == ["Start"]
+    assert window.repo_view.stop_button.isVisible()
+    assert not window.close() and window.isVisible()
+    busy[0] = False
+    window.job_finished()
+    settled(qtbot, window)
+    assert len(alpha.subjects()) == 2
+
+
+def test_waiting_pulls_can_be_left_out(qtbot, start, teams, monkeypatch):
+    teams[0].team_pushes()
+    window = start(teams)
+    monkeypatch.setattr(window, "patches_running", lambda root: True)
+    window.repo_view.pull_all()
+    window.repo_view.stop_button.click()
+    assert not window.repos.pulls_running() and teams[0].subjects() == ["Start"]
+    assert rows(window.repo_view)["alpha"].pull == 1 and not window.repo_view.status.working
+
+
+def test_a_patch_waits_for_a_pull(qtbot, start, teams):
+    from flowcodr.repos import Pull
+
+    window = start(teams)
+    root = str(teams[0].repo)
+    window.repos._pulls["x"] = Pull(root)
+    try:
+        for kind in ("write", "check", "scan"):
+            assert not window.may_start(object(), kind, root)
+    finally:
+        window.repos._pulls.clear()
+
+
+def test_a_pulled_repository_checks_its_patch_again(qtbot, start, teams, tmp_path):
+    alpha = teams[0]
+    path = tmp_path / "one.patch"
+    path.write_bytes(alpha.patch({3: "new"}))
+    window = start([alpha], path)
+    tab = window.current_tab()
+    old = tab.review
+    assert old is not None
+    alpha.team_pushes()
+    window.show_repos()
+    window.repo_view.check_chosen()
+    settled(qtbot, window)
+    window.repo_view.primary()
+    settled(qtbot, window)
+    assert tab.review is not None and tab.review is not old
+    assert (
+        tab.review.repo.head.decode().strip()
+        == run(alpha.repo, "rev-parse", "HEAD").decode().strip()
+    )
+
+
+def test_an_open_merge(qtbot, start, teams):
+    alpha = teams[0]
+    alpha.team_pushes({5: "theirs"}, file="main.txt")
+    (alpha.repo / "main.txt").write_text(text({5: "mine"}))
+    run(alpha.repo, "commit", "-qam", "Mine")
+    run(alpha.repo, "fetch", "-q")
+    with pytest.raises(CalledProcessError):
+        run(alpha.repo, "merge", "-q", "origin/main")
+    window = start(teams)
+    view = window.repo_view
+    assert words(view, "alpha").startswith("1 conflict") and rows(view)["alpha"].pull == 0
+    click(qtbot, view, "alpha")
+    assert view.problem.text().startswith("Merge not finished")
+    assert not view.main_button.isEnabled()
+
+
+def test_a_branch_without_a_server_is_asked_once(qtbot, start, teams, monkeypatch):
+    run(teams[0].repo, "checkout", "-qb", "only-here")
+    window = start(teams)
+    asked = []
+    real = window.look_for_updates
+    monkeypatch.setattr(
+        window, "look_for_updates", lambda root, **o: asked.append(root) or real(root, **o)
+    )
+    for _ in range(3):
+        window.repos.watch()
+        qtbot.waitUntil(lambda: window.repos._watching is None)
+    window.repos.came_back()
+    settled(qtbot, window)
+    assert not asked and "Only here" in words(window.repo_view, "alpha")
+    assert window.repo_view.status.label.text() == "Everything up to date"
+
+
+def test_the_window_closes_while_everything_is_read(qtbot, tmp_path, teams):
+    store = Store(tmp_path / "settings")
+    for team in teams:
+        store.remember(team.repo)
+    window = MainWindow(store)
+    qtbot.addWidget(window)
+    window.show()
+    qtbot.waitUntil(lambda: bool(window.repos._looking), timeout=WAIT)
+    window.repo_view.add_folders([tmp_path])
+    assert window.close()
+    assert not window.repos._looking or all(j.isFinished() for j in window.repos._looking.values())
+
+
+# what was seen
+
+
+def test_new_commits_until_the_next_start(qtbot, start, teams):
+    alpha = teams[0]
+    window = start(teams)
+    assert not window.repo_view.new_button.isVisible()
+    window.close()
+    alpha.team_pushes(message="While away")
+    run(alpha.repo, "pull", "-q", "--ff-only")
+    window = start([], store=window.store)
+    view = window.repo_view
+    assert view.new_button.text() == "New 1" and view.seen_button.isVisible()
+    qtbot.mouseClick(view.seen_button, LEFT)
+    assert not view.new_button.isVisible() and not view.seen_button.isVisible()
+    window.close()
+    window = start([], store=window.store)
+    assert not window.repo_view.new_button.isVisible()
+
+
+# the list
+
+
+def test_a_folder_with_several_is_added(qtbot, start, teams, tmp_path):
+    window = start([])
+    view = window.repo_view
+    view.add_folders([tmp_path])
+    qtbot.waitUntil(lambda: view._finding is None, timeout=WAIT)
+    settled(qtbot, window)
+    names = {Path(root).name for root in window.saved_repos()}
+    assert names == {"alpha", "beta", "gamma", "alpha-mate", "beta-mate", "gamma-mate"}
+    assert view.status.label.text() == "6 repositories added"
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    view.add_folders([plain])
+    qtbot.waitUntil(lambda: view._finding is None, timeout=WAIT)
+    assert view.status.label.text() == "No repository in plain"
+    view.add_folders([teams[0].repo])
+    qtbot.waitUntil(lambda: view._finding is None, timeout=WAIT)
+    assert view.status.label.text() == "Already in the list"
+    settled(qtbot, window)
+
+
+def test_more_than_the_limit(qtbot, start, teams, tmp_path):
+    store = Store(tmp_path / "settings")
+    store.set("repository_limit", 2)
+    window = start([teams[0]], store=store)
+    view = window.repo_view
+    view.add_folders([tmp_path])
+    qtbot.waitUntil(lambda: view._finding is None, timeout=WAIT)
+    assert len(window.saved_repos()) == 2
+    assert view.status.label.text() == "Limit of 2 repositories reached, 4 not added"
+    view.status.action.click()
+    settled(qtbot, window)
+    assert len(window.saved_repos()) == 6 and store.repository_limit() == 20
+
+
+def test_dropped_folders_are_repositories(qtbot, start, teams, tmp_path):
+    window = start([teams[0]])
+    patch = tmp_path / "one.patch"
+    patch.write_bytes(teams[0].patch({3: "new"}))
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(str(teams[1].repo)), QUrl.fromLocalFile(str(patch))])
+    actions = Qt.DropAction.CopyAction
+    window.dropEvent(QDropEvent(QPointF(9, 9), actions, data, LEFT, Qt.KeyboardModifier.NoModifier))
+    qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=WAIT)
+    assert str(teams[1].repo) in window.saved_repos()
+
+
+def test_remove_and_undo(qtbot, start, teams):
+    window = start(teams)
+    view = window.repo_view
+    root = str(teams[0].repo)
+    window.set_commits_elsewhere([root], True)
+    before = window.saved_repos()
+    click(qtbot, view, "alpha")
+    qtbot.keyClick(view.list, Qt.Key.Key_Delete)
+    assert root not in window.saved_repos() and not window.commits_elsewhere(root)
+    assert "alpha" not in rows(view) and view.chosen == []
+    assert view.status.label.text() == "alpha removed from the list"
+    settled(qtbot, window)
+    view.status.action.click()
+    settled(qtbot, window)
+    assert window.saved_repos() == before and window.commits_elsewhere(root)
+    assert view.chosen == [root] and teams[0].repo.is_dir() and subjects(view) == ["Start"]
+
+
+def test_the_only_repository_stays_chosen(qtbot, start, teams):
+    window = start([teams[0]])
+    view = window.repo_view
+    assert listed(view) == ["alpha"]
+    click(qtbot, view, "alpha", Qt.KeyboardModifier.ControlModifier)
+    assert view.chosen == view._selected_roots() == [str(teams[0].repo)]
+
+
+def test_remove_missing(qtbot, start, teams):
+    window = start(teams)
+    view = window.repo_view
+    shutil.rmtree(teams[2].repo)
+    menu = QMenu()
+    view._fill_list_menu(menu)
+    assert not next(a for a in menu.actions() if a.text() == "Remove missing").isEnabled()
+    window.repos._read_all = None
+    window.repos.came_back()
+    settled(qtbot, window)
+    assert words(view, "gamma") == "Folder missing"
+    menu.clear()
+    view._fill_list_menu(menu)
+    next(a for a in menu.actions() if a.text() == "Remove missing").trigger()
+    assert str(teams[2].repo) not in window.saved_repos() and len(window.saved_repos()) == 2
+
+
+def test_a_folder_that_comes_back(qtbot, start, teams, tmp_path):
+    window = start(teams)
+    view = window.repo_view
+    teams[2].repo.rename(tmp_path / "elsewhere")
+    window.repos.watch()
+    qtbot.waitUntil(lambda: words(view, "gamma") == "Folder missing", timeout=WAIT)
+    (tmp_path / "elsewhere").rename(teams[2].repo)
+    window.repos.watch()
+    qtbot.waitUntil(lambda: words(view, "gamma") != "Folder missing", timeout=WAIT)
+    settled(qtbot, window)
+
+
+def test_the_options_of_repositories(qtbot, start, teams, monkeypatch):
+    window = start(teams)
+    view = window.repo_view
+    roots = [str(team.repo) for team in teams[:2]]
+    menu = QMenu()
+    view._fill_repo_menu(menu, roots)
+    updates, only = menu.actions()
+    assert updates.isChecked() and not only.isChecked()
+    updates.trigger()
+    only.trigger()
+    assert not any(map(window.checks_updates, roots)) and all(map(window.commits_elsewhere, roots))
+    assert set(window.store.get("skip_update_check")) == set(roots)
+    teams[0].team_pushes()
+    asked = []
+    real = window.look_for_updates
+    monkeypatch.setattr(
+        window, "look_for_updates", lambda root, **o: asked.append(root) or real(root, **o)
+    )
+    window._update_states.clear()
+    window.repos.refresh()
+    settled(qtbot, window)
+    # only the third one is asked by itself
+    assert asked == [str(teams[2].repo)] and rows(view)["alpha"].pull == 0
+    click(qtbot, view, "alpha")
+    view.check_chosen()
+    settled(qtbot, window)
+    assert rows(view)["alpha"].pull == 1
+
+
+def test_the_order_of_the_list(qtbot, start, teams, monkeypatch):
+    monkeypatch.setenv("GIT_COMMITTER_DATE", f"{int(time.time()) + 5} +0000")
+    teams[2].team_pushes()
+    window = start(teams)
+    view = window.repo_view
+    assert listed(view)[1:3] == ["Updates", "gamma"]
+    view._sort("name")
+    assert listed(view) == ["All repositories", "alpha", "beta", "gamma"]
+    view._sort("latest")
+    assert listed(view)[1] == "gamma"
+    qtbot.waitUntil(lambda: window.store.get("repo_order") == "latest")
+
+
+def test_rows_stay_under_the_mouse(qtbot, start, teams, monkeypatch):
+    window = start(teams)
+    view = window.repo_view
+    under = [True]
+    monkeypatch.setattr(view.list.viewport(), "underMouse", lambda: under[0])
+    teams[2].team_pushes()
+    view.check_chosen()
+    settled(qtbot, window)
+    assert listed(view) == ["All repositories", "alpha", "beta", "gamma"]
+    assert rows(view)["gamma"].pull == 1
+    under[0] = False
+    view.mouse_left()
+    assert listed(view)[1:3] == ["Updates", "gamma"]
+
+
+def test_a_short_trip_reads_only_what_changed(qtbot, start, teams, monkeypatch):
+    window = start(teams)
+    looked, real = [], window.repos._look_at
+    monkeypatch.setattr(
+        window.repos, "_look_at", lambda key, root: looked.append(root) or real(key, root)
+    )
+    window.show_patches()
+    (teams[0].repo / "main.txt").write_text("edited")
+    window._repository_written(None, str(teams[0].repo))
+    teams[1].user_commits()
+    assert not looked
+    window.show_repos()
+    settled(qtbot, window)
+    assert sorted(looked) == [str(teams[0].repo), str(teams[1].repo)]
+    assert "1 changed" in words(window.repo_view, "alpha")
+    assert "1 not pushed" in words(window.repo_view, "beta")
+
+
+def test_a_dropped_folder_with_patches(qtbot, start, teams, tmp_path):
+    folder = tmp_path / "patches"
+    folder.mkdir()
+    (folder / "one.patch").write_bytes(teams[0].patch({3: "new"}))
+    window = start([teams[0]])
+    window.repo_view.add_folders([folder], lambda: window.open_paths([str(folder)]))
+    qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=WAIT)
+    assert window.shows_patches()
+
+
+def test_nothing_runs_behind_another_view(qtbot, start, teams):
+    window = start(teams)
+    window.show_patches()
+    assert not window.repos.active and not window.repos._timer.isActive()
+    asked = []
+    window.repos.changed.connect(asked.append)
+    window.repos.came_back()
+    window.repos.written(str(teams[0].repo))
+    qtbot.wait(100)
+    assert not asked and not window.repos.busy()
+
+
+def test_the_menus_and_the_clipboard(qtbot, start, teams, monkeypatch):
+    window = start(teams)
+    view = window.repo_view
+    seen = []
+
+    class Menu(QMenu):
+        def exec(self, *place):
+            seen.append([action.text() for action in self.actions()])
+
+    monkeypatch.setattr("flowcodr.repopage.QMenu", Menu)
+    monkeypatch.setattr("flowcodr.commitview.QMenu", Menu)
+    click(qtbot, view, "alpha")
+    view._show_repo_menu(view.list.visualItemRect(item_of(view, "alpha")).center())
+    assert seen[-1][:2] == ["Pull", "Check now"] and seen[-1][-1].startswith("Remove")
+    view._show_options()
+    assert seen[-1][:2] == ["Check for updates", "Only apply"]
+    qtbot.waitUntil(lambda: view.detail.details is not None, timeout=WAIT)
+    view._show_commit_menu(view.commits.visualRect(view.commits.currentIndex()).center())
+    assert seen[-1] == ["Copy commit ID\tCtrl+C", "Copy message"]
+    view.detail.copy_button.click()
+    assert QApplication.clipboard().text() == view.detail.commit.oid
+
+
+def test_git_is_missing(qtbot, tmp_path, teams, monkeypatch):
+    from flowcodr.git import GitError
+
+    def missing(*args):
+        raise GitError("Git was not found. Choose git.exe in the settings.")
+
+    monkeypatch.setattr("flowcodr.window.Git", missing)
+    store = Store(tmp_path / "settings")
+    store.remember(teams[0].repo)
+    window = MainWindow(store)
+    qtbot.addWidget(window)
+    window.show()
+    settled(qtbot, window)
+    view = window.repo_view
+    assert view.status.tone == "error" and "Git was not found" in view.status.label.text()
+    assert view.nothing_text.text() == "Git not found"
+    view.check_chosen()
+    view.pull_all()
+    view.add_folders([tmp_path])
+
+
+# words
+
+
+def test_times():
+    now = time.mktime((2026, 12, 31, 15, 0, 0, 0, 0, -1))
+    assert ago(now - 5, now) == "now"
+    assert ago(now + 90, now) == "now"
+    assert ago(now - 300, now) == "5 min ago"
+    assert ago(now - 3 * 3600, now) == "3 h ago"
+    assert ago(now - 24 * 3600, now) == "yesterday"
+    assert ago(now - 3 * 24 * 3600, now) == "3 days ago"
+    assert ago(now - 30 * 24 * 3600, now) == "2026-12-01"
+
+
+def test_days_and_people():
+    from datetime import date
+
+    today = date(2026, 12, 31)
+    assert day_name(date(2027, 1, 1), today) == day_name(today, today) == "Today"
+    assert day_name(date(2026, 12, 30), today) == "Yesterday"
+    assert day_name(date(2026, 12, 28), today) == "Monday"
+    assert day_name(date(2026, 12, 24), today) == "2026-12-24"
+    assert initials("Mara Lind") == "ML" and initials("flowden") == "F"
+    assert initials("flowden-dev") == "FD" and initials("[bot]") == "?" and initials("") == "?"
+
+
+def test_heads():
+    now = int(time.time())
+    new = Commit("r", "a" * 40, "A", "", now, now, "new", incoming=True)
+    old = Commit("r", "b" * 40, "B", "", 1, 1, "old")
+    assert with_heads([new, old], True)[0] == Head("Not pulled")
+    assert with_heads([new, old], False)[0] == Head("Today")
+    assert with_heads([], True, "r")[-1].root == "r"
+
+
+def test_the_same_name_twice(qtbot, start, teams, tmp_path):
+    other = tmp_path / "copies" / "alpha"
+    other.parent.mkdir()
+    run(tmp_path, "clone", "-q", str(teams[0].server), str(other))
+    window = start([teams[0], teams[1], other])
+    names = set(rows(window.repo_view)) - {"All repositories"}
+    assert names == {"copies/alpha", f"{tmp_path.name}/alpha", "beta"}
+
+
+def test_a_row_without_updates_has_no_button():
+    from PySide6.QtCore import QRect
+
+    assert not RepoDelegate.pill(QRect(0, 0, 300, 48), Row("r")).isValid()
+    assert not RepoDelegate.pill(QRect(0, 0, 300, 48), Row("", pull=3)).isValid()

@@ -71,7 +71,7 @@ def test_the_limit_can_be_changed(tmp_path):
     assert store.repository_limit() == MAX_REPOSITORIES
 
 
-def test_a_full_list_is_explained(qtbot, tmp_path, repo, patch, monkeypatch):
+def test_a_full_list_is_explained(qtbot, tmp_path, repo, patch):
     window = make_window(qtbot, tmp_path, repo, patch)
     tab = ready(qtbot, window)
     for i in range(REPOSITORY_LIMIT - 1):
@@ -79,10 +79,16 @@ def test_a_full_list_is_explained(qtbot, tmp_path, repo, patch, monkeypatch):
     before = window.saved_repos()
     assert not window.remember_repo(tmp_path / "more")
     assert tab.status.label.text() == "Limit of 20 repositories reached"
-    pages = []
-    monkeypatch.setattr(window, "settings", pages.append)
+    assert window.saved_repos() == before
     tab.status.action.click()
-    assert pages == ["Repositories"] and window.saved_repos() == before
+    assert window.store.repository_limit() == 30
+    assert window.saved_repos() == [str(tmp_path / "more"), *before]
+    for i in range(19, 48):
+        window.store.set("repository_limit", 50)
+        window.store.remember(tmp_path / f"r{i}")
+    assert not window.remember_repo(tmp_path / "too many")
+    tab.status.action.click()
+    assert window.shows_repos()
 
 
 def test_more_than_the_blocks(qtbot, tmp_path, repo, patch):

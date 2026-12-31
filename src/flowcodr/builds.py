@@ -240,10 +240,22 @@ class Builds(QObject):
         self.changed.emit(str(root))
         return True
 
-    def forget(self, paths):
-        for path in paths:
-            self._setups.pop(path_key(path), None)
-            self._proposals.pop(path_key(path), None)
+    def forget(self, paths) -> dict:
+        """Drop the setups. `restore` puts back what this returns."""
+        keys = {path_key(path) for path in paths}
+        gone = {key: self._setups.pop(key) for key in keys & self._setups.keys()}
+        for key in keys:
+            self._proposals.pop(key, None)
+        if gone:
+            self._save_setups()
+        return gone
+
+    def restore(self, setups: dict):
+        if setups:
+            self._setups = {**self._setups, **setups}
+            self._save_setups()
+
+    def _save_setups(self):
         rows = [{"root": place, **chosen.dump()} for place, chosen in self._setups.values()]
         self.host.save(lambda: self.host.store.set("builds", rows))
 

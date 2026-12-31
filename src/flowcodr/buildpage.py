@@ -103,18 +103,23 @@ class RepoDelegate(QStyledItemDelegate):
     def sizeHint(self, option, index):
         return QSize(200, 34 if isinstance(index.data(ROLE_INFO), Head) else 48)
 
+    @staticmethod
+    def paint_head(painter, rect: QRect, text: str):
+        painter.save()
+        small = QFont(painter.font())
+        small.setPointSizeF(9)
+        painter.setFont(small)
+        painter.setPen(QColor(C.DIM))
+        painter.drawText(rect.adjusted(12, 0, -12, -6), Qt.AlignmentFlag.AlignBottom, text)
+        painter.restore()
+
     def paint(self, painter, option, index):
         row = index.data(ROLE_INFO)
         rect = option.rect
         painter.save()
         if isinstance(row, Head):
-            small = QFont(painter.font())
-            small.setPointSizeF(9)
-            painter.setFont(small)
-            painter.setPen(QColor(C.DIM))
-            place = rect.adjusted(12, 0, -12, -6)
-            painter.drawText(place, Qt.AlignmentFlag.AlignBottom, row.text)
             painter.restore()
+            self.paint_head(painter, rect, row.text)
             return
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         chosen = bool(option.state & QStyle.StateFlag.State_Selected)

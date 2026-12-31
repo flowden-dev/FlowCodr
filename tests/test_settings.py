@@ -1,14 +1,13 @@
 """The Settings window explains itself without descriptions."""
 
 import sys
-import threading
 
 import pytest
 from conftest import run
 from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QDialog, QFileDialog, QLabel, QPushButton
 from test_flow_after_push import bundle  # noqa: F401
-from test_tabs import new_repo, open_window
+from test_tabs import open_window
 from test_ui import make_window, ready
 
 from flowcodr import dialogs
@@ -55,30 +54,13 @@ def test_no_descriptions(qtbot, window):
         "Context menu installation",
         "App data",
     } <= set(labels)
-    assert dialog.repo_list.headerItem().text(0) == "Path"
     buttons = [button.text().strip() for button in dialog.findChildren(QPushButton)]
     assert not any("Forget" in text for text in buttons)
-    assert {"Add", "Remove", "Remove missing"} <= set(buttons)
+    # the repositories have their own view
+    names = [dialog.categories.item(i).text() for i in range(dialog.categories.count())]
+    assert names == ["General", "Hotkeys", "Commit", "Build", "Code-Patcher", "System"]
     # the changes count when the window closes
     assert not {"Save", "Cancel", "OK"} & set(buttons)
-
-
-def test_saved_repositories(qtbot, tmp_path, window, repo):
-    gone = tmp_path / "gone"
-    gone.mkdir()
-    window.store.remember(gone)
-    gone.rmdir()
-    dialog = settings(qtbot, window, "Repositories")
-    heading = dialog.repo_heading
-    assert heading.text() == "Repositories: 2"
-    assert not dialog.remove_repo.isEnabled()
-    dialog.remove_missing.click()
-    assert heading.text() == "Repositories: 1"
-    assert not dialog.remove_missing.isEnabled()
-    dialog.repo_list.topLevelItem(0).setSelected(True)
-    dialog.remove_repo.click()
-    assert heading.text() == "Repositories: 0"
-    assert repo.is_dir()
 
 
 @pytest.fixture
@@ -87,140 +69,6 @@ def choose(monkeypatch):
     chosen = [""]
     monkeypatch.setattr(QFileDialog, "getExistingDirectory", lambda *args: str(chosen[0]))
     return lambda folder: chosen.__setitem__(0, folder)
-
-
-def add(qtbot, dialog):
-    qtbot.mouseClick(dialog.add_repo, Qt.MouseButton.LeftButton)
-    qtbot.waitUntil(lambda: dialog._add_job is None, timeout=10000)
-
-
-def listed(dialog):
-    items = [dialog.repo_list.topLevelItem(i) for i in range(dialog.repo_list.topLevelItemCount())]
-    return [item.text(0) for item in items]
-
-
-@pytest.fixture
-def other(tmp_path):
-    (tmp_path / "no-hooks").mkdir(exist_ok=True)
-    return new_repo(tmp_path, "other app", "int main() {}\n")
-
-
-def test_the_order_of_the_repository_buttons(qtbot, window):
-    dialog = settings(qtbot, window, "Repositories")
-    buttons = (dialog.add_repo, dialog.remove_repo, dialog.remove_missing)
-    assert [button.text().strip() for button in buttons] == ["Add", "Remove", "Remove missing"]
-    assert dialog.add_repo.x() < dialog.remove_repo.x() < dialog.remove_missing.x()
-    assert all(not button.icon().isNull() and button.toolTip() for button in buttons)
-
-
-def test_add_a_repository(qtbot, window, choose, other):
-    dialog = settings(qtbot, window, "Repositories")
-    heading = dialog.repo_heading
-    inside = other / "src"
-    inside.mkdir()
-    choose(inside)
-    add(qtbot, dialog)
-    assert heading.text() == "Repositories: 2"
-    assert str(other) in listed(dialog)
-    assert str(other) in window.saved_repos()
-    assert dialog.repo_list.currentItem().text(0) == str(other)
-    assert dialog.repo_list.currentItem().checkState(1) == Qt.CheckState.Checked
-    assert dialog.remove_repo.isEnabled()
-    assert not dialog.repo_note.isVisible()
-    choose(other)
-    add(qtbot, dialog)
-    assert heading.text() == "Repositories: 2"
-    dialog.remove_repo.click()
-    assert heading.text() == "Repositories: 1"
-
-
-def test_adding_keeps_boxes_that_are_not_saved_yet(qtbot, window, repo, choose, other):
-    dialog = settings(qtbot, window, "Repositories")
-    dialog.repo_list.topLevelItem(0).setCheckState(2, Qt.CheckState.Checked)
-    choose(other)
-    add(qtbot, dialog)
-    assert dialog.values()["commit_elsewhere"] == [str(repo)]
-    row = next(
-        dialog.repo_list.topLevelItem(i)
-        for i, path in enumerate(listed(dialog))
-        if path == str(repo)
-    )
-    assert row.checkState(2) == Qt.CheckState.Checked
-
-
-def test_a_folder_without_git_is_not_added(qtbot, tmp_path, window, choose):
-    dialog = settings(qtbot, window, "Repositories")
-    plain = tmp_path / "plain"
-    plain.mkdir()
-    choose(plain)
-    add(qtbot, dialog)
-    assert dialog.repo_note.text() == "Not a Git repository: plain"
-    assert dialog.repo_note.isVisible()
-    assert len(listed(dialog)) == 1
-    assert dialog.add_repo.isEnabled()
-    choose("")
-    dialog.add_repo.click()
-    assert not dialog.repo_note.isVisible()
-
-
-def test_no_repository_is_pushed_off_a_full_list(qtbot, tmp_path, window, choose, other):
-    window.store.set("repository_limit", 50)
-    for i in range(49):
-        window.store.remember(tmp_path / f"r{i}")
-    before = window.saved_repos()
-    assert len(before) == 50
-    dialog = settings(qtbot, window, "Repositories")
-    choose(other)
-    add(qtbot, dialog)
-    assert dialog.repo_note.text() == "Limit of 50 repositories reached"
-    assert window.saved_repos() == before
-
-
-def test_the_window_closes_while_a_folder_is_checked(qtbot, window, choose, other, monkeypatch):
-    dialog = settings(qtbot, window, "Repositories")
-    go, real = threading.Event(), window.engine.repo_state
-
-    def slow(folder):
-        go.wait(10)
-        return real(folder)
-
-    monkeypatch.setattr(window.engine, "repo_state", slow)
-    choose(other)
-    dialog.add_repo.click()
-    assert dialog.repo_note.text() == "Checking other app…"
-    assert not dialog.add_repo.isEnabled()
-    dialog.reject()
-    assert not dialog.isVisible()
-    go.set()
-    qtbot.waitUntil(lambda: not window._retired, timeout=10000)
-    assert str(other) not in window.saved_repos()
-
-
-@pytest.mark.parametrize("save", [True, False])
-def test_open_patches_are_checked_against_a_new_repository(
-    qtbot,
-    bundle,  # noqa: F811
-    choose,
-    monkeypatch,
-    save,
-):
-    window = open_window(qtbot, bundle.store, bundle.archive)
-    qtbot.waitUntil(lambda: window.idle() and window.tab_count() == 3, timeout=20000)
-    maps = next(tab for tab in window.tabs() if tab.title() == "maps.patch")
-    assert maps.review is None
-    choose(bundle.maps)
-
-    def use(dialog):
-        add(qtbot, dialog)
-        code = QDialog.DialogCode.Accepted if save else QDialog.DialogCode.Rejected
-        dialog.done(code)
-        return code
-
-    monkeypatch.setattr(SettingsDialog, "exec", use)
-    window.settings("Repositories")
-    qtbot.waitUntil(lambda: maps.review is not None and window.idle(), timeout=20000)
-    assert maps.target() == str(bundle.maps)
-    assert run(bundle.maps, "status", "--porcelain") == b""
 
 
 def test_the_program_of_the_editor_is_in_its_field(qtbot, tmp_path, window, monkeypatch):
@@ -417,39 +265,4 @@ def test_a_new_git_checks_patches_without_a_preview(qtbot, opened, monkeypatch):
     tab._needs_target = True
     path = engine.git.executable
     save_settings(monkeypatch, opened, lambda dialog: dialog.git_path.setText(path))
-    qtbot.waitUntil(lambda: tab.review is not None and opened.idle(), timeout=20000)
-
-
-def test_updates_are_looked_up_once_the_box_is_ticked(
-    qtbot,
-    bundle,  # noqa: F811
-    opened,
-    monkeypatch,
-):
-    opened.set_checks_updates(str(bundle.editor), False)
-    asked = []
-    monkeypatch.setattr(opened, "look_for_updates", lambda root, **kwargs: asked.append(root))
-
-    def tick(dialog):
-        rows = [dialog.repo_list.topLevelItem(i) for i in range(2)]
-        row = next(row for row in rows if row.text(0) == str(bundle.editor))
-        row.setCheckState(1, Qt.CheckState.Checked)
-
-    save_settings(monkeypatch, opened, tick, "Repositories")
-    qtbot.waitUntil(opened.idle, timeout=10000)
-    assert asked == [str(bundle.editor)]
-
-
-def test_removed_and_added_again(qtbot, bundle, opened, choose, monkeypatch):  # noqa: F811
-    tab = named(opened, "editor")
-    choose(bundle.editor)
-
-    def swap(dialog):
-        rows = [dialog.repo_list.topLevelItem(i) for i in range(2)]
-        next(row for row in rows if row.text(0) == str(bundle.editor)).setSelected(True)
-        dialog.remove_repo.click()
-        assert tab.review is None
-        add(qtbot, dialog)
-
-    save_settings(monkeypatch, opened, swap, "Repositories")
     qtbot.waitUntil(lambda: tab.review is not None and opened.idle(), timeout=20000)

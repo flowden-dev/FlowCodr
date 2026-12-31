@@ -8,7 +8,7 @@ Close FlowCodr and run `Setup-Windows.cmd`. It needs no administrator rights. Se
 
 ### Repositories
 
-Click **Add repository** and choose a folder. From then on, FlowCodr finds the right one when you open a patch.
+Click **Add repositories** and choose a repository, or a folder with several. From then on, FlowCodr finds the right one when you open a patch, and shows what is new in all of them.
 
 ### What one click does
 
@@ -23,6 +23,10 @@ Open **Builds** at the bottom left. Every repository with a Visual Studio soluti
 ![The setup of a build](images/build-setup.png)
 
 Patches for these repositories are compiled before they are applied, and the real folder is built afterwards. **Setup** changes both for one repository, **Settings**, **Build** for all.
+
+## Stay up to date
+
+FlowCodr opens with your repositories. The number in a row says how many commits are new on the server, and a click on it pulls them. **Pull all** does it for every repository. The list in the middle shows who changed what.
 
 ## Handle a patch
 
@@ -57,13 +61,14 @@ In a hurry, click the yellow **Patch all** and press <kbd>Enter</kbd>. Every ope
 | <kbd>↑</kbd> <kbd>↓</kbd> | File above and below |
 | <kbd>←</kbd> <kbd>→</kbd> | Changes that are not on screen, a screen at a time |
 | <kbd>F1</kbd> <kbd>F2</kbd> | Previous and next patch |
-| <kbd>F3</kbd> | Patch all |
+| <kbd>F3</kbd> | Patch all, or pull all repositories |
 | <kbd>F4</kbd> | Apply, commit and push this patch |
 | <kbd>F5</kbd> <kbd>F6</kbd> | Previous and next change |
 | <kbd>F7</kbd> <kbd>F8</kbd> | Previous and next file |
 | <kbd>Ctrl</kbd>+<kbd>&lt;</kbd> | Annotate. <kbd>Ctrl</kbd>+<kbd>`</kbd> on American keyboards |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Copy the annotations |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Test the patch, or build |
+| <kbd>Alt</kbd>+<kbd>A</kbd> | Repositories |
 | <kbd>Alt</kbd>+<kbd>Q</kbd> <kbd>W</kbd> <kbd>E</kbd> | Patches, builds, history |
 | <kbd>Ctrl</kbd>+<kbd>Enter</kbd> | The main button |
 

@@ -1,5 +1,27 @@
 # Changelog
 
+## 2.4.0 (2026-12-31)
+
+### Added
+
+- **Repositories** is a view of its own, at the top of the four buttons at the bottom left (<kbd>Alt</kbd>+<kbd>A</kbd>). It lists every saved repository with its branch, new commits on the server, commits that are not pushed, changed files and problems
+- **Pull** gets the new commits of one repository, of the chosen ones, or of all with **Pull all**. Several are pulled at the same time, and those that cannot be pulled are left as they are, with the reason
+- The latest commits of all repositories in one list, or those of a single one: who, what, where and when. New ones since your last visit are marked. Search them, or show those of one person
+- A commit opens with its whole message and its files. A click on a file shows it before and after, like in a patch
+- Several repositories can be added at once by choosing or dropping the folder they are in
+- The button of the view shows how many repositories have an update while another view is open
+
+### Changed
+
+- FlowCodr starts with the repositories when it is opened without a patch
+- The page **Repositories** is gone from the settings. Adding, removing, the limit, **Check for updates** and **Only apply** are in the new view
+- A repository that was removed from the list comes back with **Undo**, together with its options and its build setup
+- When the list is full, a button raises the limit
+
+### Fixed
+
+- Lists, tables and menus had another font than the rest of the window
+
 ## 2.3.0 (2026-12-30)
 
 ### Added

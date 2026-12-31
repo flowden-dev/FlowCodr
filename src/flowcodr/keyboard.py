@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 PLACES = {
     **{letter: 0x10 + i for i, letter in enumerate("QWERTY")},
     **{str(n): 0x01 + n for n in range(1, 10)},
+    "A": 0x1E,
     "Z": 0x2C,
     # left of 1
     "TICK": 0x29,
@@ -18,7 +19,13 @@ PLACES = {
 }
 _BACKSLASH = 0x2B
 _ISO_LANGUAGES = "bg cs da de el es et fi fr hr hu is it lt lv nb nl nn no pl pt ro sk sl sv tr"
-_AZERTY = {"Q": "A", "W": "Z", "Z": "W", **dict(zip("123456789", "&É\"'(-È_Ç", strict=True))}
+_AZERTY = {
+    "Q": "A",
+    "A": "Q",
+    "W": "Z",
+    "Z": "W",
+    **dict(zip("123456789", "&É\"'(-È_Ç", strict=True)),
+}
 _QWERTZ = {"Y": "Z", "Z": "Y"}
 
 

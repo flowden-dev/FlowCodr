@@ -66,14 +66,23 @@ class Appearance(QObject):
         if self.choice == "system" and not self._busy:
             self._apply(False)
 
+    def _keep_fonts(self):
+        """Windows gives lists and menus a font of their own, again with every other scheme."""
+        font = self.app.font()
+        for name in ("QAbstractItemView", "QMenu"):
+            if self.app.font(name) != font:
+                self.app.setFont(font, name)
+
     def _apply(self, first: bool):
         if not theme.use(self._wanted()) and not first:
+            self._keep_fonts()
             return
         palette = self.app.palette()
         for role, name in ROLES:
             palette.setColor(role, QColor(getattr(C, name)))
         self.app.setPalette(palette)
         self.app.setStyleSheet(stylesheet(self.mono))
+        self._keep_fonts()
         if not first:
             self._recolor_labels()
         for window in self.app.topLevelWidgets():

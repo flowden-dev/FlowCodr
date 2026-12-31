@@ -306,9 +306,20 @@ class Store:
             )
         self._forget_repos()
 
-    def forget(self, path: Path | str) -> None:
+    def forget(self, *paths: Path | str) -> list[tuple]:
+        """Take repositories off the list. `restore` puts back what this returns."""
+        rows = []
         with self.connect() as db:
-            db.execute("DELETE FROM repositories WHERE path_key=?", (path_key(path),))
+            for path in paths:
+                key = (path_key(path),)
+                rows += db.execute("SELECT * FROM repositories WHERE path_key=?", key)
+                db.execute("DELETE FROM repositories WHERE path_key=?", key)
+        self._forget_repos()
+        return rows
+
+    def restore(self, rows: list[tuple]) -> None:
+        with self.connect() as db:
+            db.executemany("INSERT OR REPLACE INTO repositories VALUES (?, ?, ?)", rows)
         self._forget_repos()
 
     # applied patches

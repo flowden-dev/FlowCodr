@@ -425,7 +425,7 @@ def test_only_applied_repositories_are_checked_too(qtbot, team, opened):
     patch = team.patch({5: "patched"})
     team.team_pushes()
     window = opened([("p", patch)], [team], CHAIN, ["update"])
-    window.set_commits_elsewhere(team.repo, True)
+    window.set_commits_elsewhere([team.repo], True)
     tab = go(qtbot, window)
     assert tab.stage == "applied"
     assert team.subjects() == ["Teamwork", "Start"]
@@ -942,7 +942,7 @@ def test_switching_the_check_off_shows_the_mismatch(qtbot, team, opened, slow_se
     window = opened([("p", for_newer(team))], [team], wait=False)
     tab = window.current_tab()
     assert tab.status.working
-    window.set_checks_updates(tab.target(), False)
+    window.set_checks_updates([tab.target()], False)
     assert tab.status.tone == "warn"
     assert not tab.status.active
 

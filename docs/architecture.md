@@ -17,7 +17,7 @@ flowchart LR
 | Module | Job |
 | --- | --- |
 | `sources`, `patch`, `binary`, `notes` | Files, ZIPs and folders to patches, strict parsing, delivery reports |
-| `git`, `engine`, `updates` | Git processes, checks, preview, apply, commit, push, undo, fast-forward |
+| `git`, `engine`, `updates`, `commits` | Git processes, checks, preview, apply, commit, push, undo, fast-forward, state and commits of a repository |
 | `preview` | Patches that do not fit: whole files from the bundle, the history or the working files |
 | `symbols`, `lookup`, `glance` | Scopes, declarations and references without a compiler |
 | `pictures`, `leaks` | Pictures and PDF pages as pixels, secrets in new lines |
@@ -35,6 +35,7 @@ flowchart LR
 | `widgets`, `overview`, `formatted`, `pictureview`, `hover`, `inspector`, `popups`, `components`, `hints` | Parts of the window, tooltips with their hotkey |
 | `review`, `codetools`, `sidepanel` | One patch tab, the place of a side panel |
 | `batchview` | The tab of Patch all |
+| `repos`, `repopage`, `repolist`, `commitview` | What is known about the repositories and the work for it, their view, list and commits |
 | `builds`, `buildpage`, `buildview`, `buildsetup`, `projectpage` | Build queue, build view and its pages |
 | `window`, `dialogs`, `hotkeypage`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
 
@@ -50,11 +51,11 @@ The first twelve rows, `search`, `glide` and the row with `cancel` import no Qt 
 
 ## Views
 
-`MainWindow.stack` holds the patch tabs, the overview of Patch all, `BuildView` and `HistoryView`. `other_view()` is the builds or the history while one of them is in front, and `shown_tab()` is `None` then, so a hotkey for a patch never reaches one that nobody sees. The history reads everything again each time it opens.
+`MainWindow.stack` holds the patch tabs, the overview of Patch all, `RepositoriesView`, `BuildView` and `HistoryView`. `other_view()` is the one that is in front of the patches, and `shown_tab()` is `None` then, so a hotkey for a patch never reaches one that nobody sees. The history reads everything again each time it opens.
 
 ## Side panels
 
-There are two `SidePanels`, one for the patches and one for the builds, with the settings `side_panel` and `build_panel`. Each `ReviewTab` has its own `sidebar`, and `SidePanels` puts all of them in the same place: in the splitter of the tab, or in the stack of the one `FloatingPanel`. A drag never moves a docked panel to another window before the drop, because a widget loses the mouse then. `DragGhost` is a picture of it in the meantime. `Layout.hidden` is not saved.
+There are three `SidePanels`, for the patches, the builds and the repositories, with the settings `side_panel`, `build_panel` and `repo_panel`. Each `ReviewTab` has its own `sidebar`, and `SidePanels` puts all of them in the same place: in the splitter of the tab, or in the stack of the one `FloatingPanel`. A drag never moves a docked panel to another window before the drop, because a widget loses the mouse then. `DragGhost` is a picture of it in the meantime. `Layout.hidden` is not saved.
 
 Only the tab in front is laid out. `SidePanels` keeps the others in `_late` until they are shown. `DockGuides` stands on a picture of the area, so the editors below are not painted again with every step. `components.Pace` hands on one step per picture on the screen, because a mouse reports up to a thousand a second. The splitters use it too.
 
@@ -70,7 +71,19 @@ Only the tab in front is laid out. `SidePanels` keeps the others in `_late` unti
 
 `MainWindow.hotkeys_changed` runs after a change and when Windows switches the keyboard. `hints.hint` keeps the text and the action of a tooltip apart, so `refresh_hints` can write it again.
 
-## Repositories
+## State of the repositories
+
+`Repos` has two facts per repository. `Look` comes from this computer: `commits.look` runs `git status`, and reads the commits only when `history_mark` or the answer of the server changed. `UpdateState` comes from the server and is shared with the patches. `state_of` drops it as soon as the branch is at another commit.
+
+Nothing of this runs while another view is in front. What would have been read then is kept in `_missed`. Somebody who comes back within half a minute only gets that and what `history_mark` finds, otherwise everything is read again. A few lanes keep the number of Git processes small.
+
+Incoming commits are listed before they are pulled: the check downloads their objects without moving a ref, and `git log` starts at the commit the server named.
+
+A `Pull` answers the questions of `schedule.may_start` like a patch tab, so both wait for each other. `commits.pull` checks again unless the last answer is young, then runs `updates.update`.
+
+The rows only change their place when a round is through and the mouse is not over them.
+
+## Repositories of a patch
 
 `Engine.detect` compares a patch with all repositories and sorts them by relevance. `ScanStrip` shows the first 20. `Store.repos` has the last used ones first, which decides between equals. `_missing_file` and `_foreign_file` rule most of them out without starting Git, so 50 take a quarter of a second.
 
@@ -83,6 +96,7 @@ Work runs in a `Job`, a thread with a cancel token. `Git.run` registers its proc
 | Write | Scans, and every job on the same repository |
 | Scan of all repositories | Writes, and its turn behind the patch in front |
 | Check | Writes to the same repository |
+| Pull | The same as a write, and a running Patch all in its repository |
 | Build | Writes to the same repository. While it reads files, writes wait for it |
 
 After a write, the other tabs of the repository check again. Review marks stay when every file is as reviewed or as an earlier patch from this window left it. Patch all runs one lane per repository, up to eight at a time.

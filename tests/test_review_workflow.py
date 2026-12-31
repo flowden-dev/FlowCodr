@@ -148,10 +148,11 @@ def test_empty_state_scan_strip_and_dock(qtbot, tmp_path, repo, patch):
     qtbot.addWidget(window)
     window.show()
     qtbot.waitUntil(lambda: window.idle() and window.engine is not None, timeout=10000)
+    assert window.shows_repos()
+    window.show_patches()
     assert window.stack.currentWidget() is window.empty
     assert not window.tab_bar.isVisible()
     assert not window.header.isVisible()
-    assert "1 repository" in window.empty.facts.text()
     path = tmp_path / "sample.patch"
     path.write_bytes(patch.data)
     window.open_path(str(path))

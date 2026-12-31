@@ -21,7 +21,8 @@ What FlowCodr checks, what it refuses, and what it never does.
 - There is no reset, stash, merge, rebase or amend.
 - New lines are searched for keys and passwords before a commit and before a push. If the search fails, you are asked as well. The push sends exactly the commit that was searched, or stops.
 - A found value is never saved or written to the log. For ignored ones a SHA-256 fingerprint is kept.
-- The server is asked with `git ls-remote`, for the repository of an open patch only. You can switch this off per repository.
+- The server is asked with `git ls-remote`, for the repository of an open patch and for the saved ones while **Repositories** is on screen. New commits are downloaded without changing a branch. You can switch this off per repository.
+- A pull is the same fast-forward, so own commits and changed files are never merged or replaced.
 
 ## Builds
 

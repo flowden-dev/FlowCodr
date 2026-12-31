@@ -367,7 +367,7 @@ def test_window_closes_while_a_file_is_read(qtbot, two, monkeypatch):
 def test_queued_apply_keeps_the_window_open(qtbot, two, monkeypatch):
     window = open_window(qtbot, two.store, two.archive)
     first, second = all_ready(qtbot, window, 2)
-    window.set_checks_updates(first.target(), False)
+    window.set_checks_updates([first.target()], False)
     monkeypatch.setattr(window, "may_start", lambda *args: False)
     first.ack.setChecked(True)
     first.apply()
@@ -563,25 +563,13 @@ def test_only_apply_in_repositories_committed_elsewhere(qtbot, tmp_path, two):
     assert head_message(two.beta) == "In another program"
 
 
-def test_repositories_committed_elsewhere_are_kept_in_settings(qtbot, two):
-    from flowcodr.dialogs import SettingsDialog
-
+def test_options_of_repositories_are_kept(qtbot, two):
     window = open_window(qtbot, two.store)
     qtbot.waitUntil(window.idle)
-    dialog = SettingsDialog(window, "Repositories")
-    qtbot.addWidget(dialog)
-    rows = [dialog.repo_list.topLevelItem(i) for i in range(dialog.repo_list.topLevelItemCount())]
-    row = next(item for item in rows if item.text(0) == str(two.alpha))
-    assert row.checkState(1) == Qt.CheckState.Checked
-    row.setCheckState(1, Qt.CheckState.Unchecked)
-    row.setCheckState(2, Qt.CheckState.Checked)
-    assert dialog.values()["commit_elsewhere"] == [str(two.alpha)]
-    assert dialog.values()["skip_update_check"] == [str(two.alpha)]
-    window.set_checks_updates(two.alpha, False)
-    window.set_commits_elsewhere(two.alpha, True)
-    window.set_commits_elsewhere(two.beta, True)
+    window.set_checks_updates([two.alpha], False)
+    window.set_commits_elsewhere([two.alpha, two.beta], True)
     assert open_window(qtbot, two.store).commits_elsewhere(two.alpha)
-    window._forget_repos([str(two.alpha)])
+    window.forget_repos([str(two.alpha)])
     assert not window.commits_elsewhere(two.alpha)
     assert two.store.get("commit_elsewhere") == [str(two.beta)]
     assert window.checks_updates(two.alpha)
@@ -742,9 +730,9 @@ def test_about_needs_no_close_button(qtbot, tmp_path, repo, patch):
     assert not about.findChildren(QDialogButtonBox)
     settings = SettingsDialog(window, "System")
     qtbot.addWidget(settings)
-    assert settings.pages.count() == 7
+    assert settings.pages.count() == 6
     assert settings.categories.currentItem().text() == "System"
-    assert settings.pages.currentIndex() == 6
+    assert settings.pages.currentIndex() == 5
     assert any(b.toolTip() == "Open folder" for b in settings.findChildren(QToolButton))
     menu = [a.text() for a in window.menu_button.menu().actions()]
     assert "About" in menu

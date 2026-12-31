@@ -444,6 +444,12 @@ QListWidget#places {{ border: 0; border-right: 1px solid {C.LINE}; background: {
 QListWidget#places::item {{ padding: 0; }}
 QListWidget#buildRepos {{ border: 0; background: {C.PANEL}; }}
 QListWidget#buildRepos::item {{ padding: 0; }}
+QListView#commits {{ border: 0; background: {C.CODE}; outline: 0; }}
+QLabel#commitSubject {{ font-size: 10.5pt; font-weight: 600; }}
+QLabel#commitBody {{ color: {C.DIM}; }}
+QLabel#repoProblem {{ color: {C.AMBER}; background: {C.AMBER_SOFT}; padding: 8px 14px; }}
+QComboBox#people {{ border-bottom-color: transparent; color: {C.DIM}; font-size: 9pt; }}
+QComboBox#people:hover {{ color: {C.TEXT}; }}
 QListWidget#modes {{ border: 0; background: {C.RAISED}; outline: 0; }}
 QListWidget#modes::item {{ padding: 0; }}
 QFrame#modePopup {{ background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; }}
