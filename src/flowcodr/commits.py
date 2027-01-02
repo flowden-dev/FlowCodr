@@ -13,7 +13,7 @@ from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
 
-from . import cancel
+from . import cancel, gitfiles
 from .comparison import Comparison
 from .engine import MAX_FILE_BYTES, MAX_INDEX_OUTPUT, Engine, FileState, history_mark
 from .git import GitError
@@ -453,39 +453,52 @@ def details(engine: Engine, commit: Commit) -> Details:
     git, place = engine.git, Path(commit.root)
     if commit.oid == WORK:
         return Details(commit, "", "", _work(git, place, commit.parents[0]))
+    # all in one call, because starting a program takes longer than anything Git does here
     shown = git.run(
-        place, "log", "-1", "--encoding=UTF-8", "--format=%B%x00%cN", commit.oid, "--"
-    ).require()
-    body, _, committer = shown.stdout.decode("utf-8", "replace").rstrip("\n").partition("\0")
-    cancel.check()
-    ends = (commit.parents[0], commit.oid) if commit.parents else ("--root", commit.oid)
-    listing = git.run(
         place,
-        "diff-tree",
-        "-r",
+        "log",
+        "-1",
         "-z",
+        "-m",
+        "--first-parent",
+        "--root",
         "-M",
-        "--no-commit-id",
+        "--encoding=UTF-8",
+        "--format=%P%x00%cN%x00%B%x00",
         "--no-ext-diff",
         "--no-textconv",
         "--no-abbrev",
         "--raw",
         "--numstat",
-        *ends,
+        commit.oid,
         "--",
         max_output=MAX_INDEX_OUTPUT,
-    )
-    if listing.code and commit.parents:
+    ).require()
+    parents, committer, body, changes = (shown.stdout.split(b"\0", 3) + [b""] * 3)[:4]
+    if commit.parents and not parents.strip():
         # the oldest commit of a shallow clone, its parent was never downloaded
         raise PatchError("The commit before this one is not on this computer.")
-    listing.require()
-    remotes = git.run(place, "config", "--get-regexp", r"^remote\..*\.url$").stdout
     return Details(
         commit,
-        body.strip("\n"),
-        committer,
-        parse_changes(listing.stdout),
-        address_of(remotes.decode("utf-8", "replace"), commit.oid),
+        body.decode("utf-8", "replace").strip("\n"),
+        committer.decode("utf-8", "replace"),
+        parse_changes(changes),
+        address_of(_remotes(git, place), commit.oid),
+    )
+
+
+def _remotes(git, place: Path) -> str:
+    """The servers as Git lists them, from its plain file when that is enough."""
+    folder = gitfiles.git_folder(place)
+    found = gitfiles.settings(folder) if folder is not None else None
+    if found is None:
+        listing = git.run(place, "config", "--get-regexp", r"^remote\..*\.url$").stdout
+        return listing.decode("utf-8", "replace")
+    return "\n".join(
+        f"remote.{part}.url {value}"
+        for (section, part, name), values in found.items()
+        if section == "remote" and name == "url"
+        for value in values
     )
 
 

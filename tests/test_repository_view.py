@@ -14,6 +14,7 @@ from test_update_flow import Team, text
 
 from flowcodr.commits import WORK, Commit
 from flowcodr.commitview import Head, initials, with_heads
+from flowcodr.components import ROLE_INFO
 from flowcodr.days import ago, day_date, day_name, full_date
 from flowcodr.repolist import RepoDelegate, Row, Section
 from flowcodr.repopage import PAGE_CHANGES, PAGE_COMMITS
@@ -205,8 +206,11 @@ def test_the_commits_of_all_repositories(qtbot, start, teams):
     assert view.nothing_text.text() == "No match" and view.detail.commit is None
     view.search.clear()
     qtbot.waitUntil(lambda: len(subjects(view)) == total)
-    people = [view.people.itemText(i).split("   ")[0] for i in range(view.people.count())]
-    assert people[0] == "Everyone" and set(people[1:]) == {"Someone", "Mate Alpha", "Mate Beta"}
+    box = view.people
+    people = [box.itemText(i) for i in range(box.count())]
+    assert people[0] == "All" and set(people[1:]) == {"Someone", "Mate Alpha", "Mate Beta"}
+    counts = [box.itemData(i, ROLE_INFO) for i in range(box.count())]
+    assert counts[0] == sum(counts[1:]) == total and counts[people.index("Mate Alpha")] == 1
     view.people.setCurrentIndex(people.index("Mate Alpha"))
     view._person_picked()
     assert subjects(view) == ["Speed up the list"]
@@ -267,6 +271,7 @@ def test_enter_opens_a_commit_that_is_still_read(qtbot, start, teams):
     window = start([teams[0]])
     view = window.repo_view
     view.detail.commit = None
+    view.detail._seen.clear()
     view.detail.show_commit(view.commits.current())
     assert view.detail.details is None
     qtbot.keyClick(view.commits, Qt.Key.Key_Return)
@@ -500,6 +505,8 @@ def test_a_new_commit_is_not_new_after_a_click(qtbot, start, teams):
     alpha = teams[0]
     window = start(teams)
     window.close()
+    # commits of the same second have no order between two repositories
+    time.sleep(1.1)
     for subject in ("First", "Second"):
         alpha.team_pushes(message=subject)
     run(alpha.repo, "pull", "-q", "--ff-only")
@@ -1041,3 +1048,33 @@ def test_a_new_tag_of_the_commit_on_screen(qtbot, teams, start):
     qtbot.waitUntil(lambda: not view.detail.tags.isHidden(), timeout=WAIT)
     assert view.detail.tags.text().endswith("+1")
     assert "v1.0.0" in view.detail.tags.toolTip().split("\n")
+
+
+def test_going_back_to_a_commit_starts_nothing(qtbot, start, teams, monkeypatch):
+    alpha = teams[0]
+    (alpha.repo / "news.txt").write_text("one\n")
+    run(alpha.repo, "add", ".")
+    run(alpha.repo, "commit", "-qm", "Add news")
+    window = start(teams)
+    view = window.repo_view
+    detail = view.detail
+
+    def choose(row):
+        view.commits.setCurrentIndex(view.commits.model().index(row, 0))
+
+    rows = [
+        i
+        for i in range(view.commits.model().rowCount())
+        if isinstance(view.commits.model().index(i, 0).data(ROLE_INFO), Commit)
+    ][:2]
+    for row in rows:
+        choose(row)
+        qtbot.waitUntil(lambda: detail._job is None and detail._reading is None, timeout=10_000)
+    shown = detail.feed.toPlainText()
+    started = []
+    monkeypatch.setattr("flowcodr.commits.details", lambda *a: started.append(a))
+    choose(rows[0])
+    assert started == [] and detail.details.commit.oid == detail.commit.oid
+    assert detail.feed.toPlainText() != shown
+    choose(rows[1])
+    assert detail.feed.toPlainText() == shown

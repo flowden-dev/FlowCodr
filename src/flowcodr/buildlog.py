@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import PureWindowsPath
 
@@ -28,6 +29,13 @@ _SOURCE = re.compile(
 )
 # the compiler or linker itself had no memory left
 OUT_OF_MEMORY = {"C1060", "C1002", "C1076", "C3859", "LNK1102", "LNK1171", "D8040"}
+# the same in the words of other languages and tools
+_NO_MEMORY = re.compile(
+    r"\bMemoryError\b|\bOutOfMemoryException\b|\bstd::bad_alloc\b|virtual memory exhausted"
+    r"|cannot allocate memory|memory allocation of \d+ bytes failed|not enough memory"
+    r"|insufficient memory|out of (?:heap|memory)\b",
+    re.IGNORECASE,
+)
 # these stand for other problems that the log names as well
 _FOLLOWING = {"MSB6006", "MSB3073", "LNK1120"}
 
@@ -193,6 +201,10 @@ class Reader:
 
     def ran_out_of_memory(self) -> bool:
         return any(p.code in OUT_OF_MEMORY for p in self.problems)
+
+
+def says_memory(lines: Iterable[str]) -> bool:
+    return any(_NO_MEMORY.search(line) for line in lines)
 
 
 def _key(problem: Problem) -> tuple:

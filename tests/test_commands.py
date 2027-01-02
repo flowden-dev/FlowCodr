@@ -9,6 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 from test_build_flow import WAIT, opened, place  # noqa: F401
 
+from flowcodr import guard
 from flowcodr.builder import builder_for, open_solution, own_command, setup_for, solutions
 from flowcodr.buildmodel import NO_PROJECT, Order, Setup
 from flowcodr.buildpage import PAGE_PROJECT, PAGE_SETUP
@@ -179,3 +180,46 @@ def test_a_repository_without_anything_to_build(qtbot, place):  # noqa: F811
     report = window.builds.report(str(repo))
     assert report.ok and "hello" in report.lines
     assert view.status.label.text().startswith("Hello passed")
+
+
+@pytest.fixture
+def small(monkeypatch):
+    """A limit that a test can reach."""
+    allowed = guard.Allowance(200 * guard.MB, 3, 0)
+    monkeypatch.setattr(guard, "allowance", lambda *a, **k: allowed)
+    monkeypatch.setattr(guard, "is_enough", lambda allowed: True)
+
+
+def script(go, text: str) -> str:
+    (go.root / "task.py").write_text(text)
+    return f"Task = {PYTHON} task.py"
+
+
+def test_the_guard_stops_a_command_that_fills_the_memory(go, small):
+    setup = own(script(go, "import time\nx = bytearray(300 << 20)\ntime.sleep(30)\n"), HELLO)
+    report = go(setup, "Task|$", "Hello|$")
+    (problem,) = report.problems
+    assert not report.ok and problem.source == "Build guard"
+    assert problem.text == "Task needs more than 0 GB of memory"
+    assert "hello" not in report.lines
+
+
+@pytest.mark.parametrize(
+    ("size", "source"),
+    # a program with a lot of memory that says it got no more, and one that only has the word
+    ((120, "Build guard"), (1, "Task")),
+)
+def test_a_program_that_gives_up_by_itself(go, small, size, source):
+    text = f"import time\nx = bytearray({size} << 20)\ntime.sleep(0.8)\nraise MemoryError\n"
+    (problem,) = go(own(script(go, text)), "Task|$").problems
+    assert problem.source == source
+
+
+def test_other_build_tools_get_the_same_limit(go, small, monkeypatch):
+    names = ("CMAKE_BUILD_PARALLEL_LEVEL", "CARGO_BUILD_JOBS")
+    for name in names:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CARGO_BUILD_JOBS", "1")
+    text = f"import os\nprint([os.environ[name] for name in {names}])\n"
+    report = go(own(script(go, text)), "Task|$")
+    assert report.lines[-1] == "['3', '1']", "what the user chose stays"

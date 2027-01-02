@@ -265,3 +265,54 @@ def test_the_side_panel_does_not_count_as_another_program(qtbot, shown, monkeypa
     window._application_state(Qt.ApplicationState.ApplicationActive)
     window.changeEvent(event)
     assert looks == [True, True]
+
+
+def test_it_slides_in_and_out(qtbot, shown, monkeypatch):
+    window, tab = shown
+    monkeypatch.setattr("flowcodr.sidepanel.SLIDE", 60)
+    panels, slide = window.panels, window.panels.slide
+    assert not slide.running
+    qtbot.mouseClick(window.panel_button, LEFT)
+    # the window is ready at once, and only a picture moves over it
+    assert slide.running and slide.isVisible() and not tab.sidebar.isVisible()
+    assert slide.geometry().size() == tab.splitter.size()
+    assert slide.shown == 1.0 and not slide.grab().isNull()
+    seen = []
+    slide._way.valueChanged.connect(seen.append)
+    qtbot.waitUntil(lambda: not slide.running, timeout=3000)
+    assert seen == sorted(seen, reverse=True) and seen[-1] == 0.0
+    assert slide.panel.isNull(), "the pictures are not kept"
+    panels.toggle()
+    assert slide.running and tab.sidebar.isVisible() and slide.shown == 0.0
+    qtbot.waitUntil(lambda: slide.shown > 0.2, timeout=3000)
+    # a second click turns it around where it is
+    at = slide.shown
+    panels.toggle()
+    assert abs(slide.shown - at) < 0.01 and not tab.sidebar.isVisible()
+    window.resize(window.width() - 80, window.height())
+    QApplication.processEvents()
+    assert not slide.running
+
+
+def test_it_slides_at_the_right_side_too(qtbot, shown):
+    window, tab = shown
+    window.panels.dock("right")
+    QApplication.processEvents()
+    window.panels.toggle()
+    slide = window.panels.slide
+    assert slide.side == "right" and not slide.grab().isNull()
+    slide.end()
+    assert tab.tabs.width() == tab.splitter.width()
+
+
+def test_nothing_slides_for_those_who_do_not_want_it(shown, monkeypatch):
+    window, tab = shown
+    monkeypatch.setattr("flowcodr.sidepanel.wants_motion", lambda: False)
+    window.panels.toggle()
+    assert not window.panels.slide.running and not tab.sidebar.isVisible()
+    monkeypatch.setattr("flowcodr.sidepanel.wants_motion", lambda: True)
+    window.panels.toggle()
+    window.panels.slide.end()
+    window.panels.float_at()
+    window.panels.toggle()
+    assert not window.panels.slide.running, "a floating panel is a window of its own"

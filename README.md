@@ -20,7 +20,7 @@
 
 FlowCodr is a Windows app for code changes that arrive as patches, for example from Claude or another AI agent. Open one and it finds the repository, shows every change, compiles the result, and then applies, commits and pushes it.
 
-- **Review** side by side, with risky files first, moved code dimmed, and a card that explains any name you hover
+- **Review** side by side, with important files first, moved code dimmed, and a card that explains any name you hover
 - **Rules** of your own that mark what breaks your style
 - **All repositories** at a glance, with the latest commits, favorites, projects, and one click to pull every update
 - **Notifications** on the desktop when somebody pushes, a build fails or a program crashes
@@ -33,7 +33,7 @@ FlowCodr is a Windows app for code changes that arrive as patches, for example f
 - **C#, F# and Visual Basic** with the .NET SDK and `dotnet test`, and **Python** with the `.venv` of the repository
 - **Investigator** that compiles older commits until it finds the one that broke something
 - **Crash catcher** with the function, the line and the calls that led there
-- **Build guard** that stops a compiler before it fills the memory of your computer
+- **Build guard** that stops a build before it fills the memory of your computer
 - **Copy for Claude**, a ready message with the errors and the code around them
 
 ![A test build with two errors, and the code of the first one](docs/images/test-build.png)

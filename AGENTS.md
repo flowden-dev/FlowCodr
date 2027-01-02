@@ -19,7 +19,7 @@ Git
 
 Builds
 - A test build runs in the copy from `testcopy.py` and never writes to the repository
-- Every compiler runs inside `guard.Container`. Nothing may start one without a memory limit
+- Every build, test and own command runs inside `guard.Container`. Nothing may start one without a memory limit
 - A build and a write never touch the same repository at the same time (`Builds.holds`, `may_build`)
 - Changed project settings become a patch. Never write a project file directly
 - Older commits are built in the folder from `pastcopy.py`, which has an index of its own. Never check out, switch or bisect in the repository
@@ -30,7 +30,7 @@ Builds
 Everything
 - No command goes through a shell. Text from patches and reports is data, never a command
 - The only network access is the update check (`wire.py` or `git ls-remote`), updates, pushes, the question whether a repository is public in `wire.py`, and the profile pictures from GitHub in `avatars.py`. Packages are loaded by the build tools alone
-- A sign-in from Git stays in the memory of `wire.py` and goes to no other host. A private word is never sent or logged
+- A sign-in from Git stays in the memory of `wire.py` and goes to no other host. A private word is never sent or logged, and only an export by the user writes it to another file
 - ZIP files are read in memory with size limits and never extracted
 - Messages for an agent only go to the clipboard. Paths are relative and the home folder is replaced. Copied annotations hold place, code and text, with no instructions around them
 - The UI thread never waits for Git, the disk or a comparison. Use jobs, `helpers.py` and the `writer`

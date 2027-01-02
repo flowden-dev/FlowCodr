@@ -6,7 +6,7 @@ returns what is new in it, so nothing is told twice."""
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 
 from .sounds import NAMES
 from .storage import path_key
@@ -65,6 +65,13 @@ class News:
 SECONDS, MINUTES = (2, 120), (1, 2, 5, 10, 30, 60)
 EVERYWHERE, FAVORITES, PROJECT = "all", "favorites", "project:"
 SIDES = ("right", "left")
+# what happens to a message in a certain situation, from nothing special to the quietest
+SHOW, MUTE, HOLD, HIDE = "show", "mute", "hold", "hide"
+QUIETNESS = (SHOW, MUTE, HOLD, HIDE)
+# the situations with what can be chosen. Held messages come afterwards
+GAMING = ((HOLD, "Show later"), (MUTE, "No sound"), (SHOW, "Show"))
+WATCHING = ((HOLD, "Show later"), (MUTE, "No sound"), (SHOW, "Show"))
+IN_FRONT = ((SHOW, "Show"), (MUTE, "No sound"), (HIDE, "Hide"))
 
 
 @dataclass(frozen=True)
@@ -75,6 +82,8 @@ class Wishes:
     # the kinds that are shown, and the sound of each one
     shown: frozenset[str] = frozenset(kind.name for kind in KINDS if kind.on)
     sounds: tuple[tuple[str, str], ...] = tuple((kind.name, kind.sound) for kind in KINDS)
+    # one switch for all of them
+    sound: bool = True
     volume: int = 70
     file: str = ""
     seconds: int = 8
@@ -83,10 +92,13 @@ class Wishes:
     side: str = "right"
     scope: str = EVERYWHERE
     minutes: int = 2
-    # also while FlowCodr is in front
-    front: bool = True
-    # not during games and presentations
-    quiet: bool = True
+    # while FlowCodr is in front, during games and everything else that has the whole screen, and
+    # while a video plays anywhere
+    in_front: str = SHOW
+    gaming: str = HOLD
+    watching: str = MUTE
+    # programs that count as a game while they are in front, such as `player.exe`
+    programs: tuple[str, ...] = ()
     # closing the window leaves the program running
     tray: bool = False
 
@@ -94,7 +106,7 @@ class Wishes:
     def load(cls, data) -> Wishes:
         data = data if isinstance(data, dict) else {}
         usual, values = cls(), {}
-        for name in ("on", "stays", "front", "quiet", "tray"):
+        for name in ("on", "stays", "sound", "tray"):
             values[name] = data[name] if isinstance(data.get(name), bool) else getattr(usual, name)
         for name, low, high in (("volume", 0, 100), ("seconds", *SECONDS)):
             number = data.get(name)
@@ -105,6 +117,16 @@ class Wishes:
             values[name] = data[name] if isinstance(data.get(name), str) else getattr(usual, name)
         values["side"] = data.get("side") if data.get("side") in SIDES else usual.side
         values["minutes"] = data.get("minutes") if data.get("minutes") in MINUTES else usual.minutes
+        # two switches of earlier versions are choices now
+        if data.get("front") is False:
+            values["in_front"] = HIDE
+        if data.get("quiet") is False:
+            values["gaming"] = SHOW
+        for name, known in (("in_front", IN_FRONT), ("gaming", GAMING), ("watching", WATCHING)):
+            if data.get(name) in [key for key, _ in known]:
+                values[name] = data[name]
+        rows = data["programs"] if isinstance(data.get("programs"), list | tuple) else ()
+        values["programs"] = tuple(row for row in rows if isinstance(row, str) and row)
         if isinstance(data.get("shown"), list):
             values["shown"] = frozenset(name for name in data["shown"] if name in KIND)
         chosen = data.get("sounds") if isinstance(data.get("sounds"), dict) else {}
@@ -123,6 +145,18 @@ class Wishes:
 
     def wants(self, kind: str) -> bool:
         return self.on and kind in self.shown
+
+    def quietness(self, in_front: bool, gaming: bool, watching: bool) -> str:
+        """The quietest of what counts at the moment."""
+        found = [SHOW]
+        for now, wish in (
+            (in_front, self.in_front),
+            (gaming, self.gaming),
+            (watching, self.watching),
+        ):
+            if now:
+                found.append(wish)
+        return max(found, key=QUIETNESS.index)
 
 
 def _commit_news(state: UpdateState, last: str, own: str) -> Iterable[News]:
@@ -192,8 +226,20 @@ class Ledger:
                 yield News(BRANCH, root, name.removeprefix("refs/heads/"), "New branch", oid=oid)
 
 
+def _joined(news: list[News]) -> list[News]:
+    """Several messages about the commits of one repository become one. That happens when they
+    were held for a while."""
+    found: dict = {}
+    for at, item in enumerate(news):
+        key = (item.kind, item.root) if item.kind in (COMMITS, OWN) else at
+        last = found.pop(key, None)
+        found[key] = replace(item, more=item.more + last.more + 1) if last is not None else item
+    return list(found.values())
+
+
 def gathered(news: list[News], name_of=str) -> list[News]:
     """What is shown of news that came together. Many repositories become one message."""
+    news = _joined(news)
     repositories = dict.fromkeys(item.root for item in news if item.kind in REMOTE)
     if len(repositories) <= MANY:
         return news

@@ -48,6 +48,7 @@ from .commitview import (
 )
 from .components import (
     ROLE_INFO,
+    CountDelegate,
     IconLabel,
     SearchField,
     Splitter,
@@ -288,6 +289,7 @@ class RepositoriesView(QWidget):
         self.people.setObjectName("people")
         self.people.setAccessibleName("Person")
         self.people.setToolTip("Commits of one person")
+        self.people.setItemDelegate(CountDelegate(self.people))
         self.people.activated.connect(self._person_picked)
         row.addWidget(self.people)
         self.search = SearchField("search", "Search commits")
@@ -881,14 +883,19 @@ class RepositoriesView(QWidget):
     def _fill_people(self, tallies: list[Tally]):
         count = people(tallies)
         names = sorted(count, key=lambda name: (-count[name], name.casefold()))
-        entries = [("Everyone", ""), *((f"{name}   {count[name]:,}", name) for name in names)]
+        entries = [("All", "", sum(count.values())), *((name, name, count[name]) for name in names)]
+        box = self.people
         known = [
-            (self.people.itemText(i), self.people.itemData(i)) for i in range(self.people.count())
+            (box.itemText(i), box.itemData(i), box.itemData(i, ROLE_INFO))
+            for i in range(box.count())
         ]
         if entries != known:
-            self.people.clear()
-            for text, name in entries:
-                self.people.addItem(text, name)
+            box.clear()
+            for at, (text, name, number) in enumerate(entries):
+                box.addItem(text, name)
+                box.setItemData(at, number, ROLE_INFO)
+            # the list may be wider than the field, so a name has room beside its number
+            box.view().setMinimumWidth(min(320, max(180, box.view().sizeHintForColumn(0) + 26)))
         at = self.people.findData(self._author)
         if at < 0:
             self._author, at = "", 0

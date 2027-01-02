@@ -1,5 +1,38 @@
 # Changelog
 
+## 2.5.1 (2027-01-02)
+
+### Added
+
+- **Quiet times** for notifications: what happens during a game or anything else in full screen, while a video plays, and while FlowCodr is in front. Games in a window can be named
+- One switch for the sound of all notifications
+- **Settings**, **Projects** with the names, colors and repositories of all projects
+- Rules and private words can be exported and imported
+- The pattern of a rule has a field that grows with it, colors for the parts of an expression, and a larger window with an example of several lines
+- **Undo** after something was removed from a list in the settings
+- A small info icon with an explanation behind options that are not clear by their name
+- Favorites in **Builds** have an icon for what builds them
+
+### Changed
+
+- Private words are a list with one row for each word or phrase. A row shows the other spellings it finds, and a phrase only counts as a whole
+- **Risky** files are called **Important**, and **Group files by kind** replaces **Lines between sections**
+- The build guard also explains when a test, a Python step or an own command needed too much memory. CMake, Cargo and NumPy get its limit for compilers
+- A build that ends on another page is reported while FlowCodr is in front
+- Commits that were held back during a game become one message for each repository
+- The side panel slides in and out
+- The search of the history ends at the edge of the list
+- The list of people above the commits begins with **All** and has the numbers at the right edge
+- The search is the first button above the list of repositories
+- Less work in the background and on the screen. A commit opens with half as many Git programs, and one you looked at before with none. The settings open faster, and so do lists with profile pictures
+
+### Fixed
+
+- Red and green blocks over the names of files in a commit
+- A repository with a file named `config` at its top was treated as one without a server, so its private words were not checked
+- A rule with an expression that can take forever froze the review. It is refused now
+- A damaged choice in the settings could stop FlowCodr from starting
+
 ## 2.5.0 (2027-01-01)
 
 ### Added

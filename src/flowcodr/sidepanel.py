@@ -5,7 +5,19 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QEvent,
+    QObject,
+    QPoint,
+    QRect,
+    QRectF,
+    QSize,
+    Qt,
+    QTimer,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import QActionGroup, QColor, QGuiApplication, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
@@ -20,6 +32,7 @@ from PySide6.QtWidgets import (
 
 from . import icons
 from .components import DRAG_PACE, Pace
+from .desktop import wants_motion
 from .keys import in_menu
 from .popups import tool_button
 from .theme import C
@@ -31,6 +44,8 @@ FLOATING_SIZE = QSize(WIDTH, 620)
 # how close to an edge the mouse has to be to dock there
 CATCH = 72
 EDGE = 4
+# milliseconds for the way in or out
+SLIDE = 170
 SIDES = ("left", "right")
 
 
@@ -266,6 +281,62 @@ class DockGuides(QWidget):
             )
 
 
+class Slide(QWidget):
+    """Moves pictures of the panel and of what is beside it while the panel comes or goes. Both
+    have their final place already below, so nothing is laid out or painted again on the way."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
+        self.panel, self.beside = QPixmap(), QPixmap()
+        self.side, self.shown = "left", 1.0
+        self._way = QVariantAnimation(self)
+        self._way.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._way.valueChanged.connect(self._step)
+        self._way.finished.connect(self.end)
+        self.hide()
+
+    @property
+    def running(self) -> bool:
+        return not self.isHidden()
+
+    def begin(self, panel: QPixmap, beside: QPixmap, side: str, opens: bool):
+        """From where it is at the moment, also when it has to turn around on the way."""
+        start = self.shown if self.running else float(not opens)
+        self._way.stop()
+        self.panel, self.beside, self.side = panel, beside, side
+        self._way.setDuration(SLIDE)
+        self._way.setStartValue(start)
+        self._way.setEndValue(float(opens))
+        self._step(start)
+        self.show()
+        self.raise_()
+        self._way.start()
+
+    def _step(self, value):
+        self.shown = float(value)
+        self.update()
+
+    def end(self):
+        self._way.stop()
+        self.hide()
+        self.panel, self.beside = QPixmap(), QPixmap()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QColor(C.CODE))
+        wide = self.panel.deviceIndependentSize().width()
+        seen = round(wide * self.shown)
+        if self.side == "left":
+            painter.drawPixmap(seen, 0, self.beside)
+            painter.drawPixmap(round(seen - wide), 0, self.panel)
+        else:
+            painter.drawPixmap(0, 0, self.beside)
+            painter.drawPixmap(self.width() - seen, 0, self.panel)
+            painter.fillRect(self.width() - seen, 0, 1, self.height(), QColor(C.LINE))
+
+
 class FloatingPanel(QWidget):
     """The window of the panel while it is not docked. It holds the panels of all tabs."""
 
@@ -358,6 +429,7 @@ class SidePanels(QObject):
         self._start = QPoint()
         self._drag = None
         self.guides = DockGuides(window)
+        self.slide = Slide(window)
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(400)
@@ -386,6 +458,7 @@ class SidePanels(QObject):
 
     def show(self, tab):
         """The tab in front changed. None stands for a page without a patch."""
+        self.slide.end()
         self.front = tab
         if tab in self._late:
             self._arrange(tab)
@@ -470,9 +543,26 @@ class SidePanels(QObject):
         self.dock(self.layout.side) if self.layout.floating else self.float_at()
 
     def set_hidden(self, hidden: bool):
-        if hidden != self.layout.hidden:
-            self.layout.hidden = hidden
+        if hidden == self.layout.hidden:
+            return
+        tab, layout = self.front, self.layout
+        moves = tab is not None and not layout.floating and tab.splitter.isVisible()
+        if not moves or not wants_motion():
+            layout.hidden = hidden
             self.apply()
+            return
+        # the wide picture of the two, so nothing is missing at the edge on the way
+        first = (tab.sidebar if hidden else tab.beside).grab()
+        layout.hidden = hidden
+        self.apply()
+        tab.splitter.refresh()
+        second = (tab.beside if hidden else tab.sidebar).grab()
+        root = self.window.centralWidget()
+        self.slide.setParent(root)
+        corner = tab.splitter.mapTo(root, QPoint(0, 0))
+        self.slide.setGeometry(QRect(corner, tab.splitter.size()))
+        panel, beside = (first, second) if hidden else (second, first)
+        self.slide.begin(panel, beside, layout.side, not hidden)
 
     def toggle(self):
         if self.front is not None:
@@ -538,6 +628,8 @@ class SidePanels(QObject):
         self._frame.setVisible(wanted and self.window.isVisible())
 
     def eventFilter(self, watched, event):
+        if event.type() == QEvent.Type.Resize:
+            self.slide.end()
         if event.type() in (QEvent.Type.Show, QEvent.Type.Hide):
             QTimer.singleShot(0, self, self._show_frame)
         return super().eventFilter(watched, event)

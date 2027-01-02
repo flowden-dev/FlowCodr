@@ -3555,7 +3555,7 @@ class ReviewTab(QWidget):
                 return
             self._status("Selecting comments")
             # the dialog must not hold up jobs of other tabs that wait for this one
-            QTimer.singleShot(0, lambda: self._choose_comments(review, items))
+            QTimer.singleShot(0, self, lambda: self._choose_comments(review, items))
 
         self._run(
             "Looking for new comments…",
@@ -3572,6 +3572,9 @@ class ReviewTab(QWidget):
 
         dialog = CleanupDialog(self, items)
         accepted = dialog.exec() == CleanupDialog.DialogCode.Accepted
+        if not isValid(dialog):
+            # the patch was closed meanwhile, and the window went with it
+            return
         chosen = dialog.chosen()
         dialog.deleteLater()
         if accepted and chosen and self.review is review and not self.busy():
@@ -3650,6 +3653,8 @@ class ReviewTab(QWidget):
         copied = QApplication.clipboard().text()
         dialog = ProblemDialog(self, self.title(), copied if looks_like_error(copied) else "")
         accepted = dialog.exec() == ProblemDialog.DialogCode.Accepted
+        if not isValid(dialog):
+            return
         text = dialog.text()
         dialog.deleteLater()
         if accepted and text:

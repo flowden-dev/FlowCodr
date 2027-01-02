@@ -53,6 +53,8 @@ COLUMNS = ("Time", "Patch", "Repository", "Commit")
 SEARCHED = 200
 SHOWN = 1000
 DETAIL_WIDTH = 420
+# of the search, in a narrow window and with enough room
+SEARCH_WIDTH = (150, 280)
 
 
 def when_text(moment: float, now: datetime | None = None) -> str:
@@ -157,9 +159,9 @@ class HistoryView(QWidget):
         self.parts.addWidget(self._build_detail())
         self.parts.setStretchFactor(0, 1)
         self.parts.setStretchFactor(1, 0)
-        self.parts.splitterMoved.connect(
-            lambda *_: self.host.keep_place("history_split", [self.parts.sizes()[1]])
-        )
+        self.parts.splitterMoved.connect(self._divided_by_hand)
+        self.bar.installEventFilter(self)
+        self.parts.widget(1).installEventFilter(self)
         layout.addWidget(self.parts, 1)
         self.status = StatusBanner(self)
         layout.addWidget(self.status)
@@ -244,6 +246,23 @@ class HistoryView(QWidget):
         wide = max(self.parts.widget(1).minimumWidth(), min(wide, room * 60 // 100))
         self.parts.setSizes([room - wide, wide])
 
+    def _divided_by_hand(self, *_):
+        self.host.keep_place("history_split", [self.parts.sizes()[1]])
+
+    def eventFilter(self, watched, event):
+        # the bar and the details get their new width one after the other
+        if event.type() == QEvent.Type.Resize and watched in (self.bar, self.parts.widget(1)):
+            self._align()
+        return super().eventFilter(watched, event)
+
+    def _align(self):
+        """The search belongs to the list, so it ends where the list ends."""
+        self.bar.indent = self.parts.widget(1).width() + self.parts.handleWidth()
+        low, high = SEARCH_WIDTH
+        self.search.setFixedWidth(low)
+        self.search.setFixedWidth(min(high, low + max(0, self.bar.fit())))
+        self.bar.fit()
+
     def resizeEvent(self, event):
         super().resizeEvent(event)
         # the real width is only known now
@@ -274,7 +293,7 @@ class HistoryView(QWidget):
         self.list.setUniformRowHeights(True)
         self.list.setIconSize(QSize(15, 15))
         self.list.setTextElideMode(Qt.TextElideMode.ElideRight)
-        self.list.setMinimumHeight(140)
+        self.list.setMinimumSize(490, 140)
         header = self.list.header()
         header.setStretchLastSection(False)
         for column, mode in enumerate(
@@ -357,7 +376,6 @@ class HistoryView(QWidget):
             row.addWidget(button)
         bar.add(shown)
         self.search = SearchField("search", "Search patch, commit or file")
-        self.search.setFixedWidth(260)
         self.search.textChanged.connect(self._filter_soon)
         bar.add(self.search)
         bar.spare = [self.recovery_button, self.backup_button, self.folder_button]

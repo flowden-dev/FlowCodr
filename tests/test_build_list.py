@@ -343,3 +343,39 @@ def test_what_a_build_is_for():
     assert words(None, False) == "Building Release" and words(None) == "Test: Building Release"
     assert words(replace(order, action=TRY)) == "Try: Building Release"
     assert words(replace(order, commit="a" * 40)) == "Investigator: Building Release"
+
+
+def test_a_favorite_says_what_builds_it(qtbot, shown):
+    view, projects = shown.build_view, shown.projects
+
+    def signs() -> dict[str, tuple]:
+        rows = [row for row in view.list.listed() if not isinstance(row, Section)]
+        return {row.name: row.sign for row in rows}
+
+    assert set(signs().values()) == {()}, "the sections have the names of the tools already"
+    projects.set_favorite([str(shown.alpha)], True)
+    assert signs() == {"alpha": ("studio", "violet"), "beta": ()}
+    # one row that is renewed by itself keeps it
+    view._update_row(str(shown.alpha))
+    assert signs()["alpha"] == ("studio", "violet")
+    delegate = view.list.itemDelegate()
+    row = next(row for row in view.list.listed() if getattr(row, "name", "") == "alpha")
+    area = view.list.rect()
+    sign, tile = delegate.sign(area), delegate.tile(area, row)
+    assert sign.size() == tile.size() and sign.right() < tile.left()
+    assert delegate.left(row) - delegate.left() == tile.left() - sign.left()
+    assert not view.list.grab().isNull()
+    # only the favorites, in sections by tool: nothing has to be said twice
+    projects.show(Scope(favorites=True))
+    assert signs() == {"alpha": ()}
+    view.sidebar.choose_group("none")
+    assert signs() == {"alpha": ("studio", "violet")}
+
+
+def test_the_buttons_of_the_list_are_in_order(shown):
+    header = shown.build_view.panel_header
+    names = [
+        header._row.itemAt(i).widget().accessibleName() or header._row.itemAt(i).widget().toolTip()
+        for i in range(header._row.count())
+    ]
+    assert names == ["Search repositories", "Only favorites", "Filter by project", "List"]

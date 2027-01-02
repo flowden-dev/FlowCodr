@@ -45,7 +45,7 @@ After a patch for its own repository, an installed FlowCodr runs `Setup-Windows.
 - Removing comments has to leave the same code, checked by two independent readers.
 - Messages for Claude go to the clipboard when you click, and nowhere else. Paths are relative to the repository, and your home folder becomes `~`.
 - The only connections are the update check, updates and pushes to your Git server, the question whether a repository is public, and the profile pictures from GitHub.
-- The question whether a repository is public only comes up when there are private words for public repositories. It asks the server of the repository without a sign-in. The words themselves are never sent or logged.
+- The question whether a repository is public only comes up when there are private words for public repositories. It asks the server of the repository without a sign-in. The words themselves are never sent or logged. They only leave the settings in a file that you export.
 - A build may load packages, because NuGet does that before a .NET project is compiled.
 - For a picture, the mail address of a commit goes to GitHub. That only happens for commits that are on GitHub already, never for one you have not pushed, and never for repositories on another server. **Settings**, **General**, **Profile pictures** switches it off.
 

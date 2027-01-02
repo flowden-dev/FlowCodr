@@ -183,3 +183,24 @@ def test_it_is_drawn_in_both_themes_and_with_another_font(feed):
         assert not feed.grab().isNull()
     feed.set_code_font(16, "Monospace")
     assert feed.is_open(0) and not feed.grab().isNull()
+
+
+def test_closed_lines_leave_nothing_on_the_names(feed):
+    """Marks of words in long lines were painted over the names of the files below."""
+    line = "value = " + " + ".join(f"first[{n}]" for n in range(40))
+    rows = []
+    for path in ("a.py", "b.py", "c.py"):
+        rows.append(f"diff --git a/{path} b/{path}\n@@ -1,20 +1,20 @@\n")
+        for n in range(20):
+            rows += [f"-{line} + {n}\n", f"+{line.replace('first', 'second')} + {n}\n"]
+    files = tuple(
+        Changed(path, path, "Modified", "1", "2", (20, 20)) for path in ("a.py", "b.py", "c.py")
+    )
+    work = Work(files, (0, 1, 2), "".join(rows).encode())
+    feed.show_changes(built(work), files, opened=False)
+    before = feed.viewport().grab().toImage()
+    feed.open_all(True)
+    assert feed.viewport().grab().toImage() != before
+    feed.open_all(False)
+    feed.verticalScrollBar().setValue(0)
+    assert feed.viewport().grab().toImage() == before

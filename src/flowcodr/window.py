@@ -39,6 +39,7 @@ from .buildpage import PAGE_INVESTIGATOR, BuildView, state_words
 from .builds import Builds, Ticket
 from .components import DropOverlay, EmptyState, Notice, ToolButton, linked_options
 from .engine import AlreadyUndone, Engine, read_recovery
+from .exchange import Places
 from .git import Git, GitError
 from .hints import Hint, hint, refresh_hints
 from .history import HistoryView
@@ -2984,6 +2985,11 @@ class MainWindow(QMainWindow):
         if installed:
             return installed
         return normalize_kinds(self.store.get("menu_kinds", ["files", "archives", "folders"]))
+
+    def places(self) -> Places:
+        """The projects and repositories, for the files that lists are exchanged with."""
+        projects = tuple((p.id, p.name) for p in self.projects.all())
+        return Places(projects, tuple(map(str, self.saved_repos())))
 
     def settings(self, page: str = ""):
         from .dialogs import SettingsDialog

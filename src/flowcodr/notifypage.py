@@ -2,23 +2,41 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+import re
+
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
-    QGridLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QMenu,
     QSlider,
     QVBoxLayout,
     QWidget,
 )
 
+from . import desktop
 from .buildsetup import Dropdown, small_button
-from .components import Stepper, Switch
-from .news import EVERYWHERE, FAVORITES, KINDS, MINUTES, PROJECT, SECONDS, Wishes
+from .components import Stepper, Switch, explained
+from .entries import beside, fields
+from .news import (
+    EVERYWHERE,
+    FAVORITES,
+    GAMING,
+    IN_FRONT,
+    KINDS,
+    MINUTES,
+    PROJECT,
+    SECONDS,
+    WATCHING,
+    Wishes,
+)
 from .sounds import FILE, NAMES, NONE
+
+# the names are at the left of one column on the whole page
+FIRST = 158
 
 
 class NotifyPage(QWidget):
@@ -29,7 +47,7 @@ class NotifyPage(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
-        self.on = Switch("Show on the desktop")
+        self.on = Switch("Notifications")
         self.on.setChecked(wishes.on)
         layout.addWidget(self.on)
         self.rest = QWidget()
@@ -37,6 +55,7 @@ class NotifyPage(QWidget):
         column = QVBoxLayout(self.rest)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
+        self.sound = self._switch(column, "Sound", wishes.sound)
         column.addWidget(heading("Events"))
         self.kinds: dict[str, Switch] = {}
         self.sounds: dict[str, QComboBox] = {}
@@ -53,19 +72,13 @@ class NotifyPage(QWidget):
                 box.addItem(label, name)
             box.setCurrentIndex(max(0, box.findData(wishes.sound_of(kind.name))))
             listen = small_button("play", "Preview", lambda _=False, k=kind.name: self._preview(k))
-            box.setEnabled(switch.isChecked())
-            switch.toggled.connect(box.setEnabled)
+            switch.toggled.connect(self._enable)
             box.activated.connect(lambda *_: self._sounds_chosen())
             row.addWidget(switch, 1)
             row.addWidget(box)
             row.addWidget(listen)
             column.addLayout(row)
-        grid = QGridLayout()
-        grid.setContentsMargins(8, 4, 8, 4)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(8)
-        grid.setColumnMinimumWidth(0, 100)
-        grid.setColumnStretch(1, 1)
+        grid = fields(FIRST)
         self.volume = QSlider(Qt.Orientation.Horizontal)
         self.volume.setRange(0, 100)
         self.volume.setPageStep(10)
@@ -89,13 +102,9 @@ class NotifyPage(QWidget):
         for at, part in enumerate((self.file_label, self.file, self.browse)):
             grid.addWidget(part, 1, at)
         column.addLayout(grid)
+        self._add_quiet_times(column, heading, wishes)
         column.addWidget(heading("Display"))
-        grid = QGridLayout()
-        grid.setContentsMargins(8, 0, 8, 4)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(8)
-        grid.setColumnMinimumWidth(0, 100)
-        grid.setColumnStretch(1, 1)
+        grid = fields(FIRST)
         self.side = self._choice(
             grid, 0, "Position", (("right", "Bottom right"), ("left", "Bottom left")), wishes.side
         )
@@ -106,16 +115,8 @@ class NotifyPage(QWidget):
         self.stays = self._switch(column, "Until closed", wishes.stays)
         self.stays.toggled.connect(lambda on: self.seconds.setEnabled(not on))
         self.seconds.setEnabled(not wishes.stays)
-        self.front = self._switch(column, "While FlowCodr is in front", wishes.front)
-        self.quiet = self._switch(column, "Silent in full screen", wishes.quiet)
-        self.quiet.setToolTip("Games and presentations")
         column.addWidget(heading("Background"))
-        grid = QGridLayout()
-        grid.setContentsMargins(8, 0, 8, 4)
-        grid.setHorizontalSpacing(12)
-        grid.setVerticalSpacing(8)
-        grid.setColumnMinimumWidth(0, 100)
-        grid.setColumnStretch(1, 1)
+        grid = fields(FIRST)
         places = [(EVERYWHERE, "All"), (FAVORITES, "Favorites")]
         places += [(f"{PROJECT}{p.id}", p.name) for p in window.projects.all()]
         if wishes.scope not in dict(places):
@@ -124,27 +125,102 @@ class NotifyPage(QWidget):
         times = [(n, "1 minute" if n == 1 else f"{n} minutes") for n in MINUTES]
         self.minutes = self._choice(grid, 1, "Check every", times, wishes.minutes)
         column.addLayout(grid)
-        self.tray = self._switch(column, "Keep running when closed", wishes.tray)
-        self.tray.setToolTip("With an icon beside the clock")
+        self.tray = self._switch(
+            column,
+            "Keep running when closed",
+            wishes.tray,
+            "Closing the window leaves an icon beside the clock, and news still arrive",
+        )
         self.on.toggled.connect(self.rest.setEnabled)
         self.rest.setEnabled(wishes.on)
+        self.sound.toggled.connect(self._enable)
+        self._enable()
         self._sounds_chosen()
 
+    def _add_quiet_times(self, column, heading, wishes: Wishes):
+        """What happens while something else has the attention."""
+        column.addWidget(heading("Quiet times"))
+        grid = fields(FIRST)
+        self.gaming = self._choice(
+            grid,
+            0,
+            "Games and full screen",
+            GAMING,
+            wishes.gaming,
+            "Games, films and presentations that fill the screen.\n"
+            "Show later keeps the messages until they end.",
+        )
+        self.watching = self._choice(
+            grid,
+            1,
+            "Video playing",
+            WATCHING,
+            wishes.watching,
+            "Players, browsers and calls that keep the screen awake,\nalso in a small window",
+        )
+        self.in_front = self._choice(grid, 2, "FlowCodr in front", IN_FRONT, wishes.in_front)
+        self.programs = QLineEdit("; ".join(wishes.programs))
+        self.programs.setObjectName("path")
+        self.programs.setPlaceholderText("game.exe; player.exe")
+        self.programs.setAccessibleName("Quiet programs")
+        self.programs_button = small_button(
+            "chevron-down", "Running programs", lambda _=False: self._programs_menu()
+        )
+        name = explained(
+            QLabel("Quiet programs"), "They count as a game while their window is in front"
+        )
+        grid.addWidget(name, 3, 0)
+        grid.addLayout(beside(self.programs, self.programs_button), 3, 1)
+        column.addLayout(grid)
+
+    def _programs_menu(self):
+        menu = QMenu(self)
+        chosen = {name.casefold() for name in self._programs()}
+        running = desktop.programs_with_windows()
+        for name in running:
+            action = menu.addAction(name.replace("&", "&&"))
+            action.setCheckable(True)
+            action.setChecked(name.casefold() in chosen)
+            action.triggered.connect(lambda on, n=name: self._take_program(n, on))
+        if not running:
+            menu.addAction("No programs").setEnabled(False)
+        below = QPoint(0, self.programs_button.height())
+        menu.exec(self.programs_button.mapToGlobal(below))
+
+    def _take_program(self, name: str, on: bool):
+        kept = [n for n in self._programs() if n.casefold() != name.casefold()]
+        self.programs.setText("; ".join([*kept, name] if on else kept))
+
+    def _programs(self) -> tuple[str, ...]:
+        """Only the names of the files count, also when somebody pastes a whole path."""
+        names = re.split(r"[;,\n]", self.programs.text())
+        found = (re.split(r"[\\/]", name.strip().strip('"'))[-1] for name in names)
+        return tuple(dict.fromkeys(name for name in found if name))
+
+    def _enable(self, *_):
+        """What does nothing at the moment is gray."""
+        loud = self.sound.isChecked()
+        for name, switch in self.kinds.items():
+            self.sounds[name].setEnabled(loud and switch.isChecked())
+        for part in (self.volume, self.percent, self.file, self.browse):
+            part.setEnabled(loud)
+
     @staticmethod
-    def _switch(column, text: str, on: bool) -> Switch:
-        switch = Switch(text)
+    def _switch(column, text: str, on: bool, tip: str = "") -> Switch:
+        switch = Switch(text, tip)
         switch.setChecked(on)
         column.addWidget(switch)
         return switch
 
     @staticmethod
-    def _choice(grid, row: int, name: str, choices, chosen) -> Dropdown:
+    def _choice(grid, row: int, name: str, choices, chosen, tip: str = "") -> Dropdown:
         box = Dropdown()
         box.setAccessibleName(name)
         for value, label in choices:
             box.addItem(label, value)
         box.setCurrentIndex(max(0, box.findData(chosen)))
-        grid.addWidget(QLabel(name), row, 0)
+        label = QLabel(name)
+        grid.addWidget(explained(label, tip) if tip else label, row, 0)
         grid.addWidget(box, row, 1)
         return box
 
@@ -177,7 +253,10 @@ class NotifyPage(QWidget):
             side=self.side.currentData(),
             scope=self.scope.currentData(),
             minutes=self.minutes.currentData(),
-            front=self.front.isChecked(),
-            quiet=self.quiet.isChecked(),
+            sound=self.sound.isChecked(),
+            in_front=self.in_front.currentData(),
+            gaming=self.gaming.currentData(),
+            watching=self.watching.currentData(),
+            programs=self._programs(),
             tray=self.tray.isChecked(),
         )

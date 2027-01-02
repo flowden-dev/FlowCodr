@@ -233,3 +233,24 @@ def test_rules_come_back():
     assert load(None) == standard() and load([]) == ()
     broken = [3, {"name": "x"}, {"pattern": "x"}, {"name": "x", "pattern": "a", "where": "moon"}]
     assert load(broken) == (Rule("x", "a"),)
+
+
+@pytest.mark.parametrize(
+    "expression",
+    (r"(a+)+$", r"(?:\w+\s*)+;", r"(?:a+|b+)*c", r"x(?:(?:\d+)*)+y"),
+)
+def test_an_expression_that_never_ends_is_refused(expression):
+    """With a long line that does not fit, Python would try for years, and the window with it."""
+    assert Rule("x", expression).problem() == "Can take forever"
+
+
+@pytest.mark.parametrize(
+    "expression",
+    (r"(?:\w+,)+x", r"(?:\w+\s*)+", r"\w+\s*=\s*\w+;", r"(?:ab)*c", r"(?:\s*\w){2}x", r"(\d+)?\.x"),
+)
+def test_other_repeats_are_fine(expression):
+    assert Rule("x", expression).problem() in ("", "Fits every line")
+
+
+def test_all_presets_can_be_used():
+    assert [rule.name for rule in PRESETS if rule.problem()] == []

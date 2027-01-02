@@ -8,8 +8,12 @@ from flowcodr.news import (
     BRANCH,
     COMMITS,
     FAILED,
+    HIDE,
+    HOLD,
     KINDS,
+    MUTE,
     OWN,
+    SHOW,
     TAG,
     Ledger,
     News,
@@ -124,8 +128,11 @@ def test_settings_come_back_as_they_were():
         side="left",
         scope="project:3",
         minutes=30,
-        front=False,
-        quiet=False,
+        sound=False,
+        in_front=HIDE,
+        gaming=MUTE,
+        watching=HOLD,
+        programs=("game.exe",),
         tray=True,
     )
     assert Wishes.load(wishes.dump()) == wishes
@@ -139,10 +146,53 @@ def test_settings_come_back_as_they_were():
         [],
         {"on": "yes", "volume": "loud", "seconds": True, "minutes": 7, "side": "top"},
         {"sounds": {"commits": "horn"}, "scope": 4, "file": None, "shown": "all"},
+        {"in_front": "hold", "gaming": "hide", "watching": [], "programs": "a", "sound": 1},
     ),
 )
 def test_wrong_settings_fall_back(data):
     assert Wishes.load(data) == Wishes()
+
+
+def test_the_switches_of_earlier_versions_still_count():
+    assert Wishes.load({"front": False, "quiet": False}) == Wishes(in_front=HIDE, gaming=SHOW)
+    assert Wishes.load({"front": True, "quiet": True}) == Wishes()
+    # what was chosen since then is newer
+    assert Wishes.load({"front": False, "in_front": MUTE}).in_front == MUTE
+
+
+@pytest.mark.parametrize(
+    ("now", "wanted"),
+    (
+        ((False, False, False), SHOW),
+        ((True, False, False), SHOW),
+        ((False, True, False), HOLD),
+        ((False, False, True), MUTE),
+        # a film that fills the screen is both, and the quieter one counts
+        ((False, True, True), HOLD),
+        ((True, False, True), MUTE),
+    ),
+)
+def test_the_quietest_situation_counts(now, wanted):
+    assert Wishes().quietness(*now) == wanted
+
+
+def test_a_window_in_front_can_hide_everything():
+    wishes = Wishes(in_front=HIDE, gaming=SHOW, watching=SHOW)
+    assert wishes.quietness(True, True, True) == HIDE
+    assert wishes.quietness(False, True, True) == SHOW
+
+
+def test_what_was_held_for_hours_is_one_message_for_each_repository():
+    held = [
+        News(COMMITS, "/r/hub", "Mara", "First", more=1),
+        News(FAILED, "/r/hub", "Build failed", "x"),
+        News(COMMITS, "/r/tide", "Jonas", "Other"),
+        News(FAILED, "/r/hub", "Build failed", "y"),
+        News(COMMITS, "/r/hub", "Ada", "Last", oid="9"),
+    ]
+    told = gathered(held)
+    assert [item.text for item in told] == ["x", "Other", "y", "Last"]
+    assert told[-1] == News(COMMITS, "/r/hub", "Ada", "Last", more=2, oid="9")
 
 
 def test_numbers_stay_in_their_range():

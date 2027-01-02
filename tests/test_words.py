@@ -10,7 +10,7 @@ from test_commit import make_patch
 from flowcodr import protection
 from flowcodr.leaks import AUTHOR, MESSAGE, Added
 from flowcodr.patch import Patch
-from flowcodr.protection import Protection, Visibility
+from flowcodr.protection import Protection, Visibility, remotes
 from flowcodr.words import (
     CHOSEN,
     EVERYWHERE,
@@ -330,3 +330,10 @@ def test_the_words_are_in_no_log(engine, repo, secured, caplog):
     engine.leaks_in_patch(engine.review(repo, harbor_patch(repo)), wanted())
     assert "harbor" not in caplog.text.casefold()
     assert "harbor" not in repr(wanted()).casefold()
+
+
+def test_a_file_named_config_is_not_taken_for_the_settings(engine, repo):
+    """It was, and then the repository had no server and no word was private in it."""
+    run(repo, "remote", "add", "origin", "https://github.com/harbor/hub")
+    (repo / "config").write_text("[window]\nwidth = 3\n")
+    assert remotes(engine.git, repo) == ("https://github.com/harbor/hub",)

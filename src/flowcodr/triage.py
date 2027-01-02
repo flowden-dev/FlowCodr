@@ -26,7 +26,7 @@ class Group:
 
 
 GROUPS = (
-    Group(RISKY, "Risky", "alert", "warn"),
+    Group(RISKY, "Important", "alert", "warn"),
     Group("database", "Database", "database", "violet"),
     Group("code", "Code", "braces", "signal"),
     Group("interface", "Interface", "layout", "signal"),
@@ -48,19 +48,26 @@ class Sign:
     text: str
     weight: int
     on: bool = True
+    # for a name that is not clear by itself
+    tip: str = ""
 
 
 SIGNS = (
-    Sign("checks", "Checks removed", 9),
-    Sign("layout", "Structs changed", 8),
+    Sign("checks", "Checks removed", 9, tip="An if that leaves, an assert or a validation is gone"),
+    Sign("layout", "Structs changed", 8, tip="A member of a struct, class or enum is new or gone"),
     Sign("database", "SQL changed", 8),
-    Sign("deleted", "Code deleted", 7),
+    Sign("deleted", "Code deleted", 7, tip="A whole file with code is gone"),
     Sign("tests", "Tests removed", 7),
-    Sign("access", "Sign-in and keys", 6),
-    Sign("process", "Programs started", 5),
-    Sign("memory", "Raw memory", 4),
+    Sign("access", "Sign-in and keys", 6, tip="Passwords, tokens, permissions and encryption"),
+    Sign(
+        "process",
+        "Programs started",
+        5,
+        tip="Runs another program, loads a library or evaluates text",
+    ),
+    Sign("memory", "Raw memory", 4, tip="C and C++ with memcpy, casts and arrays from new"),
     Sign("threads", "Threads and locks", 4),
-    Sign("build", "Build changed", 3, False),
+    Sign("build", "Build changed", 3, False, "Project files and build scripts"),
     Sign("paths", "Own paths", 10),
 )
 SIGN = {sign.name: sign for sign in SIGNS}

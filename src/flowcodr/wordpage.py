@@ -6,13 +6,12 @@ from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QPoint, QTimer
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QMenu,
-    QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -21,10 +20,12 @@ from shiboken6 import isValid
 
 from . import icons
 from .buildsetup import Dropdown, small_button
-from .components import Switch
-from .entries import EntryList, TryField, beside, fields, problem_label
+from .components import Switch, explained
+from .entries import EntryList, Fold, TryField, beside, fields, problem_label
+from .exchange import WORDS
 from .jobs import Job
 from .leaks import Added
+from .phraselist import PhraseList
 from .protection import Protection
 from .storage import path_key
 from .words import (
@@ -33,6 +34,7 @@ from .words import (
     SCOPES,
     Guard,
     WordGroup,
+    meaning,
     owner_of,
 )
 
@@ -48,6 +50,8 @@ class WordPage(QWidget):
         self.window_of = window
         self._loading = False
         self._job: Job | None = None
+        # the lists before the last change
+        self._last: tuple = ()
         self._later = QTimer(self)
         self._later.setSingleShot(True)
         self._later.setInterval(500)
@@ -69,6 +73,8 @@ class WordPage(QWidget):
         self.list.add_button("plus", "Add", self._add)
         self.remove_button = self.list.add_button("trash", "Remove (Del)", self.list.remove)
         self.list.bar.addStretch()
+        self.list.add_exchange(WORDS, window.places)
+        self.list.export_button.setToolTip("Export. The file has the words in it.")
         self.list.empty.clicked.connect(self._add)
         outer.addWidget(self.list)
         self.form = QWidget()
@@ -76,33 +82,33 @@ class WordPage(QWidget):
         column = QVBoxLayout(self.form)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
-        column.addWidget(heading("Words"))
         grid = fields()
         self.name = QLineEdit()
-        self.words = QPlainTextEdit()
-        self.words.setObjectName("words")
-        self.words.setPlaceholderText("One per line")
-        self.words.setFixedHeight(84)
-        self.words.setTabChangesFocus(True)
+        self.name.setAccessibleName("Name")
+        grid.setContentsMargins(8, 6, 8, 0)
+        grid.addWidget(QLabel("Name"), 0, 0)
+        grid.addWidget(self.name, 0, 1)
+        column.addLayout(grid)
+        words = QLabel("Words and phrases")
+        words.setObjectName("cardTitle")
+        words.setContentsMargins(8, 8, 0, 0)
+        column.addWidget(
+            explained(words, "A phrase counts as a whole. Each of its words alone is fine.")
+        )
+        self.words = PhraseList("Words and phrases", "Add word or phrase")
+        self.words.note_of = self._meaning
+        holder = QHBoxLayout()
+        holder.setContentsMargins(8, 0, 8, 4)
+        holder.addWidget(self.words)
+        column.addLayout(holder)
+        grid = fields()
+        self.sample = TryField("Type a text to see whether it is private")
         self.mode = self._choice(MODES)
-        self.mode.setToolTip("Similar spellings: blue harbor, BlueHarbor, blue_harbor, BLUE-HARBOR")
         self.allowed = QLineEdit()
         self.allowed.setPlaceholderText("Text, other text")
-        self.sample = TryField("Type something")
-        for row, (text, field) in enumerate(
-            (
-                ("Name", self.name),
-                ("Words", self.words),
-                ("Match", self.mode),
-                ("Allowed", self.allowed),
-                ("Try", self.sample),
-            )
-        ):
+        for row, (text, field) in enumerate((("Try", self.sample),)):
             field.setAccessibleName(text)
-            top = Qt.AlignmentFlag.AlignTop if field is self.words else Qt.AlignmentFlag(0)
-            label = QLabel(text)
-            label.setContentsMargins(0, 6 if field is self.words else 0, 0, 0)
-            grid.addWidget(label, row, 0, top)
+            grid.addWidget(QLabel(text), row, 0)
             grid.addWidget(field, row, 1)
         column.addLayout(grid)
         self.problem = problem_label()
@@ -110,11 +116,6 @@ class WordPage(QWidget):
         row.setContentsMargins(8, 0, 8, 0)
         row.addWidget(self.problem)
         column.addLayout(row)
-        self.case = Switch("Match case")
-        self.names = Switch("File names")
-        self.messages = Switch("Commit messages and author")
-        for switch in (self.case, self.names, self.messages):
-            column.addWidget(switch)
         column.addWidget(heading("Repositories"))
         grid = fields()
         self.scope = self._choice(SCOPES)
@@ -132,25 +133,38 @@ class WordPage(QWidget):
         self.covered = QLabel()
         self.covered.setObjectName("dim")
         self.chosen_label = QLabel("Chosen")
-        for row, (label, field, button) in enumerate(
-            (
-                (QLabel("Where"), self.scope, None),
-                (self.chosen_label, self.chosen_button, None),
-                (QLabel("Except owners"), self.owners, self.owners_button),
-                (QLabel("Except files"), self.skip, None),
-                (QLabel("Protected"), self.covered, None),
-            )
-        ):
-            field.setAccessibleName(label.text())
-            grid.addWidget(label, row, 0)
-            if button is None:
-                grid.addWidget(field, row, 1)
-            else:
-                grid.addLayout(beside(field, button), row, 1)
+        rows = (
+            (QLabel("Where"), self.scope, None, ""),
+            (self.chosen_label, self.chosen_button, None, ""),
+            (QLabel("Except owners"), self.owners, self.owners_button, ""),
+            (QLabel("Protected"), self.covered, None, ""),
+        )
+        self._place(grid, rows)
         column.addLayout(grid)
+        self.more = Fold("More")
+        column.addWidget(self.more)
+        grid = fields()
+        rows = (
+            (QLabel("Match"), self.mode, None, ""),
+            (
+                QLabel("Allowed"),
+                self.allowed,
+                None,
+                "Text that is fine although a private word is in it",
+            ),
+            (QLabel("Except files"), self.skip, None, ""),
+        )
+        self._place(grid, rows)
+        self.more.inside.addLayout(grid)
+        self.case = Switch("Match case")
+        self.names = Switch("File names")
+        self.messages = Switch("Commit messages and author")
+        for switch in (self.case, self.names, self.messages):
+            self.more.inside.addWidget(switch)
         for field in (self.name, self.allowed, self.owners, self.skip):
             field.textEdited.connect(self._edited)
-        self.words.textChanged.connect(self._edited)
+        self.words.edited.connect(self._edited)
+        self.words.removed.connect(self._word_removed)
         for box in (self.mode, self.scope):
             box.activated.connect(self._edited)
         for switch in (self.case, self.names, self.messages):
@@ -160,6 +174,28 @@ class WordPage(QWidget):
         self.rest.setEnabled(self.on.isChecked())
         self.list.chosen.connect(self._chosen)
         self.list.set_entries(window.private_words)
+
+    @staticmethod
+    def _place(grid, rows):
+        for row, (label, field, button, tip) in enumerate(rows):
+            field.setAccessibleName(label.text())
+            grid.addWidget(explained(label, tip) if tip else label, row, 0)
+            if button is None:
+                grid.addWidget(field, row, 1)
+            else:
+                grid.addLayout(beside(field, button), row, 1)
+
+    def _meaning(self, text: str) -> tuple[str, bool]:
+        """What a row stands for, and whether it cannot be used."""
+        group = self.list.current()
+        if group is None:
+            return "", False
+        alone = replace(group, words=(text,), allowed=())
+        return meaning(text, group.mode, group.case), bool(alone.problem())
+
+    def _word_removed(self, text: str):
+        before = self._last
+        self.list.say(f"{text} removed", lambda: self.list.put_back(before))
 
     @staticmethod
     def _choice(choices) -> Dropdown:
@@ -173,7 +209,7 @@ class WordPage(QWidget):
         count = len(group.words)
         return (
             group.name,
-            f"{count} word{'' if count == 1 else 's'}",
+            "1 entry" if count == 1 else f"{count} entries",
             ("lock", "warn"),
             bool(group.problem()),
         )
@@ -185,7 +221,7 @@ class WordPage(QWidget):
         number = next(n for n in range(1, 1000) if f"Private {n}" not in names and n > 0)
         name = "Private" if "Private" not in names else f"Private {number}"
         self.list.add(WordGroup(name))
-        self.words.setFocus()
+        self.words.field.setFocus()
 
     def _chosen(self, row: int):
         group = self.list.current() if row >= 0 else None
@@ -201,7 +237,7 @@ class WordPage(QWidget):
             (self.skip, group.skip),
         ):
             field.setText(text)
-        self.words.setPlainText("\n".join(group.words))
+        self.words.set_phrases(group.words)
         self.mode.setCurrentIndex(max(0, self.mode.findData(group.mode)))
         self.scope.setCurrentIndex(max(0, self.scope.findData(group.scope)))
         for switch, on in (
@@ -210,6 +246,13 @@ class WordPage(QWidget):
             (self.messages, group.messages),
         ):
             switch.setChecked(on)
+        usual = WordGroup("")
+        self.more.open(
+            any(
+                getattr(group, part) != getattr(usual, part)
+                for part in ("mode", "allowed", "skip", "case", "names", "messages")
+            )
+        )
         self._loading = False
         self._check(group)
 
@@ -222,9 +265,7 @@ class WordPage(QWidget):
         fresh = replace(
             group,
             name=self.name.text().strip() or "Private",
-            words=tuple(
-                dict.fromkeys(filter(None, map(str.strip, self.words.toPlainText().split("\n"))))
-            ),
+            words=self.words.phrases(),
             mode=self.mode.currentData(),
             case=self.case.isChecked(),
             scope=self.scope.currentData(),
@@ -234,14 +275,15 @@ class WordPage(QWidget):
             names=self.names.isChecked(),
             messages=self.messages.isChecked(),
         )
+        self._last = tuple(self.list.entries)
         self.list.replace(fresh)
+        self.words.renew()
         self._check(fresh)
 
     def _check(self, group: WordGroup):
         problem = group.problem()
         self.problem.setText(problem)
         self.problem.setVisible(bool(problem))
-        self.case.setEnabled(True)
         chosen = group.scope == CHOSEN
         self.chosen_label.setVisible(chosen)
         self.chosen_button.setVisible(chosen)

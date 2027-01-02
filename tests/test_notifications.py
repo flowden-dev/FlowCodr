@@ -9,7 +9,7 @@ from PySide6.QtWidgets import QSystemTrayIcon
 from test_repository_view import settled, start, teams  # noqa: F401
 
 from flowcodr import notifications, toast
-from flowcodr.news import COMMITS, FAILED, KINDS, TAG, News, Wishes
+from flowcodr.news import COMMITS, FAILED, HIDE, HOLD, KINDS, PATCHED, TAG, News, Wishes
 from flowcodr.notifypage import NotifyPage
 
 EVERYTHING = frozenset(kind.name for kind in KINDS)
@@ -157,12 +157,89 @@ def test_during_a_game_it_waits(qtbot, start, teams, away, monkeypatch):  # noqa
 def test_while_the_window_is_in_front(qtbot, start, teams, monkeypatch):  # noqa: F811
     monkeypatch.setattr(notifications.Notifier, "_in_front", lambda self: True)
     window = start(teams)
-    # a finished build is on the screen already
-    assert tell(qtbot, window, news(teams[0].repo, FAILED)) == []
-    assert tell(qtbot, window, news(teams[0].repo)) == ["Text"]
-    window.notifier.use(replace(Wishes(), front=False))
+    root = teams[0].repo
+    assert tell(qtbot, window, news(root)) == ["Text"]
+    # a build that ends on another page is news, and on its own page it is not
     window.notifier.toasts.clear()
+    assert tell(qtbot, window, news(root, FAILED)) == ["Text"]
+    window.notifier.toasts.clear()
+    monkeypatch.setattr(window, "shows_builds", lambda: True)
+    window.build_view.root = str(root)
+    assert tell(qtbot, window, news(root, FAILED)) == []
+    assert tell(qtbot, window, news(teams[1].repo, FAILED)) == ["Text"]
+    window.notifier.toasts.clear()
+    monkeypatch.setattr(window, "shows_patches", lambda: True)
+    assert tell(qtbot, window, News(PATCHED, "", "Done", "Text")) == []
+    window.notifier.use(Wishes(in_front=HIDE))
+    assert tell(qtbot, window, news(root)) == []
+
+
+@pytest.fixture
+def computer(monkeypatch):
+    """What Windows says about the other programs."""
+    now = SimpleNamespace(full=False, video=False, program="editor.exe")
+    monkeypatch.setattr("flowcodr.desktop.screen_is_taken", lambda: now.full)
+    monkeypatch.setattr("flowcodr.desktop.video_is_playing", lambda: now.video)
+    monkeypatch.setattr("flowcodr.desktop.front_program", lambda: now.program)
+    return now
+
+
+def test_a_video_keeps_the_sound_away(qtbot, start, teams, away, computer, no_sounds):  # noqa: F811
+    window = start(teams)
+    computer.video = True
+    assert tell(qtbot, window, news(teams[0].repo)) == ["Text"]
+    window.notifier.toasts.clear()
+    window.notifier.use(Wishes(watching=HOLD))
     assert tell(qtbot, window, news(teams[0].repo)) == []
+    computer.video = False
+    window.notifier._held.timeout.emit()
+    assert len(shown(window)) == 1
+    qtbot.waitUntil(lambda: len(no_sounds) == 1)
+
+
+def test_a_game_in_a_window_is_known_by_name(qtbot, start, teams, away, computer):  # noqa: F811
+    window = start(teams)
+    window.notifier.use(Wishes(programs=("Game.exe",)))
+    computer.program = "game.EXE"
+    assert tell(qtbot, window, news(teams[0].repo)) == []
+    computer.program = "editor.exe"
+    window.notifier._held.timeout.emit()
+    assert len(shown(window)) == 1
+
+
+def test_one_switch_for_all_sounds(qtbot, start, teams, away, computer, no_sounds):  # noqa: F811
+    window = start(teams)
+    window.notifier.use(Wishes(sound=False))
+    assert tell(qtbot, window, news(teams[0].repo)) == ["Text"]
+    window.notifier.preview(Wishes(sound=False))
+    qtbot.wait(50)
+    assert no_sounds == []
+
+
+def test_running_programs_can_be_picked(qtbot, start, teams, menus, monkeypatch):  # noqa: F811
+    from PySide6.QtWidgets import QLabel
+
+    window = start(teams)
+    page = NotifyPage(window, QLabel)
+    qtbot.addWidget(page)
+    opened = menus("notifypage")
+    monkeypatch.setattr("flowcodr.desktop.programs_with_windows", lambda: [])
+    page._programs_menu()
+    assert [a.text() for a in opened[0].actions()] == ["No programs"]
+    running = lambda: ["game.exe", "player.exe"]  # noqa: E731
+    monkeypatch.setattr("flowcodr.desktop.programs_with_windows", running)
+    page.programs.setText('"C:\\Games\\Game.exe"; D:/x/other.exe;;')
+    assert page.wishes().programs == ("Game.exe", "other.exe")
+    page._programs_menu()
+    game, player = opened[1].actions()
+    assert game.isChecked() and not player.isChecked()
+    player.trigger()
+    game.trigger()
+    assert page.wishes().programs == ("other.exe", "player.exe")
+    page.sound.click()
+    assert not page.volume.isEnabled() and not any(b.isEnabled() for b in page.sounds.values())
+    page.sound.click()
+    assert page.sounds[COMMITS].isEnabled() and not page.sounds["own"].isEnabled()
 
 
 def test_builds(qtbot, start, teams, away):  # noqa: F811

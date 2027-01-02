@@ -101,7 +101,7 @@ def heads(tab):
 
 def test_the_risky_file_is_first_and_open(tab):
     assert names(tab) == ["hub.cpp", "a_filter.cpp", "main.cpp", "test_hub.cpp", "README.md"]
-    assert heads(tab) == ["Risky", "Code", "Tests", "Docs"]
+    assert heads(tab) == ["Important", "Code", "Tests", "Docs"]
     assert tab.current_change().path == "src/hub.cpp"
     item = tab.files.item_of(tab._current)
     assert "Check removed, line 4 before the patch" in item.toolTip(0)
@@ -319,7 +319,7 @@ def test_a_click_on_the_sign_of_a_file_still_works(qtbot, tab):
 def test_searching_hides_empty_sections(tab):
     tab.file_filter.setText("hub")
     assert names(tab) == ["hub.cpp", "test_hub.cpp"]
-    assert [h.text(0) for h, _ in tab.files._heads if not h.isHidden()] == ["Risky", "Tests"]
+    assert [h.text(0) for h, _ in tab.files._heads if not h.isHidden()] == ["Important", "Tests"]
     tab.files.reveal(tab.index_of("README.md"))
     assert names(tab)[-1] == "README.md" and not tab.files._heads[-1][0].isHidden()
     tab.file_filter.setText("")
@@ -346,12 +346,12 @@ def test_the_line_of_a_section_stays_in_sight(qtbot, tab):
     bar = files.verticalScrollBar()
     bar.setValue(20)
     row, shift = files.pinned()
-    assert row.text == "Risky" and shift == 0
+    assert row.text == "Important" and shift == 0
     assert not files.grab().isNull()
     code = next(h for h, _ in files._heads if h.text(0) == "Code")
     bar.setValue(bar.value() + files.visualItemRect(code).top() - 10)
     row, shift = files.pinned()
-    assert row.text == "Risky" and shift < 0, "the next one pushes it out"
+    assert row.text == "Important" and shift < 0, "the next one pushes it out"
 
 
 def test_one_kind_of_file_needs_no_line(qtbot, tmp_path, repo, patch):
@@ -380,7 +380,7 @@ def test_without_a_repository_the_patch_is_studied_alone(qtbot, tmp_path, repo, 
     qtbot.waitUntil(lambda: window.current_tab().preview is not None, timeout=15_000)
     settle(qtbot, window)
     tab = window.current_tab()
-    assert heads(tab)[0] == "Risky" and tab.study.study.files[tab.index_of("src/hub.cpp")].gone
+    assert heads(tab)[0] == "Important" and tab.study.study.files[tab.index_of("src/hub.cpp")].gone
 
 
 def test_a_helper_has_the_same_answer(engine, repo, scaled):

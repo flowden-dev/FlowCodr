@@ -70,6 +70,8 @@ class Row:
     marks: frozenset[str] = frozenset()
     # what it is: a repository, a solution or a Python project
     kind: str = "repo"
+    # an icon with its tone for what opens it, where no section says so
+    sign: tuple[str, str] = ()
     favorite: bool = False
     projects: tuple[Project, ...] = ()
     # for sorting, the latest commit or build
@@ -178,7 +180,7 @@ class RepoDelegate(QStyledItemDelegate):
     TILE, SMALL_TILE = 26, 18
     STAR = 14
     # where the tile begins, and how far it is to the name
-    TILE_LEFT, GAP = 26, 10
+    TILE_LEFT, GAP, SIGN_GAP = 26, 10, 5
     # a shorter piece of a project says nothing
     LEAST_TAG = 44
 
@@ -236,13 +238,24 @@ class RepoDelegate(QStyledItemDelegate):
         wide = 30 + 8 * len(f"{row.pull:,}")
         return QRect(rect.right() - 10 - wide, rect.center().y() - 10, wide, 22)
 
-    def tile(self, rect: QRect) -> QRectF:
-        side = self.SMALL_TILE if self.compact else self.TILE
-        left = rect.left() + self.TILE_LEFT
-        return QRectF(left, rect.center().y() + 1 - side / 2, side, side)
+    @property
+    def side(self) -> int:
+        return self.SMALL_TILE if self.compact else self.TILE
 
-    def left(self) -> int:
-        return self.TILE_LEFT + (self.SMALL_TILE if self.compact else self.TILE) + self.GAP
+    def _shift(self, row: Row | None) -> int:
+        """The room of the sign before the tile."""
+        return self.side + self.SIGN_GAP if row is not None and row.sign else 0
+
+    def sign(self, rect: QRect) -> QRectF:
+        """What opens the repository. It is as large as the tile behind it."""
+        top = rect.center().y() + 1 - self.side / 2
+        return QRectF(rect.left() + self.TILE_LEFT, top, self.side, self.side)
+
+    def tile(self, rect: QRect, row: Row | None = None) -> QRectF:
+        return self.sign(rect).translated(self._shift(row), 0)
+
+    def left(self, row: Row | None = None) -> int:
+        return self.TILE_LEFT + self._shift(row) + self.side + self.GAP
 
     def _end(self, rect: QRect, row: Row) -> int:
         """Where the texts and the projects end."""
@@ -251,7 +264,7 @@ class RepoDelegate(QStyledItemDelegate):
 
     def _name(self, rect: QRect, row: Row) -> tuple[QRect, str, QRect]:
         """The place of the name, what fits of it, and the place of the star behind it."""
-        left = rect.left() + self.left()
+        left = rect.left() + self.left(row)
         top, tall = (rect.top(), rect.height()) if self.compact else (rect.top() + 5, 20)
         # the room of the star is always kept, so a name never changes under the mouse
         end = self.pill(rect, row).left() - 8 if row.button == "hammer" else self._end(rect, row)
@@ -366,6 +379,8 @@ class RepoDelegate(QStyledItemDelegate):
             painter.drawText(area, middle, name)
             return
         self._paint_dot(painter, rect, row)
+        if row.sign:
+            self._paint_sign(painter, self.sign(rect), *row.sign)
         self._paint_tile(painter, rect, row)
         place, name, star = self._name(rect, row)
         painter.setFont(self.bold)
@@ -392,7 +407,7 @@ class RepoDelegate(QStyledItemDelegate):
             left = max(left, right - self._wide(loud) + 8)
             self._paint_words(painter, QRect(left, rect.top(), right - left, rect.height()), loud)
         else:
-            left = rect.left() + self.left()
+            left = rect.left() + self.left(row)
             most = max(star.right() + 10, left + self._wide(self._loud(row)))
             tags = [] if builds else self.tags(row, end - most)
             right = self._paint_tags(painter, rect, end, tags)
@@ -412,9 +427,17 @@ class RepoDelegate(QStyledItemDelegate):
             return project_shade(row.projects[0].color)
         return project_shade(own_color(row.name)) if self.own_colors else ""
 
+    @staticmethod
+    def _paint_sign(painter, area: QRectF, icon: str, tone: str):
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(mixed(icons.tone_color(tone), C.PANEL, TINT)))
+        painter.drawRoundedRect(area, 5, 5)
+        edge = round(area.width() * 0.15)
+        icons.icon(icon, tone).paint(painter, area.toRect().adjusted(edge, edge, -edge, -edge))
+
     def _paint_tile(self, painter, rect: QRect, row: Row):
         """The first letter in the color of the project. While something runs it turns."""
-        tile, color = self.tile(rect), self._color(row)
+        tile, color = self.tile(rect, row), self._color(row)
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(mixed(color or C.TEXT, C.PANEL, TINT)))
         painter.drawRoundedRect(tile, 5, 5)

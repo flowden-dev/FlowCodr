@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -73,6 +73,8 @@ from .widgets import DiffView, prepared
 SHOWN = 2000
 # the colors of the people, readable in both themes. Red and green mean something else
 PEOPLE = ("#3fdcf5", "#c792ea", "#ffd166", "#8fc7ff", "#ff8f6b")
+# commits that are shown again without asking Git
+KEPT = 40
 # after so many characters a message is only in the repository
 MAX_MESSAGE = 20_000
 
@@ -107,25 +109,49 @@ def person_color(name: str) -> str:
     return PEOPLE[hashlib.md5(name.casefold().encode(), usedforsecurity=False).digest()[0] % 5]
 
 
+_circles: dict[tuple, QPixmap] = {}
+
+
+def _circle(size: float, ratio: float, filling: QPixmap | str) -> QPixmap:
+    """A round picture or a soft color. Both are in every row of a list, and a circle with smooth
+    edges is the slowest thing in it, so each one is painted once."""
+    pictured = isinstance(filling, QPixmap)
+    key = (size, ratio, filling.cacheKey() if pictured else filling)
+    if (found := _circles.get(key)) is not None:
+        return found
+    if len(_circles) > 400:
+        _circles.clear()
+    side = max(1, round(size * ratio))
+    found = QPixmap(side, side)
+    found.setDevicePixelRatio(ratio)
+    found.fill(Qt.GlobalColor.transparent)
+    if pictured:
+        brush = QBrush(filling)
+        scale = size / filling.width()
+        brush.setTransform(QTransform(scale, 0, 0, scale, 0, 0))
+    else:
+        color = QColor(filling)
+        color.setAlpha(44)
+        brush = QBrush(color)
+    painter = QPainter(found)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(brush)
+    painter.drawEllipse(QRectF(0, 0, size, size))
+    painter.end()
+    _circles[key] = found
+    return found
+
+
 def paint_person(painter: QPainter, area: QRectF, name: str, picture: QPixmap | None = None):
     """The picture of a person, or the first letters of the name."""
-    painter.setPen(Qt.PenStyle.NoPen)
-    if picture is not None:
-        painter.save()
-        brush = QBrush(picture)
-        scale = area.width() / picture.width()
-        brush.setTransform(QTransform(scale, 0, 0, scale, area.left(), area.top()))
-        painter.setBrush(brush)
-        painter.drawEllipse(area)
-        painter.restore()
-        return
-    color = QColor(shown(person_color(name)))
-    fill = QColor(color)
-    fill.setAlpha(44)
-    painter.setBrush(fill)
-    painter.drawEllipse(area)
-    painter.setPen(color)
-    painter.drawText(area, Qt.AlignmentFlag.AlignCenter, initials(name))
+    ratio = painter.device().devicePixelRatioF()
+    color = shown(person_color(name))
+    painter.drawPixmap(area.topLeft(), _circle(area.width(), ratio, picture or color))
+    if picture is None:
+        painter.setPen(QColor(color))
+        painter.drawText(area, Qt.AlignmentFlag.AlignCenter, initials(name))
 
 
 class Person(QWidget):
@@ -728,6 +754,7 @@ class CommitDetail(QWidget):
         column.addLayout(self.feed_row, 1)
         self.setMinimumWidth(280)
         # the buttons and files of the last commit stay while the next one is read in a moment
+        self._seen: dict[tuple[str, str], tuple] = {}
         self._late = QTimer(self)
         self._late.setSingleShot(True)
         self._late.setInterval(150)
@@ -772,6 +799,13 @@ class CommitDetail(QWidget):
     def _read(self):
         engine, commit = self.host.engine, self.commit
         if engine is None:
+            return
+        if (known := self._seen.get((commit.root, commit.oid))) is not None:
+            # a commit never changes, so going back to one needs no work. What is around it may
+            # have changed, such as whether it is pushed
+            self.details = replace(known[0], commit=commit)
+            self._show_details(known[1])
+            self.ready.emit()
             return
         job = self._job = Job(lambda: commits.details(engine, commit), self)
 
@@ -826,13 +860,20 @@ class CommitDetail(QWidget):
                 logging.getLogger("flowcodr").warning("Lines of %s: %s", commit.oid, job.error)
                 self.feed.clear_changes()
                 return
-            self.feed.show_changes(job.value, files, not self.closed)
-            wanted, self._wanted_file = self._wanted_file, -1
-            if wanted >= 0:
-                self.feed.choose(wanted)
+            if commit.oid != WORK:
+                self._seen[commit.root, commit.oid] = (self.details, job.value)
+                while len(self._seen) > KEPT:
+                    del self._seen[next(iter(self._seen))]
+            self._show_lines(job.value)
 
         job.finished.connect(finished)
         job.start()
+
+    def _show_lines(self, lines):
+        self.feed.show_changes(lines, self.details.files, not self.closed)
+        wanted, self._wanted_file = self._wanted_file, -1
+        if wanted >= 0:
+            self.feed.choose(wanted)
 
     def _show_facts(self):
         """What changes while a commit is on screen: how long ago it was, and where it is."""
@@ -870,7 +911,8 @@ class CommitDetail(QWidget):
             self.tags.setToolTip("\n".join(commit.tags))
         self.tags.setVisible(bool(commit.tags))
 
-    def _show_details(self):
+    def _show_details(self, lines=None):
+        """`lines` are the changed lines when they are known already."""
         found = self.details
         body = found.body
         # the first paragraph is above already
@@ -887,7 +929,10 @@ class CommitDetail(QWidget):
         self.web_button.setVisible(bool(found.address))
         self._show_files()
         self._fit()
-        self._read_lines()
+        if lines is None:
+            self._read_lines()
+        else:
+            self._show_lines(lines)
 
     def _show_files(self, problem: str = ""):
         self._late.stop()

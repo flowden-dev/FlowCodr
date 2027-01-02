@@ -236,6 +236,56 @@ def icon_label(name: str, tone: str = "dim", size: int = 16) -> IconLabel:
     return IconLabel(name, tone, size)
 
 
+def explained(label: QLabel, tip: str) -> QWidget:
+    """A name that is not clear by itself, with a sign behind it that explains it."""
+    holder = QWidget()
+    holder.setToolTip(tip)
+    edges = label.contentsMargins()
+    edges.setRight(0)
+    label.setContentsMargins(edges)
+    row = QHBoxLayout(holder)
+    row.setContentsMargins(0, 0, 0, 0)
+    row.setSpacing(6)
+    row.addWidget(label)
+    below = Qt.AlignmentFlag.AlignBottom if label.objectName() else Qt.AlignmentFlag.AlignVCenter
+    row.addWidget(icon_label("info", "dim", 14), 0, below)
+    row.addStretch()
+    return holder
+
+
+class CountDelegate(QStyledItemDelegate):
+    """A row of a menu with its number at the right edge, kept in ROLE_INFO."""
+
+    HEIGHT = 28
+
+    def sizeHint(self, option, index):
+        metrics = QFontMetrics(option.font)
+        wide = metrics.horizontalAdvance(index.data() or "")
+        return QSize(wide + metrics.horizontalAdvance(self.number(index)) + 48, self.HEIGHT)
+
+    @staticmethod
+    def number(index) -> str:
+        found = index.data(ROLE_INFO)
+        return f"{found:,}" if isinstance(found, int) else ""
+
+    def paint(self, painter, option, index):
+        rect, middle = option.rect, Qt.AlignmentFlag.AlignVCenter
+        chosen = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.save()
+        if chosen:
+            painter.fillRect(rect, QColor(C.SIGNAL_SOFT))
+        area, number = rect.adjusted(8, 0, -10, 0), self.number(index)
+        metrics = QFontMetrics(option.font)
+        painter.setFont(option.font)
+        painter.setPen(QColor(C.SIGNAL if chosen else C.DIM))
+        painter.drawText(area, middle | Qt.AlignmentFlag.AlignRight, number)
+        room = area.width() - metrics.horizontalAdvance(number) - 16
+        painter.setPen(QColor(C.SIGNAL if chosen else C.TEXT))
+        name = metrics.elidedText(index.data() or "", Qt.TextElideMode.ElideRight, room)
+        painter.drawText(area, middle, name)
+        painter.restore()
+
+
 def inline_code(text: str) -> str:
     """Escape report text and render `code` spans in the monospace font."""
     parts = re.split(r"`([^`]*)`", text)
@@ -769,14 +819,19 @@ class Switch(QCheckBox):
 
     TRACK = QSize(30, 16)
 
-    def __init__(self, text: str, parent=None):
+    def __init__(self, text: str, tip: str = "", parent=None):
+        """`tip` explains a name that is not clear by itself, and a small sign says so."""
         super().__init__(text, parent)
+        self.explained = bool(tip)
+        self.setToolTip(tip)
+        self.setAccessibleDescription(tip)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
     def sizeHint(self):
-        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + 80, 34)
+        sign = 22 if self.explained else 0
+        return QSize(self.fontMetrics().horizontalAdvance(self.text()) + 80 + sign, 34)
 
     minimumSizeHint = sizeHint
 
@@ -792,6 +847,10 @@ class Switch(QCheckBox):
         painter.setPen(QColor(C.TEXT if usable else C.FAINT))
         middle = Qt.AlignmentFlag.AlignVCenter
         painter.drawText(self.rect().adjusted(8, 0, -50, 0), middle, self.text())
+        if self.explained:
+            left = 8 + self.fontMetrics().horizontalAdvance(self.text()) + 7
+            place = QRect(left, self.rect().center().y() - 6, 14, 14)
+            icons.icon("info", "dim" if usable else "faint").paint(painter, place)
         width, height = self.TRACK.width(), self.TRACK.height()
         track = QRectF(
             self.width() - width - 8.5, (self.height() - height) // 2 + 0.5, width, height

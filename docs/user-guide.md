@@ -33,9 +33,9 @@ The servers are asked when the view opens, when you come back to it after two mi
 
 Click the star behind a name to make it a favorite, or press <kbd>Alt</kbd>+<kbd>F</kbd> for the chosen repositories. Favorites are at the top of the list.
 
-A project is a name for some repositories. Create one with **New project** below the filter icon, or with a right-click on repositories under **Projects**. It gets a color that no other project has. Click another one, or the last circle to pick any color, as RGB, HSV or hex code, or from the screen. Its repositories have a tag with the name, and their tile has the color. A repository can be in several projects.
+A project is a name for some repositories. Create one with **New project** below the filter icon, with a right-click on repositories under **Projects**, or in **Settings**, **Projects**. It gets a color that no other project has. Click another one, or the last circle to pick any color, as RGB, HSV or hex code, or from the screen. Its repositories have a tag with the name, and their tile has the color. A repository can be in several projects.
 
-The two icons above the list decide what is shown:
+Two icons above the list decide what is shown:
 
 | Icon | Shows |
 | --- | --- |
@@ -44,7 +44,7 @@ The two icons above the list decide what is shown:
 
 **Repositories**, **Builds** and **History** share this choice, and it is still there after a restart. The numbers, **Pull all** and the commits are only about what is shown. <kbd>Esc</kbd> in the list brings everything back.
 
-The pencil in the list of projects changes the name, the color and the repositories, or deletes the project. The repositories stay when it is deleted.
+The pencil in the list of projects changes the name, the color and the repositories, or deletes the project. The repositories stay when it is deleted. **Settings**, **Projects** has all projects on one page.
 
 ### The list
 
@@ -75,7 +75,7 @@ People have their profile picture when the repository is on GitHub and their add
 | New | From somebody else and pulled already, new since you last closed FlowCodr. A click on the commit takes the word away |
 | Label | The tags of the commit, such as a version |
 
-**New** shows only the new ones, and the check beside it marks them as seen. The search finds words, people, repositories and commit IDs.
+**New** shows only the new ones, and the check beside it marks them as seen. The search finds words, people, repositories and commit IDs. The list beside it shows the commits of one person, with how many there are.
 
 A click on a commit shows its message and its files on the right. Click the name of a file to open its changed lines below it. The icon at the right end of a name, or <kbd>Enter</kbd>, shows the whole file before and after. <kbd>F8</kbd> then goes to the next file, <kbd>F6</kbd> to the next change, and <kbd>Esc</kbd> back to the commits. Files with more than 600 changed lines are only shown there.
 
@@ -98,7 +98,7 @@ A right-click on a repository also has:
 
 A message comes up in a corner of the screen when something happens. A click on it goes there. The mouse on a message keeps it open.
 
-**Settings**, **Notifications** has a switch and a sound for each of these:
+**Settings**, **Notifications** switches all of them off, or only their sound. Each of these has a switch and a sound of its own:
 
 | Event | At first |
 | --- | --- |
@@ -112,13 +112,22 @@ A message comes up in a corner of the screen when something happens. A click on 
 | Investigator, when it is done | On |
 | Patch all, when it is done | On |
 
-Builds, crashes and the other events of this computer are only reported while another program is in front.
+A build, a crash or another event of this computer is not reported while you look at its page.
+
+Under **Quiet times** you choose what happens while something else has your attention:
+
+| Situation | At first |
+| --- | --- |
+| Games and full screen | The messages come when it is over |
+| Video playing | A message comes without a sound. Calls count too |
+| FlowCodr in front | Messages come as usual |
+
+Most games in a window are not recognized. Put their file names into **Quiet programs**, and they count as a game while they are in front. The arrow beside the field has the programs that run at the moment.
 
 | Setting | Meaning |
 | --- | --- |
 | Own file | A WAV file that takes the place of the sounds |
 | Duration | 2 to 120 seconds, or **Until closed** |
-| Silent in full screen | No message during games and presentations |
 | Repositories | All, only the favorites, or one project |
 | Check every | How often each server is asked |
 | Keep running when closed | FlowCodr stays beside the clock and goes on reporting |
@@ -143,7 +152,7 @@ A number such as `+14` stands for the rest. It is compared too, and a click open
 
 The buttons at the bottom left change between **Repositories**, **Patches**, **Builds** and **History**. The gears open the settings.
 
-Every view except the history has a side panel. Drag its top line to move it. Near the left or right edge it docks, anywhere else it becomes a window of its own. The arrow in the line has the same places, in the lists of repositories the icon at its end under **Position**, and a double click switches between docked and floating.
+Every view except the history has a side panel. Drag its top line to move it. Near the left or right edge it docks, anywhere else it becomes a window of its own. The arrow in the line has the same places, in the lists of repositories the icon at its right end under **Position**, and a double click switches between docked and floating.
 
 <kbd>Ctrl</kbd>+<kbd>B</kbd> or the button below the menu hides the panel and brings it back in the same size. The next start has it at the same place, and never hidden. **Reset layout** in the menu restores the original one.
 
@@ -163,7 +172,7 @@ At the last change, <kbd>→</kbd> starts over and a short note says so. **Next 
 
 ### Sections
 
-The files of a patch are sorted by what they are, with a line and a name above each group. **Risky** is at the top. A file gets there when its changed lines have one of these signs:
+The files of a patch are sorted by what they are, with a line and a name above each group. **Important** is at the top. A file gets there when its changed lines have one of these signs:
 
 - A removed check
 - A changed struct or class layout
@@ -174,7 +183,7 @@ The files of a patch are sorted by what they are, with a line and a name above e
 
 The sign is behind the name of the file, and its tooltip names the line. It tells you where to look first. It does not say that something is wrong.
 
-**Settings**, **Review** switches the signs and the lines off, changes the order of the sections, and adds sections of your own by file name or folder.
+**Settings**, **Review** has a switch for each sign under **Check for**. **Group files by kind** takes the lines away. You can change the order of the sections and add your own by file name or folder.
 
 ### Moved code
 
@@ -198,15 +207,20 @@ Each marked line has a flag. <kbd>F9</kbd> goes to the next one, in all files. A
 
 | Field | Meaning |
 | --- | --- |
-| Pattern | The text or the regular expression to look for |
-| Except | A line with this is fine |
+| Kind | A text or a regular expression |
+| Pattern | What to look for. The field grows with it, and the button at its right opens a larger one |
+| Except | A line that fits this expression is fine |
 | Look in | Everywhere, or only code, comments, strings, or the inside of functions |
 | Files | Such as `*.cpp; *.h; src/net` |
 | Level | Error, warning or hint |
 | Advice | What to do instead. It is in the tooltip and the annotation |
 | Only new lines | Off marks the old lines of a changed file too |
 
-The field **Try** shows at once what the rule finds in a line of code.
+![A rule with its pattern](images/rules.png)
+
+The field **Try** shows at once what the rule finds in a line of code. The larger field has room for several lines and marks every place. **Building blocks** in it has the signs of regular expressions by name.
+
+The two buttons at the right end above the list write all rules to a file and read them from one. A rule with the same name is replaced, and **Undo** takes it back. Projects and repositories are found by their names on the other computer. A rule for one that is not there counts for all repositories.
 
 ## Pictures
 
@@ -342,25 +356,38 @@ Known formats are recognized reliably, for example keys of GitHub, AWS, Google, 
 
 ## Private words
 
-Some names must not get into some repositories, such as the one of an unreleased project in a public repository. **Settings**, **Private words** has groups of such words. They are searched together with the secrets, before an apply, a commit and a push, and the same question comes up.
+Some names must not get into some repositories, such as the one of an unreleased project in a public repository. **Settings**, **Private words** has lists for them. They are searched together with the secrets, before an apply, a commit and a push, and the same question comes up.
+
+Type a word or a phrase and press <kbd>Enter</kbd>. Each row is one entry. `Blue Harbor` is private as a whole, and `blue` or `harbor` alone is fine. At its right a row shows the other spellings it stands for. If you paste several lines, each one becomes an entry. A double click changes a row, <kbd>Del</kbd> removes it.
+
+![A list of private words and phrases](images/private-words.png)
+
+| Field | Meaning |
+| --- | --- |
+| Try | Says whether a text is private |
+| Where | Public, all or chosen repositories |
+| Except owners | Accounts or organizations whose repositories are left alone |
+| Protected | How many repositories the list is for, with their names in the tooltip |
+
+**More** has the rest:
 
 | Field | Meaning |
 | --- | --- |
 | Match | **Similar spellings** finds `Blue Harbor`, `blue_harbor` and `BlueHarbor` with one entry. The others are a whole word, any text, and a regular expression |
-| Match case | Upper and lower case have to be the same |
-| Allowed | Text around a word that makes it fine |
-| File names, Commit messages and author | Search there too |
-| Where | Public, all or chosen repositories |
-| Except owners | Accounts or organizations whose repositories are left alone |
+| Allowed | Text that is fine although a private word is in it |
 | Except files | Such as `*.lock; third_party` |
+| Match case | Upper and lower case have to be the same |
+| File names, Commit messages and author | Search there too |
 
-Whether a repository is public is found out by asking its server without signing in. If there is no answer, it counts as public. **Protected** in the settings lists the repositories a group is for, and **Try** shows what it finds in a text.
+The buttons at the right end above the lists write them to a file and read them from one. A text file with one entry per line works too. The file has your private words in it, so keep it out of your repositories. A list for projects that are not on the other computer protects all repositories there.
+
+Whether a repository is public is found out by asking its server without signing in. If there is no answer, it counts as public.
 
 Words are only searched in what is new. Names that are in the history already stay there.
 
 ## Builds
 
-The hammer at the bottom left (<kbd>Alt</kbd>+<kbd>W</kbd>) shows every repository with a Visual Studio solution or a .NET project, and Python projects below them. <kbd>Del</kbd> removes one from the list, **Add** brings it back. A solution that is only an example or a library in a repository does not count, but **Add** and **Setup** still offer it. The list has the same [favorites, projects](#favorites-and-projects) and search as **Repositories**.
+The hammer at the bottom left (<kbd>Alt</kbd>+<kbd>W</kbd>) shows every repository with a Visual Studio solution or a .NET project, and Python projects below them. <kbd>Del</kbd> removes one from the list, **Add** brings it back. A solution that is only an example or a library in a repository does not count, but **Add** and **Setup** still offer it. The list has the same [favorites, projects](#favorites-and-projects) and search as **Repositories**. A favorite has a second icon for what builds it, such as the purple one of Visual Studio.
 
 ![A build with its output and the memory it uses](images/build.png)
 
@@ -453,16 +480,21 @@ This works for C++, .NET and Python. For a C++ program the lines need its `.pdb`
 
 ## Build guard
 
-A single file with a huge table can make the compiler fill all memory. Every build has a limit, by default 70 % of your memory and never more than what is free.
+A single file with a huge table can make the compiler fill all memory. Everything that FlowCodr builds or tests has a limit, by default 70 % of your memory and never more than what is free.
 
-- The number of compilers at once depends on the free memory.
-- At the limit, the build goes on with one file at a time.
-- If one file alone needs too much, the build stops, and the message names the file and the tables that are likely the cause.
-- A patch that adds such a table gets a warning when you open it.
+| Build | At the limit |
+| --- | --- |
+| C++ | Goes on with one file at a time. If one file alone needs too much, the message names it and the tables that are likely the cause |
+| .NET | Goes on with one project at a time |
+| Tests, Python, your own commands | Stops, and the message says why. They do not run a second time, because they may have done something already |
+
+The number of compilers at once depends on the free memory. CMake, Cargo and NumPy get the same number when a step or a command of yours starts them.
+
+A patch that adds a huge table to C++ code gets a warning when you open it.
 
 ## History
 
-The clock at the bottom left (<kbd>Alt</kbd>+<kbd>E</kbd>) lists every applied patch with its commit, by day. Open one again, undo it, or search for a file. A right-click has more, such as its folder and its commit. The star and the filter show only favorites or [projects](#favorites-and-projects). **Back** in the patch returns to the list.
+The clock at the bottom left (<kbd>Alt</kbd>+<kbd>E</kbd>) lists every applied patch with its commit, by day. Open one again, undo it, or search for a file. A right-click has more, such as its folder and its commit. The search, the star and the filter at the end of the list show only what you look for, favorites or [projects](#favorites-and-projects). **Back** in the patch returns to the list.
 
 ![The history of applied patches](images/history.png)
 
@@ -480,13 +512,16 @@ The defaults are made for the left hand, with the right one at the mouse. They f
 | --- | --- |
 | General | Theme (system, dark, light), profile pictures, Git, code font, how pictures are compared, editor |
 | Hotkeys | The keys of every action |
-| Notifications | Events, sounds, place and duration of the messages, how often servers are asked |
-| Review | Risky files, sections, moved code |
+| Projects | Names, colors and repositories of your projects |
+| Notifications | Events, sounds, quiet times, place and duration of the messages, how often servers are asked |
+| Review | Important files, sections, moved code |
 | Rules | What is marked in the code |
 | Private words | Words that must not get out |
 | Commit | What follows a review and an apply, secret check |
 | Build | Which repositories test and build their patches, memory limit, compilers at once, MSBuild, variables for every build, crash catcher, folder of the test copies |
 | Code-Patcher | How reports are used |
 | System | Explorer menu, self-update, data folder |
+
+A name with a small info icon explains itself when the mouse is on it.
 
 ![FlowCodr with the light theme](images/light.png)

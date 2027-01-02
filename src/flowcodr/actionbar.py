@@ -377,6 +377,8 @@ class ActionBar(QWidget):
         self._middle = 0
         # parts that may go, the first one first, and what the view hid itself
         self.spare: list[QWidget] = []
+        # the room at the right edge that stays free as long as the parts have another choice
+        self.indent = 0
         self._wanted: dict[QWidget, bool] = {}
 
     def add(self, *parts: QWidget):
@@ -398,8 +400,9 @@ class ActionBar(QWidget):
     def show_part(self, part: QWidget, shown: bool):
         self._wanted[part] = shown
 
-    def fit(self):
-        """Hide what is not wanted or has no room, and a line without a neighbor."""
+    def fit(self) -> int:
+        """Hide what is not wanted or has no room, and a line without a neighbor. Tells how much
+        room is left, less than nothing when even the rest does not fit."""
         shown = {part for part in self._parts if self._wanted.get(part)}
 
         def wide() -> int:
@@ -409,7 +412,7 @@ class ActionBar(QWidget):
             return sum(sizes) + 2 * len(shown) + 17 * len(self._dividers) + 16
 
         for part in self.spare:
-            if wide() <= self.width():
+            if wide() <= self.width() - self.indent:
                 break
             shown.discard(part)
         actions = self._parts[: self._middle or None]
@@ -423,6 +426,10 @@ class ActionBar(QWidget):
         for part in self._parts:
             if part.isVisibleTo(self) != (part in shown):
                 part.setVisible(part in shown)
+        margins = self._row.contentsMargins()
+        margins.setRight(max(0, min(self.indent, self.width() - wide())))
+        self._row.setContentsMargins(margins)
+        return self.width() - self.indent - wide()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)

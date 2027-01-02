@@ -44,6 +44,7 @@ from flowcodr.theme import C
 from flowcodr.toast import Toast
 from flowcodr.vcxproj import SETTINGS
 from flowcodr.window import TAB_NOTES, MainWindow
+from flowcodr.words import WordGroup
 
 SERVER = """[server]
 host = stats.internal
@@ -920,6 +921,22 @@ class Stage:
         settings.show()
         self.save("hotkeys.png", settings)
         settings.close()
+        kept = window.private_words
+        words = ("Blue Harbor", "Ada Winter", "tide-internal.example")
+        window.private_words = (WordGroup("Clients", words), WordGroup("Servers", ("10.20.30.40",)))
+        settings = SettingsDialog(window, "Private words")
+        settings.show()
+        self.wait(lambda: settings.words.covered.text() not in ("", "…"))
+        self.save("private-words.png", settings)
+        settings.close()
+        settings = SettingsDialog(window, "Rules")
+        settings.show()
+        # the fields grow with their patterns first
+        for _ in range(5):
+            QApplication.processEvents()
+        self.save("rules.png", settings)
+        settings.close()
+        window.private_words = kept
         now = time.time()
         for days, repo, title, commit, subject, pushed, undone in EARLIER:
             self.store.add_history(

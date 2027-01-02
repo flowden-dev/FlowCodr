@@ -83,6 +83,13 @@ KINDS = {
     "python": ("Python", "code"),
     "own": ("Commands", "own"),
 }
+# what stands beside a favorite, where no section names the kind
+SIGNS = {
+    "studio": ("studio", "violet"),
+    "sharp": ("hash", "violet"),
+    "code": ("code", "#8fc7ff"),
+    "own": ("terminal", "dim"),
+}
 # nothing is compiled, so there is nothing to clean either
 ONLY_STEPS = ("python", "own")
 MODE_NAMES = {"python": "Steps", "own": "Command"}
@@ -512,12 +519,16 @@ class BuildView(QWidget):
         name = self.names.get(root) or Path(root).name
         plan, ticket = self.builds.plan(root), self.builds.ticket(root)
         report, projects = self.builds.report(root), self.host.projects
+        kind, favorite = KINDS[plan.kind][1], projects.is_favorite(root)
+        # among the favorites no section says what builds them
+        bare = favorite and (not projects.scope.favorites or self.sidebar.group != "kind")
         usual = Row(
             root,
             name,
             button="hammer",
-            kind=KINDS[plan.kind][1],
-            favorite=projects.is_favorite(root),
+            kind=kind,
+            sign=SIGNS[kind] if bare else (),
+            favorite=favorite,
             projects=tuple(projects.of(root)),
             when=report.started if report is not None else 0.0,
         )
@@ -579,11 +590,10 @@ class BuildView(QWidget):
     def _parts(self, rows: list[Row]) -> list[tuple[Section, list[Row]]]:
         """The favorites are always at the top."""
         rows = sorted(rows, key=latest if self.sidebar.sort == "latest" else by_name)
-        top = []
-        if not self.host.projects.scope.favorites:
+        top, scope = [], self.host.projects.scope
+        if not scope.favorites:
             top = [(Section(FAVORITES, "Favorites"), [row for row in rows if row.favorite])]
             rows = [row for row in rows if not row.favorite]
-        scope = self.host.projects.scope
         if self.sidebar.group == "project" and not scope.single:
             return top + by_project(rows)
         if self.sidebar.group in ("none", "project"):

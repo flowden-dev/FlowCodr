@@ -6,6 +6,7 @@ at, such as only comments. That is enough for most habits and stays quick to wri
 from __future__ import annotations
 
 import re
+import re._parser as _parser
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, replace
 from functools import cached_property, lru_cache
@@ -37,6 +38,66 @@ SOURCE = f"{CPP}; {CSHARP}; {PYTHON}; *.js; *.ts; *.au3"
 MOST, LONGEST = 200, 4000
 
 
+_REPEATS = (_parser.MAX_REPEAT, _parser.MIN_REPEAT)
+
+
+def _may_vary(item) -> bool:
+    """A part that fits texts of different lengths, or nothing at all."""
+    kind, value = item
+    if kind in _REPEATS:
+        return value[0] != value[1]
+    if kind is _parser.SUBPATTERN:
+        return all(map(_may_vary, value[3]))
+    if kind is _parser.BRANCH:
+        return any(all(map(_may_vary, way)) for way in value[1])
+    return kind in (_parser.AT, _parser.ASSERT, _parser.ASSERT_NOT)
+
+
+def _endless(items, more: bool) -> bool:
+    """Whether a repeated part holds nothing but repeated parts, with something behind it. There
+    are too many ways to divide a text among them, and all are tried when the end does not fit."""
+    items = list(items)
+    for at, (kind, value) in enumerate(items):
+        behind = more or at + 1 < len(items)
+        if kind in _REPEATS:
+            low, high, inside = value
+            inner = list(inside)
+            loops = any(k in _REPEATS and v[1] > 50 for k, v in _flat(inner))
+            if high > 10 and behind and loops and all(map(_may_vary, inner)):
+                return True
+            if _endless(inner, behind or high > 1):
+                return True
+        elif kind is _parser.SUBPATTERN and _endless(value[3], behind):
+            return True
+        elif kind is _parser.BRANCH and any(_endless(way, behind) for way in value[1]):
+            return True
+        elif kind in (_parser.ASSERT, _parser.ASSERT_NOT) and _endless(value[1], True):
+            return True
+    return False
+
+
+def _flat(items):
+    for kind, value in items:
+        yield kind, value
+        if kind is _parser.SUBPATTERN:
+            yield from _flat(value[3])
+        elif kind is _parser.BRANCH:
+            for way in value[1]:
+                yield from _flat(way)
+
+
+@lru_cache(maxsize=512)
+def trouble(expression: str) -> str:
+    """Why an expression cannot be used, in words for the user."""
+    try:
+        # the parser of Python itself, so both read it the same way
+        parts = _parser.parse(expression)
+        re.compile(expression)
+    except (re.error, RecursionError, OverflowError) as exc:
+        return str(exc)[:1].upper() + str(exc)[1:]
+    return "Can take forever" if _endless(parts, False) else ""
+
+
 @dataclass(frozen=True)
 class Rule:
     name: str
@@ -66,7 +127,9 @@ class Rule:
         for name in ("case", "new_only", "on"):
             values[name] = data[name] if isinstance(data.get(name), bool) else getattr(usual, name)
         for name, known in (("where", WHERE), ("kind", KINDS), ("level", LEVELS)):
-            values[name] = data[name] if data.get(name) in dict(known) else getattr(usual, name)
+            values[name] = (
+                data[name] if data.get(name) in [key for key, _ in known] else getattr(usual, name)
+            )
         rule = cls(**values)
         return rule if rule.name.strip() and rule.pattern else None
 
@@ -76,10 +139,8 @@ class Rule:
     def problem(self) -> str:
         """Why the rule cannot be used, in words for the user."""
         for text in (self.pattern if self.kind == EXPRESSION else "", self.unless):
-            try:
-                re.compile(text)
-            except re.error as exc:
-                return str(exc)[:1].upper() + str(exc)[1:]
+            if found := trouble(text):
+                return found
         if not self.pattern:
             return "Empty pattern"
         if self.kind == EXPRESSION and re.compile(self.pattern).match(""):

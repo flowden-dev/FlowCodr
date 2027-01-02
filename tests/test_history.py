@@ -388,3 +388,25 @@ def test_an_undo_in_the_status_bar(qtbot, window):
     assert dialog.status.label.text() == "Harbor deleted"
     dialog.status.action.click()
     assert asked == [1] and dialog.status.label.text() == "Ready"
+
+
+def test_the_search_ends_where_the_list_ends(qtbot, window):
+    window.resize(1600, 900)
+    view = open_history(qtbot, window)
+    qtbot.wait(20)
+
+    def gap() -> int:
+        search = view.search.mapTo(view, view.search.rect().topRight()).x()
+        edge = view.list.mapTo(view, view.list.rect().topRight()).x()
+        return edge - search
+
+    assert 0 <= gap() <= 20
+    sizes = view.parts.sizes()
+    view.parts.setSizes([sizes[0] - 200, sizes[1] + 200])
+    view.parts.splitterMoved.emit(sizes[0] - 200, 1)
+    QApplication.processEvents()
+    assert 0 <= gap() <= 20
+    # a narrow window loses buttons that the menu of an entry has too, and keeps the search there
+    window.resize(1000, 700)
+    qtbot.waitUntil(lambda: view.width() < 1000 and 0 <= gap() <= 20, timeout=2000)
+    assert view.recovery_button.isHidden() and not view.open_button.isHidden()

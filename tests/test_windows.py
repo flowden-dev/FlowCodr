@@ -140,3 +140,61 @@ def test_windows_quote_roundtrip():
         free.argtypes = [ctypes.c_void_p]
         free.restype = ctypes.c_void_p
         free(pointer)
+
+
+def test_what_the_other_programs_do():
+    """Only the kind of the answers is known here, because somebody may be using the computer."""
+    from flowcodr import desktop
+
+    assert desktop.video_is_playing() in (True, False)
+    assert desktop.wants_motion() in (True, False)
+    assert "\\" not in desktop.front_program()
+    running = desktop.programs_with_windows()
+    assert len(running) == len({name.casefold() for name in running})
+    assert all(name and "\\" not in name for name in running)
+
+
+def test_this_program_is_not_among_the_running_ones(qtbot):
+    from PySide6.QtWidgets import QWidget
+
+    from flowcodr import desktop
+
+    before = desktop.programs_with_windows()
+    widget = QWidget()
+    qtbot.addWidget(widget)
+    widget.setWindowTitle("Game")
+    widget.show()
+    qtbot.wait(50)
+    assert desktop.programs_with_windows() == before
+
+
+def test_a_window_of_this_program_has_its_name(qtbot):
+    import sys
+    from pathlib import Path
+
+    from PySide6.QtWidgets import QWidget
+
+    from flowcodr import desktop
+
+    widget = QWidget()
+    qtbot.addWidget(widget)
+    name = desktop._program_of(int(widget.winId()))
+    # without a real window the offscreen platform has no process for it
+    assert name.casefold() in ("", Path(sys.executable).name.casefold(), "python.exe")
+    assert desktop._program_of(0) == ""
+
+
+def test_a_film_keeps_the_screen_awake():
+    import ctypes
+
+    from flowcodr import desktop
+
+    awake = ctypes.windll.kernel32.SetThreadExecutionState
+    # until further notice, and only the screen
+    if not awake(0x80000000 | 0x2):
+        pytest.skip("this system does not take the request")
+    try:
+        if not desktop.video_is_playing():
+            pytest.xfail("this system does not tell who keeps the screen awake")
+    finally:
+        awake(0x80000000)

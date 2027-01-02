@@ -6,10 +6,13 @@ from dataclasses import replace
 
 from PySide6.QtWidgets import QGridLayout, QLabel, QLineEdit, QVBoxLayout, QWidget
 
-from .components import Stepper, Switch
+from .components import Stepper, Switch, explained
 from .entries import EntryList, fields
 from .moved import LINES, Moves
 from .triage import GROUP, OWN, SIGNS, Order, Section, own_name
+
+# the names beside the fields need a little more room here
+FIRST = 120
 
 
 class ReviewPage(QWidget):
@@ -22,27 +25,27 @@ class ReviewPage(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
         layout.addWidget(heading("Files"))
-        self.risky = self._switch(layout, "Risky files first", order.risky)
+        self.risky = self._switch(layout, "Important files first", order.risky)
         self.signs_part = QWidget()
         layout.addWidget(self.signs_part)
         part = QVBoxLayout(self.signs_part)
         part.setContentsMargins(0, 0, 0, 0)
         part.setSpacing(4)
-        part.addWidget(heading("Signs of a risk"))
+        part.addWidget(heading("Check for"))
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(16)
         grid.setVerticalSpacing(0)
         self.signs: dict[str, Switch] = {}
         for at, sign in enumerate(sign for sign in SIGNS if sign.name != "paths"):
-            switch = self.signs[sign.name] = Switch(sign.text)
+            switch = self.signs[sign.name] = Switch(sign.text, sign.tip)
             switch.setChecked(sign.name in order.signs)
             grid.addWidget(switch, at // 2, at % 2)
         part.addLayout(grid)
-        rows = fields()
+        rows = fields(FIRST)
         self.always, self.never = QLineEdit(order.always), QLineEdit(order.never)
         for row, (text, field) in enumerate(
-            (("Always risky", self.always), ("Never risky", self.never))
+            (("Always important", self.always), ("Never important", self.never))
         ):
             field.setObjectName("path")
             field.setPlaceholderText("src/net; *.def")
@@ -53,7 +56,12 @@ class ReviewPage(QWidget):
         self.risky.toggled.connect(self.signs_part.setEnabled)
         self.signs_part.setEnabled(order.risky)
         layout.addWidget(heading("Sections"))
-        self.lines = self._switch(layout, "Lines between sections", order.sections)
+        self.lines = self._switch(
+            layout,
+            "Group files by kind",
+            order.sections,
+            "A line with a name above each kind of file in the list,\nsuch as Code, Tests and Docs",
+        )
         self.sections_part = QWidget()
         layout.addWidget(self.sections_part)
         column = QVBoxLayout(self.sections_part)
@@ -90,25 +98,36 @@ class ReviewPage(QWidget):
         self.list.set_entries([own.get(name, name) for name in order.groups])
 
         layout.addWidget(heading("Moved code"))
-        self.dim = self._switch(layout, "Dim code that only moved", moves.on)
+        self.dim = self._switch(
+            layout,
+            "Dim code that only moved",
+            moves.on,
+            "Lines that were cut from one place and put in another without a change",
+        )
         self.moves_part = QWidget()
         layout.addWidget(self.moves_part)
         column = QVBoxLayout(self.moves_part)
         column.setContentsMargins(0, 0, 0, 0)
         column.setSpacing(4)
-        self.indented = self._switch(column, "With another indentation", moves.indented)
-        self.skip = self._switch(column, "Leave out with Next change", moves.skip)
+        self.indented = self._switch(column, "Also with another indentation", moves.indented)
+        self.skip = self._switch(
+            column, "Skip with Next change", moves.skip, "Next change goes past moved code"
+        )
         rows = fields()
-        self.least = Stepper(*LINES, moves.lines, "", "Lines in a row")
-        rows.addWidget(QLabel("Lines in a row"), 0, 0)
+        self.least = Stepper(*LINES, moves.lines, "lines", "Smallest block")
+        rows.addWidget(
+            explained(QLabel("Smallest block"), "Shorter pieces look the same by chance too often"),
+            0,
+            0,
+        )
         rows.addWidget(self.least, 0, 2)
         column.addLayout(rows)
         self.dim.toggled.connect(self.moves_part.setEnabled)
         self.moves_part.setEnabled(moves.on)
 
     @staticmethod
-    def _switch(layout, text: str, on: bool) -> Switch:
-        switch = Switch(text)
+    def _switch(layout, text: str, on: bool, tip: str = "") -> Switch:
+        switch = Switch(text, tip)
         switch.setChecked(on)
         layout.addWidget(switch)
         return switch

@@ -235,7 +235,10 @@ def test_annotations_are_deleted_after_a_question(qtbot, window, monkeypatch):  
     monkeypatch.setattr(
         QMessageBox, "question", lambda *args: (asked.append(args[2]), answers.pop(0))[1]
     )
-    tools._clear()
+    tools.show_remarks(tab)
+    tools._list_popup.clear_button.click()
+    assert asked == [], "the popup has to be gone before the question comes"
+    qtbot.waitUntil(lambda: bool(asked))
     assert len(tools.remarks) == 2 and asked[0].startswith("Delete all 2 annotations on")
     tools._clear()
     assert tools.remarks == []

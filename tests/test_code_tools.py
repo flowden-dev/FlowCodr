@@ -516,7 +516,7 @@ def test_an_annotation_leads_back_to_the_marked_code(qtbot, window):
     (remark,) = tab.tools.remarks
     assert remark.marked == "total = 0" and remark.line == remark.last
     show(qtbot, window, "notes.txt")
-    tab.tools._go_to_remark(0)
+    tab.tools._go_to_remark(tab.tools.remarks[0])
     qtbot.waitUntil(lambda: highlighted(tab.diff.right) == ["total = 0"], timeout=10000)
     assert tab.current_change().path == "hub.cpp"
     first, last = tab.diff.right.visible_rows()
@@ -538,7 +538,7 @@ def test_an_annotation_on_whole_and_on_empty_lines(qtbot, window):
     (remark,) = tab.tools.remarks
     assert (remark.code.strip(), remark.start, remark.end) == ("", -1, -1)
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    tab.tools._go_to_remark(0)
+    tab.tools._go_to_remark(tab.tools.remarks[0])
     (mark,) = editor.extraSelections()
     full = QTextFormat.Property.FullWidthSelection
     assert mark.cursor.blockNumber() == empty and mark.format.boolProperty(full)

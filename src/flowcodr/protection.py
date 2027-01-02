@@ -103,7 +103,8 @@ class Visibility:
 
 def remotes(git, root: Path) -> tuple[str, ...]:
     """The addresses a repository sends to."""
-    found = gitfiles.settings(root)
+    folder = gitfiles.git_folder(root)
+    found = gitfiles.settings(folder) if folder is not None else None
     if found is not None:
         names = [part for section, part, _ in found if section == "remote"]
         rows = []

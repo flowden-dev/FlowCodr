@@ -3,7 +3,7 @@ the list of projects below them, the dialog for one project, and the entries in 
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QRectF, QSignalBlocker, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QDialog,
@@ -377,6 +377,64 @@ class Swatches(QWidget):
         return super().event(event)
 
 
+class RepoTicks(QTreeWidget):
+    """All saved repositories with a box for each."""
+
+    changed = Signal()
+
+    def __init__(self):
+        super().__init__()
+        self.setObjectName("repoChoices")
+        self.setAccessibleName("Repositories")
+        self.setHeaderHidden(True)
+        self.setRootIsDecorated(False)
+        self.setUniformRowHeights(True)
+        self.setMinimumHeight(220)
+        self._before = None, None
+        self.itemChanged.connect(lambda *_: self.changed.emit())
+        self.itemPressed.connect(self._press)
+        self.itemClicked.connect(self._clicked)
+
+    def fill(self, saved, chosen):
+        """The chosen ones first, so an existing project shows what is in it."""
+        names, own = names_of(saved), {path_key(root) for root in chosen}
+        with QSignalBlocker(self):
+            self.clear()
+            for root in sorted(saved, key=lambda r: (path_key(r) not in own, names[r].casefold())):
+                item = QTreeWidgetItem([names[root]])
+                item.setData(0, Qt.ItemDataRole.UserRole, root)
+                item.setToolTip(0, root)
+                item.setSizeHint(0, QSize(0, 28))
+                ticked = path_key(root) in own
+                item.setCheckState(0, Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
+                self.addTopLevelItem(item)
+
+    def _items(self) -> list[QTreeWidgetItem]:
+        return [self.topLevelItem(i) for i in range(self.topLevelItemCount())]
+
+    def _press(self, item: QTreeWidgetItem):
+        self._before = item, item.checkState(0)
+
+    def _clicked(self, item: QTreeWidgetItem):
+        """A click beside the box ticks it too."""
+        if (item, item.checkState(0)) == self._before:
+            ticked = item.checkState(0) == Qt.CheckState.Checked
+            item.setCheckState(0, Qt.CheckState.Unchecked if ticked else Qt.CheckState.Checked)
+
+    def roots(self) -> list[str]:
+        return [
+            item.data(0, Qt.ItemDataRole.UserRole)
+            for item in self._items()
+            if item.checkState(0) == Qt.CheckState.Checked
+        ]
+
+    def find(self, text: str):
+        words = text.casefold().split()
+        for item in self._items():
+            name = f"{item.text(0)} {item.toolTip(0)}".casefold()
+            item.setHidden(not all(word in name for word in words))
+
+
 class ProjectDialog(QDialog):
     """The name, the color and the repositories of a project."""
 
@@ -416,20 +474,12 @@ class ProjectDialog(QDialog):
         head.addStretch()
         layout.addLayout(head)
         self.search = SearchField("search", "Search repositories")
-        self.search.textChanged.connect(self._filter)
         layout.addWidget(self.search)
-        self.list = QTreeWidget()
-        self.list.setObjectName("repoChoices")
-        self.list.setAccessibleName("Repositories")
-        self.list.setHeaderHidden(True)
-        self.list.setRootIsDecorated(False)
-        self.list.setUniformRowHeights(True)
-        self.list.setMinimumHeight(220)
-        self._fill(roots)
-        self.list.itemChanged.connect(self._count)
-        self._before = None, None
-        self.list.itemPressed.connect(self._press)
-        self.list.itemClicked.connect(self._clicked)
+        self.list = RepoTicks()
+        own = [*roots, *(projects.members(project.id) if project else ())]
+        self.list.fill(window.saved_repos(), own)
+        self.search.textChanged.connect(self.list.find)
+        self.list.changed.connect(self._count)
         layout.addWidget(self.list, 1)
         layout.addSpacing(8)
         row = QHBoxLayout()
@@ -468,50 +518,12 @@ class ProjectDialog(QDialog):
         label.setObjectName("section")
         return label
 
-    def _fill(self, roots):
-        """The chosen ones first, so an existing project shows what is in it."""
-        saved = self.host.saved_repos()
-        names = names_of(saved)
-        own = {path_key(root) for root in roots}
-        if self.project:
-            own |= {path_key(root) for root in self.host.projects.members(self.project.id)}
-        for root in sorted(saved, key=lambda r: (path_key(r) not in own, names[r].casefold())):
-            item = QTreeWidgetItem([names[root]])
-            item.setData(0, Qt.ItemDataRole.UserRole, root)
-            item.setToolTip(0, root)
-            item.setSizeHint(0, QSize(0, 28))
-            ticked = path_key(root) in own
-            item.setCheckState(0, Qt.CheckState.Checked if ticked else Qt.CheckState.Unchecked)
-            self.list.addTopLevelItem(item)
-
-    def _items(self) -> list[QTreeWidgetItem]:
-        return [self.list.topLevelItem(i) for i in range(self.list.topLevelItemCount())]
-
-    def _press(self, item: QTreeWidgetItem):
-        self._before = item, item.checkState(0)
-
-    def _clicked(self, item: QTreeWidgetItem):
-        """A click beside the box ticks it too."""
-        if (item, item.checkState(0)) == self._before:
-            ticked = item.checkState(0) == Qt.CheckState.Checked
-            item.setCheckState(0, Qt.CheckState.Unchecked if ticked else Qt.CheckState.Checked)
-
     def roots(self) -> list[str]:
-        return [
-            item.data(0, Qt.ItemDataRole.UserRole)
-            for item in self._items()
-            if item.checkState(0) == Qt.CheckState.Checked
-        ]
+        return self.list.roots()
 
     def _count(self, *_):
         number = len(self.roots())
         self.count.setText(counted(number, "repository") if number else "Repositories")
-
-    def _filter(self, text: str):
-        words = text.casefold().split()
-        for item in self._items():
-            name = f"{item.text(0)} {item.toolTip(0)}".casefold()
-            item.setHidden(not all(word in name for word in words))
 
     def _check(self, *_):
         name = self.name.text().strip()

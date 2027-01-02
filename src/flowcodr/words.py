@@ -13,6 +13,7 @@ from functools import lru_cache
 
 from . import cancel
 from .leaks import AUTHOR, MESSAGE, Added, Leak, mark_of
+from .rules import trouble
 from .storage import path_key
 from .triage import fits, patterns
 from .wire import Address, Unfit
@@ -61,7 +62,9 @@ class WordGroup:
         usual = cls(data["name"].strip() or "Private")
         values: dict = {"name": usual.name}
         for name, known in (("mode", MODES), ("scope", SCOPES)):
-            values[name] = data[name] if data.get(name) in dict(known) else getattr(usual, name)
+            values[name] = (
+                data[name] if data.get(name) in [key for key, _ in known] else getattr(usual, name)
+            )
         for name in ("case", "names", "messages", "on"):
             values[name] = data[name] if isinstance(data.get(name), bool) else getattr(usual, name)
         for name in ("words", "owners", "repositories", "allowed"):
@@ -81,11 +84,10 @@ class WordGroup:
         """Why the group cannot be used, in words for the user."""
         for word in (*(self.words if self.mode == EXPRESSION else ()), *self.allowed):
             if word in self.words or self.mode == EXPRESSION:
-                try:
-                    if re.compile(word).match(""):
-                        return f"Fits everything: {word}"
-                except re.error as exc:
-                    return f"{word}: {exc}"
+                if found := trouble(word):
+                    return f"{word}: {found}"
+                if re.compile(word).match(""):
+                    return f"Fits everything: {word}"
         if self.mode == SIMILAR and any(not _parts(word) for word in self.words):
             return "A word without letters"
         return ""
@@ -111,6 +113,25 @@ def _parts(word: str) -> list[str]:
     """The words inside a word: `Blue harbor`, `BlueHarbor` and `blue_harbor` have the same two."""
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", plain(word))
     return re.findall(r"[^\W_]+", spaced)
+
+
+def meaning(word: str, mode: str, case: bool) -> str:
+    """What a word or phrase finds besides itself, in words for the user."""
+    if mode == EXPRESSION:
+        return "Expression"
+    if mode == WHOLE:
+        return "Only as a whole"
+    if mode == TEXT:
+        return "Also inside words"
+    parts = _parts(word)
+    if not parts:
+        return ""
+    if len(parts) == 1:
+        return "Also inside words"
+    low = parts if case else [part.casefold() for part in parts]
+    joined = "".join(parts if case else (part[:1].upper() + part[1:] for part in low))
+    examples = (joined, "_".join(low), "-".join(parts if case else (p.upper() for p in low)))
+    return "  ".join(dict.fromkeys(text for text in examples if text != word))
 
 
 @lru_cache(maxsize=512)

@@ -530,6 +530,11 @@ QListWidget#entries::item {{ padding: 0; }}
 QListWidget#findings {{ border: 0; background: {C.RAISED}; outline: 0; }}
 QListWidget#findings::item {{ padding-left: 10px; border-bottom: 1px solid {C.LINE}; }}
 QListWidget#findings::item:hover {{ background: {C.HOVER}; }}
+QPushButton#fold {{ background: transparent; border: 0; border-bottom: 1px solid {C.LINE}; border-radius: 0; color: {C.DIM}; font-size: 9pt; text-align: left; padding: 6px 0; }}
+QPushButton#fold:hover {{ color: {C.TEXT}; }}
+QPlainTextEdit#pattern {{ background: transparent; border: 0; border-bottom: 1px solid {C.OUTLINE}; border-radius: 0; padding: 0; }}
+QPlainTextEdit#pattern:hover {{ border-bottom-color: {C.DIM}; }}
+QPlainTextEdit#pattern:focus {{ border-bottom-color: {C.SIGNAL}; }}
 QPlainTextEdit#words {{ background: transparent; border: 1px solid {C.LINE_STRONG}; border-radius: 4px; padding: 4px; }}
 QListWidget#modes {{ border: 0; background: {C.RAISED}; outline: 0; }}
 QListWidget#modes::item {{ padding: 0; }}

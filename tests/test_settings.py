@@ -36,6 +36,8 @@ def settings(qtbot, window, page="General") -> SettingsDialog:
 
 def test_no_descriptions(qtbot, window):
     dialog = settings(qtbot, window)
+    for row in range(dialog.categories.count()):
+        dialog.categories.setCurrentRow(row)
     labels = [label.text() for label in dialog.findChildren(QLabel) if label.text()]
     assert not any("git version" in text for text in labels)
     # headings and field names only
@@ -64,6 +66,7 @@ def test_no_descriptions(qtbot, window):
     assert names == [
         "General",
         "Hotkeys",
+        "Projects",
         "Notifications",
         "Review",
         "Rules",

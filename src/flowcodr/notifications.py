@@ -10,7 +10,7 @@ from pathlib import Path
 from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
-from . import icons, sounds
+from . import desktop, icons, sounds
 from .news import (
     BUILT,
     COMMITS,
@@ -18,7 +18,10 @@ from .news import (
     FAILED,
     FAVORITES,
     FOUND,
+    HIDE,
+    HOLD,
     KIND,
+    MUTE,
     OWN,
     PATCHED,
     PROJECT,
@@ -34,7 +37,7 @@ from .toast import Message, Toasts
 # milliseconds that answers are collected, so that several repositories become one message
 TOGETHER = 1200
 # between two questions at least, and how often held messages are looked at
-PACE, HELD = 1000, 20_000
+PACE, HELD = 1000, 5_000
 SETTING, TIPS, MUTED = "notifications", "news_tips", "muted"
 log = logging.getLogger("flowcodr")
 
@@ -160,14 +163,27 @@ class Notifier(QObject):
     def add(self, item: News):
         if not self.wishes.wants(item.kind) or (item.root and not self.about(item.root)):
             return
-        if item.kind not in REMOTE and self._in_front():
-            # it is on the screen already
+        if self._on_screen(item):
             return
         self._pending.append(item)
         self._soon.start()
 
     def _in_front(self) -> bool:
         return self.host.isActiveWindow() and not self.host.isMinimized()
+
+    def _on_screen(self, item: News) -> bool:
+        """Somebody looks at the page that says the same."""
+        if item.kind in REMOTE or not self._in_front():
+            return False
+        host = self.host
+        if host.shows_patches() and (item.kind == PATCHED or host.overview is not None):
+            return True
+        shown = ""
+        if host.shows_builds():
+            shown = host.build_view.root
+        elif (tab := host.shown_tab()) is not None:
+            shown = tab.target()
+        return bool(shown) and path_key(shown) == path_key(item.root)
 
     def build_finished(self, ticket, report):
         if report.stopped == "cancelled" or (ticket.order and ticket.order.commit):
@@ -198,19 +214,26 @@ class Notifier(QObject):
 
     # showing
 
-    def _quiet_now(self) -> bool:
-        from .desktop import screen_is_taken
+    def _quietness(self) -> str:
+        """How quiet it has to be right now."""
+        wishes, in_front = self.wishes, self._in_front()
+        gaming = not in_front and (desktop.screen_is_taken() or self._is_quiet_program())
+        return wishes.quietness(in_front, gaming, desktop.video_is_playing())
 
-        return self.wishes.quiet and screen_is_taken()
+    def _is_quiet_program(self) -> bool:
+        programs = {name.casefold() for name in self.wishes.programs}
+        return bool(programs) and desktop.front_program().casefold() in programs
 
     def _tell(self):
         if not self._pending:
             self._held.stop()
             return
-        if not self.wishes.front and self._in_front():
+        quietness = self._quietness()
+        if quietness == HIDE:
             self._pending.clear()
+            self._held.stop()
             return
-        if self._quiet_now():
+        if quietness == HOLD:
             # shown after the game, all together
             self._held.start()
             return
@@ -219,7 +242,7 @@ class Notifier(QObject):
         for item in news:
             self._show(item)
         sound = next((s for item in news if (s := self.wishes.sound_of(item.kind)) != "none"), "")
-        if sound:
+        if sound and self.wishes.sound and quietness != MUTE:
             sounds.play(sound, self.wishes.volume, self.wishes.file)
 
     def _name(self, root: str) -> str:
@@ -288,7 +311,8 @@ class Notifier(QObject):
             message = replace(message, note="")
         self.toasts.show(message, (0 if wishes.stays else wishes.seconds) * 1000)
         self.toasts.side = self.wishes.side
-        sounds.play(wishes.sound_of(kind), wishes.volume, wishes.file)
+        if wishes.sound:
+            sounds.play(wishes.sound_of(kind), wishes.volume, wishes.file)
 
     # the notification area
 

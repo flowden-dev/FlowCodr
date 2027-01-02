@@ -259,7 +259,7 @@ def test_the_first_list(qtbot, window):
     page = shown(qtbot, WordPage(window, QLabel))
     qtbot.mouseClick(page.list.empty, LEFT)
     assert page.groups() == (), "without a word it protects nothing"
-    page.words.setPlainText("Blue harbor\n\nBlue harbor\n gull ")
+    page.words.add(["Blue harbor", "", "Blue harbor", " gull "])
     page.owners.setText("Harbor-Works, ada")
     page._edited()
     (group,) = page.groups()
@@ -317,7 +317,7 @@ def test_everything_is_saved_and_used_at_once(qtbot, window, monkeypatch):
         dialog.review.skip.setChecked(True)
         dialog.rules.list.remove()
         dialog.words._add()
-        dialog.words.words.setPlainText("gull")
+        dialog.words.words.add(["gull"])
         dialog.words.on.setChecked(False)
         dialog.done(0)
 

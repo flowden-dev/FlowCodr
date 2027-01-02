@@ -1,5 +1,6 @@
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -386,3 +387,26 @@ def test_what_is_not_kept(engine, team, tmp_path, monkeypatch):
     monkeypatch.setattr("flowcodr.looks.os.replace", full)
     kept.write(look(engine, root))
     assert list((tmp_path / "looks").iterdir()) == []
+
+
+def test_a_commit_takes_one_program(engine, repo, monkeypatch):
+    """Windows needs longer to start Git than Git needs for its answer."""
+    run(repo, "remote", "add", "origin", "https://github.com/harbor/hub.git")
+    commit = look(engine, str(repo)).commits[0]
+    started = []
+    real = engine.git.run
+    monkeypatch.setattr(engine.git, "run", lambda *a, **k: started.append(a) or real(*a, **k))
+    found = details(engine, commit)
+    assert len(started) == 1 and found.files
+    assert found.address == f"https://github.com/harbor/hub/commit/{commit.oid}"
+    # settings that only Git can read
+    with (repo / ".git/config").open("a") as file:
+        file.write("[include]\n\tpath = more\n")
+    assert details(engine, commit).address == found.address and len(started) == 3
+
+
+def test_a_commit_without_its_parent_says_so(engine, repo):
+    run(repo, "commit", "-q", "--allow-empty", "-m", "Second")
+    first = look(engine, str(repo)).commits[1]
+    with pytest.raises(PatchError, match="not on this computer"):
+        details(engine, replace(first, parents=("a" * 40,)))

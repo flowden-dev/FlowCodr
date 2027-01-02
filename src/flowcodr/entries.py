@@ -3,10 +3,13 @@ copied and removed, and the chosen one is changed in the fields below it."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from PySide6.QtCore import QEvent, QRect, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFontMetrics, QKeyEvent, QPainter, QPen
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -22,8 +25,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import icons
+from . import exchange, icons
 from .buildsetup import small_button
+from .exchange import WORDS
 from .theme import C
 
 ROLE_NOTE = Qt.ItemDataRole.UserRole + 1
@@ -31,13 +35,13 @@ ROLE_ICON = Qt.ItemDataRole.UserRole + 2
 ROLE_BAD = Qt.ItemDataRole.UserRole + 3
 
 
-def fields() -> QGridLayout:
+def fields(first: int = 100) -> QGridLayout:
     """Names at the left, their fields in one column, a small button at the right."""
     grid = QGridLayout()
     grid.setContentsMargins(8, 0, 8, 4)
     grid.setHorizontalSpacing(12)
     grid.setVerticalSpacing(8)
-    grid.setColumnMinimumWidth(0, 100)
+    grid.setColumnMinimumWidth(0, first)
     grid.setColumnStretch(1, 1)
     return grid
 
@@ -123,6 +127,7 @@ class EntryList(QWidget):
         self.switches = switches
         self._filling = False
         self.entries: list = []
+        self.changed.connect(lambda: self._edited())
         column = QVBoxLayout(self)
         column.setContentsMargins(8, 0, 8, 0)
         column.setSpacing(4)
@@ -132,9 +137,13 @@ class EntryList(QWidget):
         self.bar.setSpacing(2)
         column.addWidget(self.head)
         # the first step while there is nothing yet
-        self.empty = QPushButton(icons.icon("plus", "signal"), f" Add {single}")
-        self.empty.setAutoDefault(False)
-        column.addWidget(self.empty, 0, Qt.AlignmentFlag.AlignLeft)
+        self.start = QWidget()
+        row = QHBoxLayout(self.start)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(4)
+        self.empty = self._first("plus", f"Add {single}")
+        row.addStretch()
+        column.addWidget(self.start)
         self.list = QListWidget()
         self.list.setObjectName("entries")
         self.list.setAccessibleName(name)
@@ -150,10 +159,44 @@ class EntryList(QWidget):
         self.list.installEventFilter(self)
         self.list.viewport().installEventFilter(self)
         column.addWidget(self.list)
+        # what just happened to the whole list, and the way back
+        self.result = QWidget()
+        row = QHBoxLayout(self.result)
+        row.setContentsMargins(4, 0, 0, 0)
+        row.setSpacing(4)
+        self.result_text = QLabel()
+        self.result_text.setObjectName("dim")
+        self.result_text.setTextFormat(Qt.TextFormat.PlainText)
+        self.undo_button = QPushButton(icons.icon("undo"), " Undo")
+        self.undo_button.setObjectName("batch")
+        self.undo_button.setAutoDefault(False)
+        self.undo_button.clicked.connect(self.undo)
+        row.addWidget(self.result_text)
+        row.addWidget(self.undo_button)
+        row.addStretch()
+        self.result.hide()
+        column.addWidget(self.result)
+        self._back = None
         # how an entry is shown: its name, a quiet word, a sign and whether it is broken
         self.look = lambda entry: (str(entry), "", None, False)
         self.is_on = lambda entry: entry.on
         self.switched = lambda entry, on: entry
+
+    def _first(self, icon_name: str, text: str) -> QPushButton:
+        """A button that is only there while the list is empty."""
+        button = QPushButton(icons.icon(icon_name, "signal"), f" {text}")
+        button.setAutoDefault(False)
+        layout = self.start.layout()
+        layout.insertWidget(layout.count() - 1 if layout.count() else 0, button)
+        return button
+
+    def add_exchange(self, kind: str, places):
+        """Buttons to read and write the list as a file. `places` gives the projects and
+        repositories of this computer."""
+        self._kind, self._places = kind, places
+        self.import_button = self.add_button("file-plus", "Import", self._import)
+        self.export_button = self.add_button("save", "Export", self._export)
+        self._first("file-plus", "Import").clicked.connect(lambda: self._import())
 
     def add_button(self, icon_name: str, tip: str, slot) -> QToolButton:
         button = small_button(icon_name, tip, lambda _=False: slot())
@@ -185,7 +228,7 @@ class EntryList(QWidget):
         self.list.setFixedHeight(rows * _EntryDelegate.HEIGHT + 2)
         self.head.setVisible(bool(self.entries))
         self.list.setVisible(bool(self.entries))
-        self.empty.setVisible(not self.entries)
+        self.start.setVisible(not self.entries)
 
     def _show(self, item, entry):
         name, note, sign, bad = self.look(entry)
@@ -209,6 +252,10 @@ class EntryList(QWidget):
         row = self.row()
         return self.entries[row] if 0 <= row < len(self.entries) else None
 
+    def _edited(self):
+        """What was said is about the list from before."""
+        self.say("")
+
     def _row_chosen(self, row: int):
         if not self._filling:
             self.chosen.emit(row)
@@ -221,6 +268,12 @@ class EntryList(QWidget):
             self._show(self.list.item(row), entry)
             self.changed.emit()
 
+    def renew(self):
+        """Show the chosen entry again, because something outside of it is another one now."""
+        row = self.row()
+        if 0 <= row < len(self.entries):
+            self._show(self.list.item(row), self.entries[row])
+
     def add(self, entry):
         at = self.row() + 1 if self.entries else 0
         self.entries.insert(at, entry)
@@ -230,9 +283,70 @@ class EntryList(QWidget):
     def remove(self):
         row = self.row()
         if 0 <= row < len(self.entries):
+            before, name = tuple(self.entries), self.look(self.entries[row])[0]
             del self.entries[row]
             self._fill(row)
             self.changed.emit()
+            self.say(f"{name} removed", lambda: self.put_back(before))
+
+    # the whole list
+
+    def say(self, text: str, back=None):
+        """What happened, until the list changes again. `back` is for Undo."""
+        self._back = back
+        self.result_text.setText(text)
+        self.undo_button.setVisible(back is not None)
+        self.result.setVisible(bool(text))
+
+    def undo(self):
+        back, self._back = self._back, None
+        if back is not None:
+            self.say("")
+            back()
+
+    def put_back(self, entries: tuple):
+        self.set_entries(entries, self.row())
+        self.changed.emit()
+
+    def _import(self):
+        kinds = "Lists (*.json *.txt);;All files (*)" if self._kind == WORDS else "Rules (*.json)"
+        path, _ = QFileDialog.getOpenFileName(self, "Import", "", kinds)
+        if path:
+            self.read(Path(path))
+
+    def read(self, path: Path):
+        try:
+            fresh, lost = exchange.load(path, self._kind, self._places())
+        except exchange.Unreadable as exc:
+            self.say(str(exc))
+            return
+        before = tuple(self.entries)
+        result = exchange.merged(before, fresh)
+        if result.entries == before:
+            self.say(result.words())
+            return
+        names = [entry.name for entry in fresh]
+        first = next((i for i, e in enumerate(result.entries) if e.name in names), 0)
+        self.set_entries(result.entries, first)
+        self.changed.emit()
+        self.say(result.words(lost), lambda: self.put_back(before))
+
+    def _export(self):
+        name = exchange.NAMES[self._kind].replace(" ", "-")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Export", str(Path.home() / f"flowcodr-{name}.json"), "FlowCodr (*.json)"
+        )
+        if path:
+            self.write(Path(path))
+
+    def write(self, path: Path):
+        try:
+            exchange.save(path, self._kind, self.entries, self._places())
+        except OSError as exc:
+            self.say(f"Not saved: {exc.strerror or exc}")
+            return
+        count = len(exchange.complete(self._kind, self.entries))
+        self.say(f"{count} saved in {path.name}")
 
     def move(self, step: int):
         row = self.row()
@@ -287,6 +401,36 @@ class EntryList(QWidget):
             self.remove()
             return True
         return False
+
+
+class Fold(QWidget):
+    """A part of a page that is closed until somebody needs it. The whole line opens it."""
+
+    def __init__(self, name: str):
+        super().__init__()
+        column = QVBoxLayout(self)
+        column.setContentsMargins(0, 4, 0, 0)
+        column.setSpacing(4)
+        line = QHBoxLayout()
+        line.setContentsMargins(8, 0, 8, 0)
+        self.button = QPushButton(name)
+        self.button.setObjectName("fold")
+        self.button.setAutoDefault(False)
+        self.button.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
+        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button.clicked.connect(lambda: self.open(self.content.isHidden()))
+        line.addWidget(self.button)
+        column.addLayout(line)
+        self.content = QWidget()
+        self.inside = QVBoxLayout(self.content)
+        self.inside.setContentsMargins(0, 0, 0, 0)
+        self.inside.setSpacing(4)
+        column.addWidget(self.content)
+        self.open(False)
+
+    def open(self, wanted: bool):
+        self.content.setVisible(wanted)
+        self.button.setIcon(icons.icon("chevron-down" if wanted else "chevron-right"))
 
 
 class TryField(QLineEdit):

@@ -47,6 +47,10 @@ NO_TESTS = 5
 _OWN_PYTHON = {"PYTHONHOME", "PYTHONPATH", "PYTHONEXECUTABLE", "VIRTUAL_ENV", "__PYVENV_LAUNCHER__"}
 
 
+# what tells CMake with its generators, Cargo and NumPy how many compilers may run at once
+PARALLEL = ("CMAKE_BUILD_PARALLEL_LEVEL", "CARGO_BUILD_JOBS", "NPY_NUM_BUILD_JOBS")
+
+
 class BuildError(PatchError):
     pass
 
@@ -349,7 +353,7 @@ class Builder:
         self.state = State(steps=len(order.modes))
         self.reader = Reader()
         self.allowed = guard.Allowance(0, 1, 0)
-        self.peak = 0
+        self.peak = self._most = 0
         self.copy: Path | None = None
         # the configurations that were built, also the one that failed
         self.done: list[str] = []
@@ -538,10 +542,7 @@ class Builder:
             self._update(jobs=jobs, phase="Building")
             run = self._start(command, folder_of(solution), env)
             self._collect_log(log)
-            # a program that got no more memory may fail with any message
-            full = run.peak >= self.allowed.memory * 0.97 or self.reader.ran_out_of_memory()
-            tight = run.reason == "memory" or (run.code and full)
-            if not tight:
+            if not self._was_too_much(run):
                 break
             if jobs == 1:
                 report.stopped = "memory"
@@ -563,6 +564,18 @@ class Builder:
             # nothing was compiled, so nothing was named
             self.reader.outputs.append(last)
         return self._afterwards(solution, mode, env, self.reader.outputs[before:])
+
+    def _was_too_much(self, run: _Run) -> bool:
+        """Whether a program ended because of the memory. One that got no more of it may fail with
+        any message, and its own words alone only count when it really had a lot."""
+        if run.reason == "memory":
+            return True
+        limit = self.allowed.memory
+        return bool(run.code) and (
+            run.peak >= limit * 0.97
+            or self.reader.ran_out_of_memory()
+            or (run.peak >= limit * 0.5 and buildlog.says_memory(self.reader.lines[-60:]))
+        )
 
     NAME = "MSBuild"
 
@@ -607,7 +620,7 @@ class Builder:
             if testing:
                 reader.problems += dotnet.failures(results) or dotnet.told_failures(reader)
                 reader.told = []
-        if run.reason == "memory":
+        if self._was_too_much(run):
             report.stopped = "memory"
             text = f"{mode} need more than {self.allowed.text} of memory"
             reader.problems.append(Problem("error", text, source="Build guard"))
@@ -665,7 +678,7 @@ class Builder:
         self._update(phase="Running")
         before = self.reader.errors
         run = self._start(command, root, env)
-        if run.reason == "memory":
+        if self._was_too_much(run):
             text = f"{mode} needs more than {self.allowed.text} of memory"
             self.reader.problems.append(Problem("error", text, source="Build guard"))
             return False
@@ -741,12 +754,13 @@ class Builder:
         self.say(text)
 
     def _start(self, command: list[str], folder: Path, env: dict[str, str]) -> _Run:
+        self._most = 0
         container = guard.Container(self.allowed.memory)
         token = cancel.current.get()
         lines: queue.Queue[bytes | None] = queue.Queue()
         try:
             cancel.check()
-            process = container.start(command, folder, env)
+            process = container.start(command, folder, self._moderate(env))
 
             def pump():
                 for line in process.stdout:
@@ -767,7 +781,8 @@ class Builder:
             container.kill()
             thread.join(5)
             self._drain(lines)
-            peak = container.peak()
+            # what the system says, or what was seen here when it does not say anything
+            peak = max(container.peak(), self._most)
             self.peak = max(self.peak, peak)
             cancel.check()
             return _Run(process.returncode, reason, peak)
@@ -776,6 +791,14 @@ class Builder:
         finally:
             container.kill()
             container.close()
+
+    def _moderate(self, env: dict[str, str]) -> dict[str, str]:
+        """Other build tools, such as one that a Python package or an own command starts, run as
+        many compilers as the computer has cores. They get the same limit in their own words,
+        unless the user chose one."""
+        known = {name.casefold() for name in env}
+        usual = {name: str(self.allowed.jobs) for name in PARALLEL if name.casefold() not in known}
+        return env | usual
 
     def _watch(self, container, process, lines) -> str:
         """Read the output and look at the memory until the program ends."""
@@ -796,6 +819,7 @@ class Builder:
                 return ""
             looked = time.monotonic()
             used, memory = container.usage(), guard.memory()
+            self._most = max(self._most, used)
             self.peak = max(self.peak, used)
             self._update(used=used, quiet=int(looked - heard))
             tight = min(memory.free, memory.promise) < self.allowed.floor
@@ -958,7 +982,7 @@ class PythonBuilder(Builder):
             if mode == pythonproject.TESTS:
                 reader.problems += pythonproject.failures(results)
         reader.problems = [self._absolute(p, folder) for p in reader.problems]
-        if run.reason == "memory":
+        if self._was_too_much(run):
             report.stopped = "memory"
             text = f"{mode} need more than {self.allowed.text} of memory"
             reader.problems.append(Problem("error", text, source="Build guard"))

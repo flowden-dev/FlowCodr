@@ -5,13 +5,15 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QPoint
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QLineEdit, QMenu, QVBoxLayout, QWidget
 
 from . import icons
-from .buildsetup import Dropdown
-from .components import Switch
+from .buildsetup import Dropdown, small_button
+from .components import Switch, explained
 from .entries import EntryList, TryField, beside, fields, problem_label
+from .exchange import RULES
+from .patternfield import PatternDialog, PatternEdit, found_in
 from .rules import (
     CPP,
     CSHARP,
@@ -29,7 +31,6 @@ from .rules import (
     WARNING,
     WHERE,
     Rule,
-    tried,
 )
 
 FILES = (("C++", CPP), ("C#", CSHARP), ("Python", PYTHON), ("All code", SOURCE), ("All files", "*"))
@@ -39,6 +40,8 @@ class RulePage(QWidget):
     def __init__(self, window, heading):
         super().__init__()
         self._loading = False
+        # the lines of code in the larger window
+        self._example = ""
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(4)
@@ -55,6 +58,7 @@ class RulePage(QWidget):
         )
         self.remove_button = self.list.add_button("trash", "Remove (Del)", self.list.remove)
         self.list.bar.addStretch()
+        self.list.add_exchange(RULES, window.places)
         self.list.empty.clicked.connect(self._add_menu)
         layout.addWidget(self.list)
         self.form = QWidget()
@@ -65,16 +69,15 @@ class RulePage(QWidget):
         column.addWidget(heading("Rule"))
         grid = fields()
         self.name = QLineEdit()
-        self.pattern = QLineEdit()
-        self.pattern.setObjectName("path")
+        self.pattern = PatternEdit()
+        self.enlarge_button = small_button("fit", "Larger field", lambda _=False: self.enlarge())
         self.kind = self._choice(KINDS, "Kind of pattern")
         self.where = self._choice(WHERE, "Look in")
         self.files = QLineEdit()
         self.files.setObjectName("path")
         self.files.setPlaceholderText("*.cpp; *.h; src/net")
         self.files_button = self._files_button()
-        self.unless = QLineEdit()
-        self.unless.setObjectName("path")
+        self.unless = PatternEdit()
         self.unless.setPlaceholderText("Regular expression")
         self.advice = QLineEdit()
         self.advice.setPlaceholderText("What to do instead")
@@ -86,25 +89,36 @@ class RulePage(QWidget):
         places += [(f"{REPOSITORY}{root}", Path(root).name) for root in window.saved_repos()]
         self.scope = self._choice(places, "Repositories")
         self.sample = TryField("Paste a line of code")
-        for row, (text, field, button) in enumerate(
+        for row, (text, field, button, tip) in enumerate(
             (
-                ("Name", self.name, None),
-                ("Pattern", self.pattern, self.kind),
-                ("Except", self.unless, None),
-                ("Look in", self.where, None),
-                ("Files", self.files, self.files_button),
-                ("Level", self.level, None),
-                ("Advice", self.advice, None),
-                ("Repositories", self.scope, None),
-                ("Try", self.sample, None),
+                ("Name", self.name, None, ""),
+                ("Kind", self.kind, None, ""),
+                ("Pattern", self.pattern, self.enlarge_button, ""),
+                ("Except", self.unless, None, "A line that fits this expression is fine"),
+                ("Look in", self.where, None, ""),
+                ("Files", self.files, self.files_button, ""),
+                ("Level", self.level, None, ""),
+                ("Advice", self.advice, None, "Shown with every line that is found"),
+                ("Repositories", self.scope, None, ""),
+                ("Try", self.sample, None, ""),
             )
         ):
             field.setAccessibleName(text)
-            grid.addWidget(QLabel(text), row, 0)
+            label = QLabel(text)
+            name = explained(label, tip) if tip else label
+            if isinstance(field, PatternEdit):
+                # beside the first line of a field that grows
+                name.setContentsMargins(0, 4, 0, 0)
+                grid.addWidget(name, row, 0, Qt.AlignmentFlag.AlignTop)
+            else:
+                grid.addWidget(name, row, 0)
             if button is None:
                 grid.addWidget(field, row, 1)
             else:
-                grid.addLayout(beside(field, button), row, 1)
+                line = beside(field, button)
+                if isinstance(field, PatternEdit):
+                    line.setAlignment(button, Qt.AlignmentFlag.AlignTop)
+                grid.addLayout(line, row, 1)
         column.addLayout(grid)
         self.problem = problem_label()
         row = QHBoxLayout()
@@ -112,7 +126,9 @@ class RulePage(QWidget):
         row.addWidget(self.problem)
         column.addLayout(row)
         self.case = Switch("Match case")
-        self.new_only = Switch("Only new lines")
+        self.new_only = Switch(
+            "Only new lines", "Otherwise every line of a file that the patch changes"
+        )
         column.addWidget(self.case)
         column.addWidget(self.new_only)
         for field in (self.name, self.pattern, self.files, self.unless, self.advice):
@@ -133,9 +149,19 @@ class RulePage(QWidget):
             box.addItem(text, key)
         return box
 
-    def _files_button(self):
-        from .buildsetup import small_button
+    def enlarge(self):
+        """The pattern in a window of its own, for long ones and to try them with more lines."""
+        rule = self.list.current()
+        if rule is None:
+            return
+        dialog = PatternDialog(self.window(), rule, self._example or self.sample.text())
+        if dialog.exec() == PatternDialog.DialogCode.Accepted:
+            self.list.replace(dialog.rule())
+            self._chosen(self.list.row())
+        self._example = dialog.sample.toPlainText()
+        dialog.deleteLater()
 
+    def _files_button(self):
         return small_button("chevron-down", "Kinds of files", lambda _=False: self._files_menu())
 
     def _files_menu(self):
@@ -244,7 +270,9 @@ class RulePage(QWidget):
         problem = rule.problem() if rule.pattern or rule.kind == EXPRESSION else ""
         self.problem.setText(problem)
         self.problem.setVisible(bool(problem))
-        self.pattern.setPlaceholderText("Regular expression" if rule.kind == EXPRESSION else "Text")
+        expression = rule.kind == EXPRESSION
+        self.pattern.setPlaceholderText("Regular expression" if expression else "Text")
+        self.pattern.colors.use(expression)
         self._try()
 
     def _try(self, *_):
@@ -252,9 +280,7 @@ class RulePage(QWidget):
         if rule is None or not text or rule.problem():
             self.sample.show_result(None)
             return
-        # a line alone is in no function, so there is one around it
-        body = f"void f() {{\n{text}\n}}" if rule.where == "locals" else text
-        found = tried(rule, body)
+        found = found_in(rule, text)
         self.sample.show_result(bool(found), TONES[rule.level], "Fits" if found else "No match")
 
     def rules(self) -> tuple[Rule, ...]:

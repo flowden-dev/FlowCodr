@@ -252,7 +252,15 @@ class ChangeFeed(CodeEditor):
                 if area.top() > bottom:
                     return
                 yield block.blockNumber(), area
-            block = block.next()
+                block = block.next()
+            else:
+                row = self.row_after_hidden(block.blockNumber())
+                block = self.document().findBlockByNumber(row)
+
+    def row_after_hidden(self, row: int) -> int:
+        """Behind the whole file, because a closed one can have thousands of lines."""
+        at = bisect_right(self._heads, row)
+        return self._heads[at] if at < len(self._heads) else self.blockCount()
 
     def paintEvent(self, event):
         if not self._heads:

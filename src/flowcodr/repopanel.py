@@ -55,7 +55,7 @@ class RepoPanel(QWidget):
         menu = QMenu(more)
         menu.aboutToShow.connect(lambda: self.fill_menu(menu))
         more.setMenu(menu)
-        for button in (*self.scopes.buttons, self.search_button):
+        for button in (self.search_button, *self.scopes.buttons):
             # the first buttons of the view would take the focus when it opens
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
             self.header.add_button(button)

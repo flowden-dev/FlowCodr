@@ -320,7 +320,7 @@ def test_the_dialog_of_a_project(qtbot, start, teams, monkeypatch):  # noqa: F81
     dialog.name.setText("Tools")
     assert dialog.save_button.isEnabled()
     dialog.search.setText("bet")
-    assert [item.text(0) for item in dialog._items() if not item.isHidden()] == ["beta"]
+    assert [item.text(0) for item in dialog.list._items() if not item.isHidden()] == ["beta"]
     qtbot.keyClick(dialog.swatches, Qt.Key.Key_Right)
     assert dialog.swatches.color == PALETTE[2]
     swatches: Swatches = dialog.swatches

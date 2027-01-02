@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 
 APP_ID = "FlowCodr.Desktop"
+# what Windows knows about programs that keep the computer or its screen awake
+SYSTEM_EXECUTION_STATE, KEEPS_SCREEN = 16, 2
 
 
 def shorten_waits() -> bool:
@@ -39,6 +41,106 @@ def screen_is_taken() -> bool:
         return False
     # busy, Direct3D in full screen, presentation, quiet time
     return state.value in (2, 3, 4, 6)
+
+
+def _power_flags() -> int:
+    """What programs asked Windows to keep awake."""
+    import ctypes
+
+    state = ctypes.c_ulong()
+    power = ctypes.WinDLL("powrprof").CallNtPowerInformation
+    wrong = power(SYSTEM_EXECUTION_STATE, None, 0, ctypes.byref(state), ctypes.sizeof(state))
+    return 0 if wrong else state.value
+
+
+def video_is_playing() -> bool:
+    """Players and browsers keep the screen awake while a film or a video call goes on, so this
+    is known without looking into them."""
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(_power_flags() & KEEPS_SCREEN)
+    except (AttributeError, OSError):
+        return False
+
+
+def _program_of(window: int) -> str:
+    """The file name of the program a window belongs to."""
+    import ctypes
+    from ctypes import wintypes
+
+    user, kernel = ctypes.windll.user32, ctypes.WinDLL("kernel32")
+    number = wintypes.DWORD()
+    user.GetWindowThreadProcessId(wintypes.HWND(window), ctypes.byref(number))
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    process = kernel.OpenProcess(0x1000, False, number.value) if number.value else None
+    if not process:
+        return ""
+    try:
+        size = wintypes.DWORD(1024)
+        name = ctypes.create_unicode_buffer(size.value)
+        found = kernel.QueryFullProcessImageNameW(
+            wintypes.HANDLE(process), 0, name, ctypes.byref(size)
+        )
+        return name.value.rpartition("\\")[2] if found else ""
+    finally:
+        kernel.CloseHandle(wintypes.HANDLE(process))
+
+
+def front_program() -> str:
+    """The program whose window is in front, such as `game.exe`."""
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+
+    try:
+        ctypes.windll.user32.GetForegroundWindow.restype = ctypes.c_void_p
+        window = ctypes.windll.user32.GetForegroundWindow()
+        return _program_of(window) if window else ""
+    except (AttributeError, OSError):
+        return ""
+
+
+def programs_with_windows() -> list[str]:
+    """Everything that could be in front at the moment, by name."""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes
+
+    user, found, owner = ctypes.windll.user32, {}, wintypes.DWORD()
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def look(window, _):
+        handle = wintypes.HWND(window)
+        user.GetWindowThreadProcessId(handle, ctypes.byref(owner))
+        if owner.value == os.getpid():
+            return True
+        if user.IsWindowVisible(handle) and user.GetWindowTextLengthW(handle):
+            name = _program_of(window)
+            found.setdefault(name.casefold(), name)
+        return True
+
+    try:
+        user.EnumWindows(look, 0)
+    except (AttributeError, OSError):
+        return []
+    shell = {"", "explorer.exe", "textinputhost.exe", "applicationframehost.exe"}
+    return [found[name] for name in sorted(found) if name not in shell]
+
+
+def wants_motion() -> bool:
+    """Windows has a setting for people who do not want anything to slide."""
+    if sys.platform != "win32":
+        return True
+    import ctypes
+
+    wanted = ctypes.c_int(1)
+    try:
+        ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(wanted), 0)
+    except (AttributeError, OSError):
+        return True
+    return bool(wanted.value)
 
 
 def set_app_id() -> None:

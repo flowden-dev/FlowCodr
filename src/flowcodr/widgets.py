@@ -227,10 +227,13 @@ class CodeEditor(QPlainTextEdit):
         dimmed, flags = self.dimmed, self.flags
         veiled: list[QRectF] = []
         flagged: list[tuple[int, object, float, float]] = []
-        # blocks follow each other, so their numbers do too
-        for row in range(block.blockNumber(), len(lines)):
-            if top > bottom or not block.isValid():
-                break
+        row = block.blockNumber()
+        while block.isValid() and row < len(lines) and top <= bottom:
+            if not block.isVisible():
+                # it has no height, but its words still know where they were
+                row = self.row_after_hidden(row)
+                block = self.document().findBlockByNumber(row)
+                continue
             if not colored[row]:
                 self._color(block, row)
             height = self.blockBoundingRect(block).height()
@@ -245,7 +248,7 @@ class CodeEditor(QPlainTextEdit):
                 if emphasis and row not in dimmed:
                     self._paint_words(painter, block.layout(), emphasis, top, height, fill[1])
             top += height
-            block = block.next()
+            row, block = row + 1, block.next()
         painter.end()
         super().paintEvent(event)
         if veiled or flagged:
@@ -257,6 +260,10 @@ class CodeEditor(QPlainTextEdit):
                 for flag in flags[row]:
                     self._paint_wave(painter, layout, flag, top, height)
             painter.end()
+
+    def row_after_hidden(self, row: int) -> int:
+        """Where to look on behind a row that is not shown."""
+        return row + 1
 
     def _paint_wave(self, painter, layout, flag: Flag, top: float, height: float):
         """A wavy line under some characters, as editors mark a problem."""

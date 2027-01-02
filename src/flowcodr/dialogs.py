@@ -42,6 +42,7 @@ from .components import (
     Stepper,
     Switch,
     app_pixmap,
+    explained,
     file_tag,
     icon_label,
     linked_options,
@@ -55,6 +56,7 @@ from .jobs import Job
 from .leaks import AUTHOR, MESSAGE
 from .notifications import SETTING as NOTIFICATIONS
 from .notifypage import NotifyPage
+from .projectsettings import ProjectsPage
 from .reviewpage import ReviewPage
 from .rulepage import RulePage
 from .theme import FONT_SIZES, C, code_family
@@ -65,6 +67,7 @@ COL_PATH, COL_UPDATES, COL_ONLY = range(3)
 PAGES = (
     "General",
     "Hotkeys",
+    "Projects",
     "Notifications",
     "Review",
     "Rules",
@@ -78,16 +81,27 @@ THEMES = (("system", "System"), ("dark", "Dark"), ("light", "Light"))
 OPTION_GROUPS = (
     (
         "Before applying",
-        (("confirm_when_reviewed", "Auto-confirm review"), ("check_secrets", "Secret check")),
+        (
+            (
+                "confirm_when_reviewed",
+                "Auto-confirm review",
+                "The review counts as done when every change was on screen",
+            ),
+            (
+                "check_secrets",
+                "Secret check",
+                "Look for passwords and keys before apply, commit and push",
+            ),
+        ),
     ),
     (
         "After applying",
         (
-            ("commit_after_apply", "Commit"),
-            ("push_after_commit", "Push"),
-            ("close_after_apply", "Close the tab"),
-            ("close_after_all", "Close after Patch all"),
-            ("copy_commit_on_apply", "Copy the commit message to clipboard"),
+            ("commit_after_apply", "Commit", ""),
+            ("push_after_commit", "Push", ""),
+            ("close_after_apply", "Close the tab", ""),
+            ("close_after_all", "Close after Patch all", ""),
+            ("copy_commit_on_apply", "Copy the commit message to clipboard", ""),
         ),
     ),
 )
@@ -188,8 +202,9 @@ class SettingsDialog(QDialog):
         look.addWidget(QLabel("Theme"), 0, 0)
         look.addWidget(self.theme, 0, 1)
         layout.addLayout(look)
-        self.faces = Switch("Profile pictures")
-        self.faces.setToolTip("Of the people behind commits, downloaded from GitHub")
+        self.faces = Switch(
+            "Profile pictures", "Of the people behind commits, downloaded from GitHub"
+        )
         self.faces.setChecked(window.option("profile_pictures"))
         layout.addWidget(self.faces)
         layout.addWidget(_heading("Git"))
@@ -260,33 +275,26 @@ class SettingsDialog(QDialog):
         self.hotkeys = HotkeyPage()
         layout.addWidget(self.hotkeys, 1)
 
-        layout = self._add_page("Notifications", "bell", scrolls=True)
-        self.notifications = NotifyPage(window, _heading)
-        layout.addWidget(self.notifications)
-        layout.addStretch()
-
-        layout = self._add_page("Review", "columns", scrolls=True)
-        self.review = ReviewPage(window, _heading)
-        layout.addWidget(self.review)
-        layout.addStretch()
-
-        layout = self._add_page("Rules", "flag", scrolls=True)
-        self.rules = RulePage(window, _heading)
-        layout.addWidget(self.rules)
-        layout.addStretch()
-
-        layout = self._add_page("Private words", "lock", scrolls=True)
-        self.words = WordPage(window, _heading)
-        layout.addWidget(self.words)
-        layout.addStretch()
+        # made when somebody looks at them, so the window opens at once
+        self._parts: dict[str, QWidget] = {}
+        self._later = {}
+        for name, icon_name, kind in (
+            ("Projects", "disc", ProjectsPage),
+            ("Notifications", "bell", NotifyPage),
+            ("Review", "columns", ReviewPage),
+            ("Rules", "flag", RulePage),
+            ("Private words", "lock", WordPage),
+        ):
+            layout = self._add_page(name, icon_name, scrolls=True)
+            self._later[name] = (layout, kind)
 
         layout = self._add_page("Commit", "commit")
         self.options = {}
         self.report_options = {}
         for title, switches in OPTION_GROUPS:
             layout.addWidget(_heading(title))
-            for key, text in switches:
-                box = Switch(text)
+            for key, text, tip in switches:
+                box = Switch(text, tip)
                 box.setChecked(store.get(key, key in ON_BY_DEFAULT) is True)
                 layout.addWidget(box)
                 self.options[key] = box
@@ -309,8 +317,7 @@ class SettingsDialog(QDialog):
 
         layout = self._add_page("Code-Patcher", "notes")
         for key, text, tip in REPORT_SWITCHES:
-            box = Switch(text)
-            box.setToolTip(tip)
+            box = Switch(text, tip)
             box.setChecked(store.get(key, True) is True)
             layout.addWidget(box)
             self.report_options[key] = box
@@ -348,9 +355,10 @@ class SettingsDialog(QDialog):
         integration.addStretch()
         layout.addLayout(integration)
         layout.addWidget(_heading("FlowCodr"))
-        self.self_update = Switch("Self-update")
+        self.self_update = Switch(
+            "Self-update", "Install FlowCodr again after a patch for its own repository"
+        )
         self.self_update.setChecked(store.get("self_update", True) is not False)
-        self.self_update.setToolTip("Install FlowCodr again after a patch for its own repository")
         layout.addWidget(self.self_update)
         layout.addWidget(_heading("App data"))
         data_row = _fields()
@@ -370,6 +378,36 @@ class SettingsDialog(QDialog):
         self.categories.setCurrentRow(PAGES.index(page) if page in PAGES else 0)
         self._editor_selected()
 
+    def part(self, name: str) -> QWidget:
+        """One of the larger pages."""
+        if name not in self._parts:
+            layout, kind = self._later[name]
+            self._parts[name] = kind(self.window, _heading)
+            layout.addWidget(self._parts[name], name == "Projects")
+            if name != "Projects":
+                layout.addStretch()
+        return self._parts[name]
+
+    @property
+    def projects(self) -> ProjectsPage:
+        return self.part("Projects")
+
+    @property
+    def notifications(self) -> NotifyPage:
+        return self.part("Notifications")
+
+    @property
+    def review(self) -> ReviewPage:
+        return self.part("Review")
+
+    @property
+    def rules(self) -> RulePage:
+        return self.part("Rules")
+
+    @property
+    def words(self) -> WordPage:
+        return self.part("Private words")
+
     def _build_page(self, store):
         layout = self._add_page("Build", "hammer")
         options = self.window.builds.options()
@@ -388,26 +426,34 @@ class SettingsDialog(QDialog):
             ):
                 box.addItem(text, scope)
             box.setCurrentIndex(max(0, box.findData(self.window.builds.scope(step))))
-            box.setToolTip("Each repository can have its own choice under Builds, Setup")
             self.auto[step] = box
-            steps.addWidget(QLabel(name), row, 0)
+            tip = "Each repository can have its own choice under Builds, Setup"
+            steps.addWidget(explained(QLabel(name), tip), row, 0)
             steps.addWidget(box, row, 1)
         layout.addLayout(steps)
-        layout.addWidget(_heading("Build guard"))
+        layout.addWidget(
+            explained(
+                _heading("Build guard"),
+                "Watches every build and test, also those of .NET, Python and own commands",
+            )
+        )
         limits = _fields()
         self.build_memory = Stepper(*guard.SHARES, options.share, "%", "Memory limit")
         self.build_memory.box.setSingleStep(5)
-        self.build_memory.setToolTip("A build ends before it uses more of the memory")
         self.memory_text = _note(name="dim")
         self.build_memory.box.valueChanged.connect(self._show_limit)
         cores = os.cpu_count() or 1
         self.build_jobs = Stepper(0, max(cores, options.jobs), options.jobs, "", "Compilers")
         self.build_jobs.box.setSpecialValueText("Auto")
-        self.build_jobs.setToolTip("Files that are compiled at the same time")
-        limits.addWidget(QLabel("Memory limit"), 0, 0)
+        limits.addWidget(
+            explained(QLabel("Memory limit"), "A build ends before it uses more of the memory"),
+            0,
+            0,
+        )
         limits.addWidget(self.memory_text, 0, 1)
         limits.addWidget(self.build_memory, 0, 2)
-        limits.addWidget(QLabel("Compilers at once"), 1, 0)
+        tip = "Files that are compiled at the same time. Auto looks at the free memory."
+        limits.addWidget(explained(QLabel("Compilers at once"), tip), 1, 0)
         limits.addWidget(self.build_jobs, 1, 2)
         layout.addLayout(limits)
         layout.addWidget(_heading("Programs"))
@@ -418,20 +464,24 @@ class SettingsDialog(QDialog):
         self.build_variables = QLineEdit(store.get("build_variables", "") or "")
         self.build_variables.setObjectName("path")
         self.build_variables.setPlaceholderText("NAME=value; OTHER=value")
-        self.build_variables.setToolTip("Environment variables for every build")
         for row, (name, field) in enumerate(
             (("MSBuild", self.msbuild), ("Variables", self.build_variables))
         ):
             field.setAccessibleName(name)
-            programs.addWidget(QLabel(name), row, 0)
+            label = QLabel(name)
+            tip = "Environment variables for every build" if field is self.build_variables else ""
+            programs.addWidget(explained(label, tip) if tip else label, row, 0)
             programs.addWidget(field, row, 1)
         programs.addWidget(_browse(self._choose_msbuild), 0, 2)
         layout.addLayout(programs)
-        self.catch_crashes = Switch("Crash catcher")
+        self.catch_crashes = Switch(
+            "Crash catcher", "Find the line and the calls when a started program crashes"
+        )
         self.catch_crashes.setChecked(store.get("catch_crashes", True) is not False)
-        self.catch_crashes.setToolTip("Find the line and the calls when a started program crashes")
         layout.addWidget(self.catch_crashes)
-        layout.addWidget(_heading("Test copies"))
+        layout.addWidget(
+            explained(_heading("Test copies"), "Patches are tested here before they are applied")
+        )
         copies = _fields()
         self.test_copies = QLineEdit(store.get("test_copies", "") or "")
         self.test_copies.setObjectName("path")
@@ -528,6 +578,8 @@ class SettingsDialog(QDialog):
     def _show_page(self, index: int):
         if PAGES[index] == "Hotkeys":
             self.hotkeys.build()
+        elif PAGES[index] in self._later:
+            self.part(PAGES[index])
         self.pages.setCurrentIndex(index)
 
     def _add_page(self, name: str, icon_name: str, scrolls: bool = False) -> QVBoxLayout:
@@ -627,7 +679,14 @@ class SettingsDialog(QDialog):
         self.editor_problem.setVisible(bool(problem))
 
     def done(self, result):
-        self.words.close_jobs()
+        # a field that is still open takes what was typed in it
+        if (focused := self.focusWidget()) is not None:
+            focused.clearFocus()
+        if "Projects" in self._parts:
+            self.projects.finish()
+        if "Private words" in self._parts:
+            self.words.words.add_typed()
+            self.words.close_jobs()
         job, self._space_job = self._space_job, None
         if job is not None:
             job.token.cancel()
@@ -636,6 +695,28 @@ class SettingsDialog(QDialog):
 
     def _chosen_kinds(self) -> list[str]:
         return [kind for kind, box in self.menu_kinds.items() if box.isChecked()]
+
+    def _part_values(self) -> dict:
+        """Of a page that nobody opened the values stay as they are."""
+        window, opened = self.window, self._parts
+        wishes, order, moves = window.notifier.wishes, window.review_order, window.moved_code
+        rules, groups, checks = window.own_rules, window.private_words, window.option("check_words")
+        if "Notifications" in opened:
+            wishes = self.notifications.wishes()
+        if "Review" in opened:
+            order, moves = self.review.order(), self.review.moves()
+        if "Rules" in opened:
+            rules = self.rules.rules()
+        if "Private words" in opened:
+            groups, checks = self.words.groups(), self.words.on.isChecked()
+        return {
+            NOTIFICATIONS: wishes.dump(),
+            "review_order": order.dump(),
+            "moved_code": moves.dump(),
+            "own_rules": [rule.dump() for rule in rules],
+            "check_words": checks,
+            "private_words": [group.dump() for group in groups],
+        }
 
     def values(self) -> dict:
         paths = {
@@ -664,12 +745,7 @@ class SettingsDialog(QDialog):
             "menu_kinds": self._chosen_kinds(),
             "ignored_secrets": self._ignored,
             "hotkeys": dict(self.hotkeys.chosen),
-            NOTIFICATIONS: self.notifications.wishes().dump(),
-            "review_order": self.review.order().dump(),
-            "moved_code": self.review.moves().dump(),
-            "own_rules": [rule.dump() for rule in self.rules.rules()],
-            "check_words": self.words.on.isChecked(),
-            "private_words": [group.dump() for group in self.words.groups()],
+            **self._part_values(),
             **{key: box.isChecked() for key, box in self.options.items()},
             **{key: box.isChecked() for key, box in self.report_options.items()},
         }

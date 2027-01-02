@@ -8,7 +8,7 @@ from dataclasses import replace
 from functools import partial
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QPoint, QRect, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Signal
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox
 
 from . import icons
@@ -512,16 +512,18 @@ class CodeTools(QObject):
             self.ask_remark()
             return
         popup = RemarksPopup(self.tab, self.remarks, self.form())
-        popup.picked.connect(self._go_to_remark)
-        popup.deleted.connect(lambda i: self._remove(self.remarks[i]))
+        # the list may be another one by the time of a late click
+        listed = tuple(self.remarks)
+        popup.picked.connect(lambda i: self._go_to_remark(listed[i]))
+        popup.deleted.connect(lambda i: listed[i] in self.remarks and self._remove(listed[i]))
         popup.copy_requested.connect(self.copy_remarks)
         popup.form_chosen.connect(self.tab.host.set_annotation_format)
-        popup.clear_requested.connect(self._clear)
+        # the question waits until the click is over and the popup is gone
+        popup.clear_requested.connect(lambda: QTimer.singleShot(0, self.tab, self._clear))
         self._list_popup = popup
         popup.open_at(QRect(button.mapToGlobal(QPoint(0, 0)), button.size()))
 
-    def _go_to_remark(self, index: int):
-        remark = self.remarks[index]
+    def _go_to_remark(self, remark: Remark):
         self.tab.show_line(
             remark.path, remark.line, remark.after, then=partial(self.point_out, remark)
         )

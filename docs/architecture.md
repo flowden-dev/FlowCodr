@@ -22,8 +22,8 @@ flowchart LR
 | `preview` | Patches that do not fit: whole files from the bundle, the history or the working files |
 | `symbols`, `lookup`, `glance` | Scopes, declarations and references without a compiler |
 | `pictures`, `leaks` | Pictures and PDF pages as pixels, secrets in new lines |
-| `words`, `protection` | Private words, and everything that is looked for before something gets out |
-| `changed`, `triage`, `moved`, `rules`, `study` | One file of a patch for these checks, its section and its risk, code that only moved, the rules of the user, all of it for a whole patch |
+| `words`, `protection`, `exchange` | Private words, everything that is looked for before something gets out, rules and words as files |
+| `changed`, `triage`, `moved`, `rules`, `study` | One file of a patch for these checks, its section and why it is important, code that only moved, the rules of the user, all of it for a whole patch |
 | `cleanup`, `edits` | Removing new comments, changing the result of a patch |
 | `toolchain`, `dotnet`, `solution`, `vcxproj`, `csproj`, `catalog` | Visual Studio installations, the .NET SDK, `.sln` and `.slnx`, reading and changing projects, every project setting |
 | `testcopy` | The copy of a repository that a patch is compiled in |
@@ -49,7 +49,8 @@ flowchart LR
 | `window`, `dialogs`, `hotkeypage`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
 | `launcher`, `runs`, `investigator`, `investigatorpage` | Started programs and their crashes, the search for the commit that broke something |
 | `news`, `sounds`, `notifications`, `toast`, `notifypage` | What is new, how it sounds, when it is told, its window, its settings |
-| `patchfiles`, `reviewstudy`, `reviewpage`, `rulepage`, `wordpage`, `entries` | The file list with its sections, the results of `study` in the review, their settings |
+| `patchfiles`, `reviewstudy`, `reviewpage` | The file list with its sections, the results of `study` in the review, their settings |
+| `rulepage`, `wordpage`, `projectsettings`, `entries`, `patternfield`, `phraselist` | Settings with lists: rules, private words, projects, and the parts they share |
 | `colorpicker`, `commandrows`, `selfupdate` | Any color, the commands of a repository, the setup after a patch for this repository |
 
 The rows up to `storage` import no Qt widgets, and neither do `search`, `glide`, `news`, `sounds` and the row with `cancel`.

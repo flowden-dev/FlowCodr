@@ -313,6 +313,8 @@ def test_functions_of_windows_do_nothing_elsewhere(qtbot):
     desktop.style_title_bar(widget, "#000000", "#000000", "#ffffff")
     desktop.set_app_id()
     assert desktop.shorten_waits() is desktop.screen_is_taken() is False
+    assert desktop.video_is_playing() is False and desktop.wants_motion()
+    assert desktop.front_program() == "" and desktop.programs_with_windows() == []
     assert desktop._registry(("Software",)) == [] == desktop._uninstall_entries("x")
 
 
