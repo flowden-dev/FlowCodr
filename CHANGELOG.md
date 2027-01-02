@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.5.0 (2027-01-01)
+
+### Added
+
+- **Notifications** in a corner of the screen when something happens in a repository: new commits, branches and tags, builds, crashed programs, the Investigator and **Patch all**. Every kind has its own switch and sound. The new settings page also has the volume, a sound file of your own, the corner, how long a message stays, and which repositories count. On request FlowCodr keeps running beside the clock when the window is closed
+- **Try** (<kbd>F10</kbd>) compiles a patch in a copy and starts the program from there, before anything is applied
+- **Sections** in the file list of a patch. Risky files come first, such as those with a removed check, a changed struct or SQL. Code, interface, tests, settings, docs and the rest follow, each under a line with its name. Sections of your own are possible
+- Code that a patch only moved is dimmed
+- **Rules** for your style, for example no semicolon in a C++ comment. A line that breaks one is marked in the review, and <kbd>F9</kbd> goes to the next. All of them become annotations with one click
+- **Private words** that must not get into a repository, for example the name of an unreleased project in a public one. They are searched together with the secret check, in code, file names, commit messages and author names. Similar spellings are found too
+- **Investigator** in **Builds** compiles older commits in a copy until it knows which one broke something. For a fault that only you can see, it starts the program of each commit and asks
+- **Crash catcher**: when a started program crashes, you get the reason, the function, the line and the calls that led there, ready for Claude
+- **New** in **Problems** shows only the warnings that a patch brought, **All** every one
+- **.NET**: solutions with C#, F# and Visual Basic are built with Visual Studio or the .NET SDK and tested with `dotnet test`. Their settings are edited like those of C++ projects
+- Commands of your own for a repository. They run like a build step, also before a patch is applied
+- **Self-update**: after a patch for its own repository, FlowCodr closes, runs the setup and opens again. A countdown lets you stop it
+- A project can have any color. The picker takes RGB, HSV, a hex code, or a color from the screen
+- A right-click in the history has its actions
+
+### Changed
+
+- The button that started a build, a test or a program turns into **Stop** while it runs
+- A commit shows its message and its files. A click on a name opens the changed lines below it, in a frame of their own. The code that was always there is gone
+- The suggested colors for projects are easy to tell apart
+- New icon for **Open in browser**
+- Many repositories cost much less work. Windows reports which ones changed, so only those are read again. GitHub and other HTTPS servers are asked over one open connection, without starting Git. The commits are kept between two starts
+- The names of records, local functions, `foreach` and `out` variables in C# are found by the lookup
+- A running build says whether it is a test, a try or the work of the Investigator
+
+### Fixed
+
+- Folders that were dropped during another search were ignored
+- The note about patches that could not be opened was replaced at once by the next message
+- A file that was deleted and not committed was shown as empty
+- Damaged settings could stop FlowCodr from starting. They fall back to their defaults
+- A project that was changed in Visual Studio to use files outside of its repository was still tested in a copy
+
 ## 2.4.2 (2026-12-31)
 
 ### Added

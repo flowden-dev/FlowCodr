@@ -6,8 +6,9 @@ import pytest
 from conftest import run
 from test_commit import applied, make_patch
 
-from flowcodr.leaks import Added, added_lines, in_added, in_diff, in_patch, masked
+from flowcodr.leaks import Added, added_lines, in_added, in_patch, masked
 from flowcodr.patch import Patch
+from flowcodr.protection import Protection
 
 # put together here, so that no scanner takes this file for a leak
 ALPHABET = "aB3dE5gH7jK9mN2pQ4rS6tU8vW1xY0zC"
@@ -131,7 +132,7 @@ def test_removed_and_unchanged_secrets_do_not_count(repo):
     (repo / "old.py").write_text(f'KEEP = "{GITHUB}"\nx = 2\n')
     raw = run(repo, "diff", "--binary")
     assert in_patch(Patch.parse(raw)) == ()
-    assert in_diff(run(repo, "diff", "-U0")) == ()
+    assert in_added(added_lines(run(repo, "diff", "-U0"))) == ()
 
 
 def test_commit_and_push_are_searched_with_their_history(engine, repo, tmp_path):
@@ -167,7 +168,7 @@ def test_commit_and_push_are_searched_with_their_history(engine, repo, tmp_path)
     assert {leak.path for leak in leaks} == {"hello.cpp", "new.py", "commit message"}
     assert all(leak.commit for leak in leaks)
     marks = {leak.mark for leak in leaks}
-    assert engine.leaks_in_push(repo, branch, marks)[1] == ()
+    assert engine.leaks_in_push(repo, branch, Protection(ignored=frozenset(marks)))[1] == ()
     run(repo, "push", "-q")
     assert engine.leaks_in_push(repo, branch)[1] == ()
 

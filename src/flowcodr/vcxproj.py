@@ -12,7 +12,7 @@ from pathlib import Path
 from xml.parsers import expat
 from xml.sax.saxutils import escape
 
-from .catalog import PROPERTIES, SETTINGS, Setting
+from .catalog import CATALOG, PROPERTIES, SETTINGS, Setting
 from .patch import PatchError
 from .solution import Mode, platform_key
 
@@ -87,6 +87,9 @@ def _covers(scope: tuple[str | None, str | None] | None, mode: Mode) -> bool:
 
 class ProjectFile:
     """The content of a project file. A change returns a new object and writes nothing."""
+
+    # what the page of the settings shows
+    catalog, settings = CATALOG, SETTINGS
 
     def __init__(self, data: bytes, name: str = "project"):
         self.data, self.name = data, name
@@ -205,7 +208,7 @@ class ProjectFile:
 
         def note(name: str, place: str):
             known = (f"{p}/{name}" for p in (PROPERTIES if place in PROPERTIES else (place,)))
-            if not any(key in SETTINGS for key in known) and name not in _IDENTITY:
+            if not any(key in self.settings for key in known) and name not in _IDENTITY:
                 setting = Setting(name, name, place)
                 found.setdefault(setting.key, setting)
 
@@ -266,6 +269,22 @@ class ProjectFile:
         return size
 
     # changing
+
+    def changed_for(
+        self, setting: Setting, modes: tuple[Mode, ...], text: str | None
+    ) -> ProjectFile:
+        """The same value for several modes."""
+        file = self
+        for mode in modes:
+            file = file.changed(setting, mode, text)
+        return file
+
+    def restored(self, setting: Setting, modes: tuple[Mode, ...], before: ProjectFile):
+        """The setting as another state of the file has it."""
+        file = self
+        for mode in modes:
+            file = file.changed(setting, mode, before.own_text(setting, mode))
+        return file
 
     def changed(self, setting: Setting, mode: Mode, text: str | None) -> ProjectFile:
         """With another value for one mode, or without its own value when `text` is None."""

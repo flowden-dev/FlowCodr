@@ -4,6 +4,7 @@ import json
 import threading
 import time
 import zipfile
+from datetime import date, timedelta
 
 import pytest
 from conftest import run
@@ -15,6 +16,7 @@ from test_ui import make_window, ready
 
 from flowcodr.components import ROLE_INFO, FileRow
 from flowcodr.history import SEARCHED, HistoryView, fate
+from flowcodr.projects import Scope
 from flowcodr.storage import HistoryEntry, Store
 
 
@@ -277,3 +279,112 @@ def test_the_last_patch_from_the_history_leads_back_too(qtbot, window):
         assert window.shows_patches()
         leave()
         assert window.shows_history() and window.isVisible() and not window.tab_count()
+
+
+def menu_of(dialog, menus, row: int = 0):
+    item = lines(dialog)[row]
+    dialog._menu(dialog.list.visualItemRect(item).center())
+    return {action.text().split("\t")[0]: action for action in menus[-1].actions() if action.text()}
+
+
+def test_the_menu_of_an_entry(qtbot, window, repo, menus, monkeypatch):
+    opened = menus("history", "repomenu", "scopes")
+    revealed = []
+    monkeypatch.setattr("flowcodr.history.reveal", revealed.append)
+    window.projects.create("Harbor")
+    applied(qtbot, window, window.current_tab())
+    dialog = open_history(qtbot, window)
+    found = menu_of(dialog, opened)
+    assert list(found)[:5] == ["Open", "Undo", "Copy commit ID", "Copy name", "Show recovery copy"]
+    assert found["Undo"].isEnabled() and not found["Copy commit ID"].isEnabled()
+    found["Copy name"].trigger()
+    assert QApplication.clipboard().text() == "sample.patch"
+    found["Show recovery copy"].trigger()
+    assert revealed and revealed[0].suffix == ".zip"
+    found["Add to favorites"].trigger()
+    assert window.projects.is_favorite(str(repo))
+    found["Undo"].trigger()
+    qtbot.waitUntil(lambda: window.idle() and not dialog.busy(), timeout=10000)
+    assert run(repo, "status", "--porcelain") == b"" and dialog.current().undone
+    found = menu_of(dialog, opened)
+    assert not found["Undo"].isEnabled()
+    found["Show in Repositories"].trigger()
+    assert window.shows_repos() and window.repo_view.chosen == [str(repo)]
+
+
+def test_the_menu_of_a_repository_that_is_gone(qtbot, window, tmp_path, menus):
+    """The entry stays, and everything that needs the folder is switched off."""
+    opened = menus("history", "repomenu", "scopes")
+    window.store.add_history(
+        HistoryEntry(time.time(), "a.patch", str(tmp_path / "gone"), commit_id="a" * 40)
+    )
+    dialog = open_history(qtbot, window)
+    found = menu_of(dialog, opened)
+    for text in ("Open", "Undo", "Show in Repositories", "Open folder", "Show recovery copy"):
+        assert not found[text].isEnabled(), text
+    assert "Add to favorites" not in found
+    found["Copy commit ID"].trigger()
+    assert QApplication.clipboard().text() == "a" * 40
+    # the line of a day has no menu
+    count = len(opened)
+    head = dialog.list.visualItemRect(dialog.list.topLevelItem(0))
+    dialog._menu(head.center())
+    assert len(opened) == count
+
+
+def test_only_the_patches_of_one_repository(qtbot, window, tmp_path, repo):
+    store = window.store
+    for name in ("alpha", "beta", "alpha"):
+        store.add_history(HistoryEntry(time.time(), f"{name}.patch", str(tmp_path / name)))
+    dialog = open_history(qtbot, window)
+    window.show_history_of(str(tmp_path / "alpha"))
+    qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
+    assert [item.text(1) for item in lines(dialog)] == ["alpha.patch"] * 2
+    window.projects.show(Scope(favorites=True))
+    dialog.search.clear()
+    qtbot.waitUntil(lambda: lines(dialog) == [], timeout=10000)
+    assert dialog.title.text() == "No match"
+
+
+def test_problems_are_named(qtbot, window, tmp_path, monkeypatch):
+    backup = tmp_path / "broken.zip"
+    backup.write_bytes(b"no archive")
+    window.store.add_history(
+        HistoryEntry(time.time(), "a.patch", str(tmp_path), backup=str(backup), files=("x",))
+    )
+    dialog = open_history(qtbot, window)
+    assert [row.path for row in dialog.files.rows] == ["x"]
+    dialog._open()
+    assert dialog.status.tone == "error" and window.tab_count() == 1
+    dialog._undo()
+    qtbot.waitUntil(lambda: window.idle() and not dialog.busy(), timeout=10000)
+    assert dialog.status.tone == "error"
+    monkeypatch.setattr(Store, "history", lambda self: 1 / 0)
+    dialog.load()
+    qtbot.waitUntil(lambda: not dialog.busy(), timeout=10000)
+    assert dialog.status.label.text() == "History not readable"
+
+
+def test_the_lines_move_on_at_midnight(qtbot, window, monkeypatch):
+    add(window.store, 1)
+    dialog = open_history(qtbot, window)
+    assert days(dialog) == ["Today"]
+
+    class Tomorrow(date):
+        @classmethod
+        def today(cls):
+            return date.today() + timedelta(days=1)
+
+    monkeypatch.setattr("flowcodr.history.date", Tomorrow)
+    dialog._tick()
+    assert days(dialog) == ["Yesterday"]
+
+
+def test_an_undo_in_the_status_bar(qtbot, window):
+    """The history shares the projects, so a deleted one comes back from here too."""
+    dialog = open_history(qtbot, window)
+    asked = []
+    dialog.offer_undo("Harbor deleted", lambda: asked.append(1))
+    assert dialog.status.label.text() == "Harbor deleted"
+    dialog.status.action.click()
+    assert asked == [1] and dialog.status.label.text() == "Ready"

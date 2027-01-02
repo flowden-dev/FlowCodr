@@ -4,6 +4,8 @@
 
 Close FlowCodr and run `Setup-Windows.cmd`. It needs no administrator rights. Settings, repositories and history stay, also when you come from Patch2Repo.
 
+When you apply patches to your own copy of this repository, FlowCodr does this by itself: it closes, runs the setup and opens again. **Settings**, **System**, **Self-update** switches that off.
+
 ## Set it up once
 
 ### Repositories
@@ -18,11 +20,19 @@ Open **Settings → Commit** and choose what follows an apply. Everything that w
 
 ### Builds
 
-Open **Builds** at the bottom left. Every repository with a Visual Studio solution is listed with its release build. Choose another configuration beside **Build** if you need one, then click it.
+Open **Builds** at the bottom left. Every repository with a Visual Studio solution or a .NET project is listed with its release build. Choose another configuration beside **Build** if you need one, then click it.
 
 ![The setup of a build](images/build-setup.png)
 
 Patches for these repositories are compiled before they are applied, and the real folder is built afterwards. **Setup** changes both for one repository, **Settings**, **Build** for all.
+
+### Notifications
+
+FlowCodr tells you in a corner of the screen when somebody pushes or a build fails. **Settings**, **Notifications** decides what is worth a message, how it sounds and how long it stays. Switch on **Keep running when closed** to hear of it without the window.
+
+### Your own checks
+
+Two pages of the settings are worth a look before the first patch. **Rules** marks code that is not written the way you like it. **Private words** stops names that must not get into a public repository.
 
 ## Stay up to date
 
@@ -44,6 +54,7 @@ In a hurry, click the yellow **Patch all** and press <kbd>Enter</kbd>. Every ope
 
 | What you see | What to do |
 | --- | --- |
+| A new interface | Click **Try** to start the program from the copy before you apply |
 | Test failed | Click **Copy for Claude** and paste the message into your chat. **Apply anyway** skips the test |
 | The patch does not fit | Click **Copy for Claude**, or **Update** if your branch is behind its server |
 | No repository fits | Add the right one, or apply an earlier part of the change first |
@@ -65,6 +76,8 @@ In a hurry, click the yellow **Patch all** and press <kbd>Enter</kbd>. Every ope
 | <kbd>F4</kbd> | Apply, commit and push this patch |
 | <kbd>F5</kbd> <kbd>F6</kbd> | Previous and next change |
 | <kbd>F7</kbd> <kbd>F8</kbd> | Previous and next file |
+| <kbd>F9</kbd> | Next line that breaks a rule |
+| <kbd>F10</kbd> | Try the patch, or start the program |
 | <kbd>Ctrl</kbd>+<kbd>&lt;</kbd> | Annotate. <kbd>Ctrl</kbd>+<kbd>`</kbd> on American keyboards |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>C</kbd> | Copy the annotations |
 | <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>B</kbd> | Test the patch, or build |

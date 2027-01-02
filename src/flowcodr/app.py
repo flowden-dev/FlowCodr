@@ -252,10 +252,13 @@ def main(argv=None) -> int:
                 if window.idle() and shown and helpers.up():
                     window.close()
 
-            QTimer.singleShot(15000, lambda: app.exit(1))
-
             timer.timeout.connect(finish_smoke)
             timer.start(100)
+            limit = QTimer(window)
+            limit.setSingleShot(True)
+            limit.timeout.connect(lambda: app.exit(1))
+            limit.start(15000)
+            app.aboutToQuit.connect(limit.stop)
         return app.exec()
     except Exception as exc:
         if args.smoke_test:

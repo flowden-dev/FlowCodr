@@ -26,8 +26,9 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import builder, icons, pythonproject, testcopy
-from .buildmodel import LATER, TEST, Setup
+from . import builder, dotnet, icons, pythonproject, testcopy
+from .buildmodel import LATER, NO_PROJECT, TEST, Setup
+from .commandrows import CommandRows
 from .components import IconLabel
 from .patch import PatchError
 from .solution import Mode, Solution
@@ -81,6 +82,7 @@ class Facts:
     solution: Solution | None = None
     studios: tuple[Studio, ...] = ()
     studio: Studio | None = None
+    sdk: dotnet.Sdk | None = None
     toolsets: tuple[str, ...] = ()
     pythons: tuple[str, ...] = ()
     outside: str = ""
@@ -103,35 +105,47 @@ def look_at(root: Path, setup: Setup, options) -> Facts:
     names = _part("Solutions", lambda: builder.solutions(root), [])
     if setup.solution and setup.solution not in names:
         names.insert(0, setup.solution)
+    if setup.commands and NO_PROJECT not in names:
+        names.append(NO_PROJECT)
     if not names:
         return Facts(problem="Nothing to build")
     path = root / (setup.solution or names[0])
     try:
-        solution = builder.open_solution(path)
+        solution = builder.open_solution(path, setup)
     except PatchError as exc:
         return Facts(tuple(names), problem=str(exc))
     if pythonproject.is_python(path.name):
         return _look_at_python(root, setup, tuple(names), solution)
+    if path == root:
+        return Facts(tuple(names), solution, problem=_missing(setup, solution))
     studios = _part("Visual Studio", installed, ())
+    sdk = _part(".NET SDK", dotnet.find, None) if solution.managed else None
     problem, studio, needed = "", None, set()
     modes = [m for m in (solution.find_mode(key) for key in setup.modes) if m]
-    try:
-        needed = builder.needed_toolsets(solution, modes or solution.usable[:1])
-        studio, problem = builder.studio_for(solution, modes, setup, options)
-    except ToolError as exc:
-        problem = str(exc)
-    gone = [str(Mode.parse(key)) for key in setup.modes if solution.find_mode(key) is None]
-    if gone and not problem:
-        problem = f"{', '.join(gone)} is not in {path.name} any more"
+    if not (solution.managed and builder.uses_dotnet(setup, solution)):
+        try:
+            needed = builder.needed_toolsets(solution, modes or solution.usable[:1])
+            studio, problem = builder.studio_for(solution, modes, setup, options)
+        except ToolError as exc:
+            problem = str(exc)
+    elif sdk is None:
+        problem = "The .NET SDK is not installed"
     return Facts(
         solutions=tuple(names),
         solution=solution,
         studios=studios,
         studio=studio,
+        sdk=sdk,
         toolsets=tuple(sorted(needed)),
         outside=_part("Paths", lambda: testcopy.leads_outside(root, solution), ""),
-        problem=problem,
+        problem=problem or _missing(setup, solution),
     )
+
+
+def _missing(setup: Setup, solution: Solution) -> str:
+    """A chosen configuration that is not there any more."""
+    gone = [str(Mode.parse(key)) for key in setup.modes if solution.find_mode(key) is None]
+    return f"{', '.join(gone)} is not in {solution.path.name} any more" if gone else ""
 
 
 def _look_at_python(root: Path, setup: Setup, names, solution: Solution) -> Facts:
@@ -389,6 +403,8 @@ class SetupPage(QScrollArea):
         column.addWidget(self.note)
         self._add_programs(column)
         self._add_steps(column)
+        self._add_start(column)
+        self._add_commands(column)
         self._add_more(column)
         column.addStretch()
         page.setMaximumWidth(780)
@@ -435,6 +451,32 @@ class SetupPage(QScrollArea):
         self.quick_later = Step(self, grid, 1, "Build after applying", LATER, True)
         self.steps = (self.test, self.later, self.quick_test, self.quick_later)
 
+    def _add_commands(self, column):
+        title = QHBoxLayout()
+        title.setSpacing(4)
+        name = heading("Commands")
+        name.setContentsMargins(8, 10, 0, 0)
+        title.addWidget(name)
+        info = IconLabel("info", "dim", 14)
+        info.setToolTip("Programs that can be chosen like a configuration")
+        title.addWidget(info, 0, Qt.AlignmentFlag.AlignBottom)
+        title.addStretch()
+        column.addLayout(title)
+        self.commands = CommandRows()
+        self.commands.edited.connect(self._commands_edited)
+        column.addWidget(self.commands)
+
+    def _add_start(self, column):
+        column.addWidget(heading("Start"))
+        grid = self._grid(column)
+        self.start = self._text_field("Start", "Automatic", "start")
+        self.start.setToolTip("{output}  {folder}  {repository}")
+        self._row(grid, 0, "Program", self.start)
+        self.start_in = self._text_field("Start in", "Folder of the program", "start_in")
+        self._row(grid, 1, "Folder", self.start_in)
+        self.crashes = self._dropdown(grid, 2, "Crash catcher")
+        self.crashes.activated.connect(lambda *_: self.edit(crashes=self.crashes.currentData()))
+
     def _add_more(self, column):
         self.end_heading = heading("After the build")
         column.addWidget(self.end_heading)
@@ -448,7 +490,11 @@ class SetupPage(QScrollArea):
         self.options_heading = heading("MSBuild")
         column.addWidget(self.options_heading)
         self.arguments = self._text_field("Options", "-p:Name=Value", "arguments")
-        self._row(self._grid(column), 0, "Options", self.arguments)
+        self.options_row = QWidget()
+        inside = QVBoxLayout(self.options_row)
+        inside.setContentsMargins(0, 0, 0, 0)
+        self._row(self._grid(inside), 0, "Options", self.arguments)
+        column.addWidget(self.options_row)
 
     def _text_field(self, name: str, hint: str, field: str) -> QLineEdit:
         line = QLineEdit()
@@ -487,30 +533,59 @@ class SetupPage(QScrollArea):
         self.root, self.setup, self.facts = root, setup, facts
         python = setup.python
         self.solution.clear()
-        self.solution.addItems(facts.solutions)
-        self.solution.setCurrentIndex(max(0, self.solution.findText(setup.solution)))
+        for name in facts.solutions:
+            self.solution.addItem("Commands only" if name == NO_PROJECT else name, name)
+        self.solution.setCurrentIndex(max(0, self.solution.findData(setup.solution)))
         self.solution.setEnabled(len(facts.solutions) > 1)
         self.solution_label.setText("Project" if python else "Solution")
-        self.studio_label.setText("Python" if python else "Visual Studio")
+        managed = bool(facts.solution and facts.solution.managed)
+        self.studio_label.setText(
+            "Python" if python else "Built with" if managed else "Visual Studio"
+        )
+        own = setup.solution == NO_PROJECT
         for widget in (self.toolset, self.toolset_label):
-            widget.setVisible(not python)
+            widget.setVisible(bool(facts.solution and facts.solution.native))
+        for widget in (self.studio, self.studio_label, self.options_heading, self.options_row):
+            widget.setVisible(not own)
         if python:
             self._fill_pythons()
         else:
             self._fill_studios()
             self._fill_toolsets()
         self._fill_steps()
-        self.button_heading.setText("Run button" if python else "Build button")
-        self.end_heading.setText("After the run" if python else "After the build")
+        self.commands.show_setup(setup)
+        usual = self.builds.host.store.get("catch_crashes", True) is not False
+        self.crashes.clear()
+        self.crashes.addItem(f"As in Settings ({'on' if usual else 'off'})", "")
+        self.crashes.addItem("On", "on")
+        self.crashes.addItem("Off", "off")
+        self.crashes.setCurrentIndex(max(0, self.crashes.findData(setup.crashes)))
+        runs = python or own
+        self.button_heading.setText("Run button" if runs else "Build button")
+        self.end_heading.setText("After the run" if runs else "After the build")
         for step in (self.later, self.quick_later):
-            step.label.setText("Run after applying" if python else "Build after applying")
+            step.label.setText("Run after applying" if runs else "Build after applying")
         self.after.setPlaceholderText(
             '"C:\\Tools\\copy.exe" "{repository}"' if python else '"C:\\Tools\\sign.exe" "{output}"'
         )
-        self.options_heading.setText("pytest" if python else "MSBuild")
-        self.arguments.setPlaceholderText("-x -k name" if python else "-p:Name=Value")
+        dotnet_builds = managed and builder.uses_dotnet(setup, facts.solution)
+        self.options_heading.setText(
+            "pytest" if python else "dotnet" if dotnet_builds else "MSBuild"
+        )
+        self.arguments.setPlaceholderText(
+            "-x -k name"
+            if python
+            else "-p:Name=Value --filter Name~Login"
+            if dotnet_builds
+            else "-p:Name=Value"
+        )
         # what is being typed stays
-        for field, text in ((self.after, setup.after), (self.arguments, setup.arguments)):
+        for field, text in (
+            (self.after, setup.after),
+            (self.arguments, setup.arguments),
+            (self.start, setup.start),
+            (self.start_in, setup.start_in),
+        ):
             if not (typing and field.hasFocus()):
                 field.setText(text)
                 field.setCursorPosition(0)
@@ -536,10 +611,12 @@ class SetupPage(QScrollArea):
         self.place.setVisible(bool(facts.outside) and self.builds.wants(self.root, TEST))
 
     def _fill_studios(self):
-        found = self.facts.studio
+        found, sdk = self.facts.studio or self.facts.sdk, self.facts.sdk
         usual = f"Automatic ({found.name})" if found and not self.setup.studio else "Automatic"
         self.studio.clear()
         self.studio.addItem(usual, "")
+        if sdk is not None:
+            self.studio.addItem(sdk.name, dotnet.CHOSEN)
         for studio in self.facts.studios:
             self.studio.addItem(f"{studio.name}  {studio.version}", str(studio.folder))
         self._pick_studio()
@@ -555,7 +632,8 @@ class SetupPage(QScrollArea):
     def _pick_studio(self):
         index = self.studio.findData(self.setup.studio)
         if index < 0:
-            self.studio.addItem(f"{self.setup.studio} (missing)", self.setup.studio)
+            name = ".NET SDK" if self.setup.studio == dotnet.CHOSEN else self.setup.studio
+            self.studio.addItem(f"{name} (missing)", self.setup.studio)
             index = self.studio.count() - 1
         self.studio.setCurrentIndex(index)
 
@@ -579,7 +657,12 @@ class SetupPage(QScrollArea):
         self._fill_steps()
         self.refresh_wanted.emit()
 
+    def _commands_edited(self, setup: Setup):
+        names = ("commands", "modes", "test_modes", "later_modes", "after_modes")
+        names += ("quick_test_modes", "quick_later_modes")
+        self.edit(**{name: getattr(setup, name) for name in names})
+
     def _solution_chosen(self, *_):
-        name = self.solution.currentText()
+        name = self.solution.currentData()
         if name and name != self.setup.solution:
             self.solution_wanted.emit(name)

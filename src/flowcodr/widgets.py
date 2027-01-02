@@ -5,8 +5,9 @@ import threading
 from bisect import bisect_left, bisect_right
 from dataclasses import replace
 from functools import lru_cache, partial
+from typing import NamedTuple
 
-from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QBrush,
     QColor,
@@ -14,6 +15,8 @@ from PySide6.QtGui import (
     QFont,
     QFontMetrics,
     QPainter,
+    QPainterPath,
+    QPen,
     QTextCharFormat,
     QTextCursor,
     QTextDocument,
@@ -28,6 +31,7 @@ from PySide6.QtWidgets import (
     QSizePolicy,
     QStackedWidget,
     QTextEdit,
+    QToolTip,
     QVBoxLayout,
     QWidget,
 )
@@ -81,6 +85,16 @@ def _look(color: str, bold: bool, italic: bool) -> QTextCharFormat:
     return look
 
 
+class Flag(NamedTuple):
+    """Something to look at in a line: its characters, its color and what it is."""
+
+    start: int
+    length: int
+    tone: str
+    text: str
+    sign: str = "flag"
+
+
 class Gutter(QWidget):
     def __init__(self, editor):
         super().__init__(editor)
@@ -111,6 +125,9 @@ class CodeEditor(QPlainTextEdit):
         self.lines = NOTHING
         self.active = (-1, -1)
         self._words: list[QTextEdit.ExtraSelection] = []
+        # lines that step back, with the reason, and lines with something to look at
+        self.dimmed: dict[int, str] = {}
+        self.flags: dict[int, tuple[Flag, ...]] = {}
         # one flag per line: its text has its colors
         self._colored = bytearray()
         self._loading = False
@@ -138,6 +155,9 @@ class CodeEditor(QPlainTextEdit):
             REMOVED: (QBrush(QColor(C.REMOVED_SOFT)), QBrush(QColor(C.REMOVED_STRONG))),
             GAP: (QBrush(QColor(C.GAP), Qt.BrushStyle.BDiagPattern), None),
         }
+        veil = QColor(C.CODE)
+        veil.setAlpha(150)
+        self._veil = QBrush(veil)
 
     def changeEvent(self, event):
         super().changeEvent(event)
@@ -204,6 +224,9 @@ class CodeEditor(QPlainTextEdit):
             area.top(),
             area.bottom(),
         )
+        dimmed, flags = self.dimmed, self.flags
+        veiled: list[QRectF] = []
+        flagged: list[tuple[int, object, float, float]] = []
         # blocks follow each other, so their numbers do too
         for row in range(block.blockNumber(), len(lines)):
             if top > bottom or not block.isValid():
@@ -212,15 +235,49 @@ class CodeEditor(QPlainTextEdit):
                 self._color(block, row)
             height = self.blockBoundingRect(block).height()
             fill = fills.get(lines.kinds[row])
+            if row in dimmed:
+                veiled.append(QRectF(0, top, width, height))
+            if row in flags:
+                flagged.append((row, block.layout(), top, height))
             if fill is not None and top + height >= above:
                 painter.fillRect(QRectF(0, top, width, height), fill[0])
                 emphasis = lines.emphasis.get(row)
-                if emphasis:
+                if emphasis and row not in dimmed:
                     self._paint_words(painter, block.layout(), emphasis, top, height, fill[1])
             top += height
             block = block.next()
         painter.end()
         super().paintEvent(event)
+        if veiled or flagged:
+            painter = QPainter(self.viewport())
+            for area in veiled:
+                painter.fillRect(area, self._veil)
+            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+            for row, layout, top, height in flagged:
+                for flag in flags[row]:
+                    self._paint_wave(painter, layout, flag, top, height)
+            painter.end()
+
+    def _paint_wave(self, painter, layout, flag: Flag, top: float, height: float):
+        """A wavy line under some characters, as editors mark a problem."""
+        if not flag.length:
+            return
+        color, shift = QColor(icons.tone_color(flag.tone)), self.contentOffset().x()
+        painter.setPen(QPen(color, 1.2))
+        for at in range(layout.lineCount()):
+            drawn = layout.lineAt(at)
+            begin, end = drawn.textStart(), drawn.textStart() + drawn.textLength()
+            first, last = max(flag.start, begin), min(flag.start + flag.length, end)
+            if first >= last:
+                continue
+            left, right = drawn.cursorToX(first)[0] + shift, drawn.cursorToX(last)[0] + shift
+            base = top + (drawn.y() + drawn.height() if layout.lineCount() > 1 else height) - 1.5
+            path, step = QPainterPath(QPointF(left, base)), 0
+            while left < right:
+                left, step = min(left + 2.5, right), step + 1
+                path.lineTo(QPointF(left, base - 2.5 * (step % 2)))
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+            painter.drawPath(path)
 
     def _paint_words(self, painter, layout, emphasis, top, height, brush):
         """The changed words, in every line of the screen that a wrapped line has."""
@@ -258,7 +315,7 @@ class CodeEditor(QPlainTextEdit):
         block = self.firstVisibleBlock()
         top = round(self.blockBoundingGeometry(block).translated(self.contentOffset()).top())
         start, end = self.active
-        lines = self.lines
+        lines, dimmed = self.lines, self.dimmed
         marks = {ADDED: QColor(C.ADDED), REMOVED: QColor(C.REMOVED)}
         faint, bright, soft = QColor(C.FAINT), QColor(C.SIGNAL), QColor(C.SIGNAL_SOFT)
         painter.setPen(faint)
@@ -272,7 +329,7 @@ class CodeEditor(QPlainTextEdit):
                     painter.fillRect(0, top, width - 1, height, soft)
                 mark = marks.get(lines.kinds[row])
                 if mark is not None:
-                    painter.fillRect(0, top, 3, height, mark)
+                    painter.fillRect(0, top, 3, height, faint if row in dimmed else mark)
                 number = lines.numbers[row]
                 if number:
                     if active:
@@ -324,6 +381,13 @@ class CodeEditor(QPlainTextEdit):
             self._words = words
             self.setExtraSelections(words)
 
+    def show_study(self, dimmed: dict[int, str], flags: dict[int, tuple[Flag, ...]]):
+        """What the review found out about the lines, by their rows."""
+        if (dimmed, flags) != (self.dimmed, self.flags):
+            self.dimmed, self.flags = dimmed, flags
+            self.viewport().update()
+            self.gutter.update()
+
     def set_active(self, start: int, end: int):
         if (start, end) != self.active:
             self.active = (start, end)
@@ -336,6 +400,7 @@ class CodeEditor(QPlainTextEdit):
         try:
             self.lines = lines
             self.active = (-1, -1)
+            self.dimmed, self.flags = {}, {}
             self._colored = bytearray(len(lines))
             if self._words:
                 self._words = []
@@ -382,6 +447,22 @@ class CodeEditor(QPlainTextEdit):
         """Nearest real line number at the cursor, skipping alignment gaps."""
         row = self.textCursor().blockNumber()
         return nearest_number(self.lines, row)
+
+
+def _take_neighbors(lines: Lines, rows: dict[int, str]):
+    """Empty lines and single brackets beside moved ones belong to them. Which of two equal ones
+    changed is only a guess of every comparison."""
+    for row in sorted(rows):
+        for step in (-1, 1):
+            at, text = row + step, rows[row]
+            while (
+                0 <= at < len(lines)
+                and at not in rows
+                and lines.kinds[at] in (ADDED, REMOVED)
+                and not any(map(str.isalnum, lines.text_of(at)))
+            ):
+                rows[at] = text
+                at += step
 
 
 def nearest_number(lines: Lines, row: int) -> int | None:
@@ -497,7 +578,8 @@ class CompareEditor(CodeEditor):
         place = self.place_at(event.position().toPoint())
         control = event.modifiers() & Qt.KeyboardModifier.ControlModifier
         self._set_link(place if control and not event.buttons() else None)
-        if event.buttons():
+        if event.buttons() or (place and place[0] in self.flags and self.told(*place)):
+            # a card about the name would cover what is wrong with it
             self.pointed.emit(-1, -1)
         else:
             self.pointed.emit(*(place or (-1, -1)))
@@ -570,9 +652,27 @@ class CompareEditor(CodeEditor):
             Qt.CursorShape.PointingHandCursor if row >= 0 else Qt.CursorShape.ArrowCursor
         )
         self.gutter.setToolTip(
-            self.remarks.get(row) or (named("Annotate", "remark") if row >= 0 else "")
+            self.remarks.get(row)
+            or self.told(row)
+            or (named("Annotate", "remark") if row >= 0 else "")
         )
         self.gutter.update()
+
+    def told(self, row: int, column: int = -1) -> str:
+        """What the review says about a line, or about one character of it."""
+        flags = self.flags.get(row, ())
+        if column >= 0:
+            return "\n".join(f.text for f in flags if f.start <= column <= f.start + f.length)
+        return "\n".join([*(f.text for f in flags), *filter(None, (self.dimmed.get(row),))])
+
+    def viewportEvent(self, event):
+        if event.type() == QEvent.Type.ToolTip and self.flags:
+            place = self.place_at(event.pos())
+            text = self.told(*place) if place else ""
+            if text:
+                QToolTip.showText(event.globalPos(), text, self.viewport())
+                return True
+        return super().viewportEvent(event)
 
     def gutter_pressed(self, point):
         row = self._gutter_line(point)
@@ -590,6 +690,8 @@ class CompareEditor(CodeEditor):
             name, tone = "comment", "amber"
         elif row == self._gutter_row:
             name, tone = "comment-plus", "signal"
+        elif row in self.flags:
+            name, tone = self.flags[row][0].sign, self.flags[row][0].tone
         if name:
             size = min(14, height)
             painter.fillRect(3, top, 18, height, QColor(C.GUTTER))
@@ -789,7 +891,7 @@ class DiffView(QWidget):
         self.picture = PictureView(self.panes)
         self.panes.addWidget(self.picture)
         layout.addWidget(self.panes, 1)
-        self.note = QLabel("Open a patch to review its changes.")
+        self.note = QLabel("No patch")
         self.note.setObjectName("diffNote")
         self.note.setWordWrap(True)
         self.note.setTextFormat(Qt.TextFormat.PlainText)
@@ -811,6 +913,9 @@ class DiffView(QWidget):
         self.rendered = Rendered((), (), (), "")
         self.blocks: tuple[tuple[int, int], ...] = ()
         self.change_index = -1
+        # changes where code only moved, and whether the way through the file leaves them out
+        self.quiet: set[int] = set()
+        self.skips_quiet = False
         self.raw_text = False
         self._stale = False
 
@@ -984,6 +1089,60 @@ class DiffView(QWidget):
         else:
             self._jump(self.rendered.changes[index])
 
+    def show_study(
+        self,
+        dimmed: tuple[dict[int, str], dict[int, str]],
+        flags: tuple[dict[int, tuple[Flag, ...]], dict[int, tuple[Flag, ...]]],
+    ):
+        """What the review found out about this file, by the line numbers of both sides."""
+        quiet: list[set[int]] = []
+        for editor, dark, marked in zip(self.editors(), dimmed, flags, strict=True):
+            if not dark and not marked:
+                editor.show_study({}, {})
+                quiet.append(set())
+                continue
+            numbers, kinds = editor.lines.numbers, editor.lines.kinds
+            # a line that is the same on both sides here did not move for the reader
+            rows = {
+                row: dark[n]
+                for row, n in enumerate(numbers)
+                if n in dark and kinds[row] in (ADDED, REMOVED)
+            }
+            _take_neighbors(editor.lines, rows)
+            waves = {}
+            for row, number in enumerate(numbers) if marked else ():
+                if number in marked:
+                    text = editor.lines.text_of(row)
+                    waves[row] = tuple(
+                        flag._replace(
+                            start=utf16_length(text[: flag.start]),
+                            length=utf16_length(text[flag.start : flag.start + flag.length]),
+                        )
+                        for flag in marked[number]
+                    )
+            editor.show_study(rows, waves)
+            quiet.append(set(rows))
+        # a change in which everything only moved
+        self.quiet = (
+            {
+                i
+                for i, (start, end) in enumerate(self.blocks)
+                if all(
+                    row in rows or editor.lines.kinds[row] not in (ADDED, REMOVED)
+                    for row in range(start, min(end, len(self.left.lines)))
+                    for editor, rows in zip(self.editors(), quiet, strict=True)
+                )
+            }
+            if any(quiet)
+            else set()
+        )
+        for editor in self.editors():
+            editor.overview.set_quiet(frozenset(quiet[0]), frozenset(quiet[1]))
+        if self.skips_quiet:
+            # nobody has to go there, so they count as seen
+            for index in sorted(self.quiet):
+                self.visited.emit(index)
+
     def line_number(self, after: bool) -> int:
         """The source line the reader is looking at."""
         if self.shows_formatted:
@@ -1139,6 +1298,7 @@ class DiffView(QWidget):
         start: str = "first",
     ):
         self.rendered = rendered
+        self.quiet = set()
         data = OverviewData.from_render(rendered)
         ends = {block.start: block.end for block in data.blocks}
         self.blocks = tuple((row, ends.get(row, row + 1)) for row in rendered.changes)
@@ -1223,10 +1383,20 @@ class DiffView(QWidget):
         changes = self.changes
         if not changes:
             return True
+        stops = self._stops()
         if self.change_index >= 0:
-            return self.change_index == (len(changes) - 1 if direction > 0 else 0)
+            return (
+                self.change_index >= stops[-1] if direction > 0 else self.change_index <= stops[0]
+            )
         row = self._search_editor.textCursor().blockNumber()
         return row >= changes[-1] if direction > 0 else row <= changes[0]
+
+    def _stops(self) -> list[int]:
+        """The changes that the way through the file leads to."""
+        every = list(range(len(self.changes)))
+        if not self.skips_quiet or not self.quiet or self.shows_formatted:
+            return every
+        return [index for index in every if index not in self.quiet] or every[:1]
 
     def navigate(self, direction: int):
         if not self.changes or not direction:
@@ -1242,8 +1412,12 @@ class DiffView(QWidget):
                 if direction > 0
                 else bisect_left(self.rendered.changes, row) - 1
             )
-        self.change_index = index % len(self.changes)
-        self._jump_to(self.change_index)
+        count, stops = len(self.changes), self._stops()
+        index %= count
+        while index not in stops:
+            index = (index + direction) % count
+        self.change_index = index
+        self._jump_to(index)
 
     def _jump(self, row: int):
         # navigating a marker must preserve the user's horizontal position

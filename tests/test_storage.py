@@ -1,6 +1,8 @@
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import pytest
+
 from flowcodr.integration import launch_command
 from flowcodr.storage import HistoryEntry, Store
 from flowcodr.util import atomic_write
@@ -147,3 +149,31 @@ def test_a_changed_list_from_the_store_is_a_copy(tmp_path):
     store.get("places").append("b")
     store.repos().append("c")
     assert store.get("places") == ["a"] and store.repos() == []
+
+
+@pytest.mark.parametrize(
+    "saved, default, expected",
+    [
+        ("yes", True, True),
+        (1, False, False),
+        (True, 11, 11),
+        (11.5, 11, 11.5),
+        ({"a": 1}, "", ""),
+        ("abc", {}, {}),
+        (None, [], []),
+        ([1], [], [1]),
+        # without a default the caller has to look
+        ({"a": 1}, None, {"a": 1}),
+    ],
+)
+def test_a_value_of_another_kind_counts_as_damaged(tmp_path, saved, default, expected):
+    store = Store(tmp_path)
+    store.set("key", saved)
+    assert store.get("key", default) == expected
+
+
+def test_a_value_that_is_no_json(tmp_path):
+    store = Store(tmp_path)
+    with store.connect() as db:
+        db.execute("INSERT INTO settings VALUES ('theme', 'dark')")
+    assert Store(tmp_path).get("theme", "system") == "system"

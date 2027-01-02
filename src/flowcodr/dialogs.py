@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QStackedWidget,
     QToolButton,
     QTreeWidget,
@@ -51,11 +52,28 @@ from .desktop import DETECTED, LABELS, PRESETS, resolve_editor
 from .hotkeypage import HotkeyPage
 from .integration import KIND_LABELS, KINDS
 from .jobs import Job
-from .theme import C, code_family
+from .leaks import AUTHOR, MESSAGE
+from .notifications import SETTING as NOTIFICATIONS
+from .notifypage import NotifyPage
+from .reviewpage import ReviewPage
+from .rulepage import RulePage
+from .theme import FONT_SIZES, C, code_family
+from .wordpage import WordPage
 
 REPOSITORY_URL = "https://github.com/flowden-dev/FlowCodr"
 COL_PATH, COL_UPDATES, COL_ONLY = range(3)
-PAGES = ("General", "Hotkeys", "Commit", "Build", "Code-Patcher", "System")
+PAGES = (
+    "General",
+    "Hotkeys",
+    "Notifications",
+    "Review",
+    "Rules",
+    "Private words",
+    "Commit",
+    "Build",
+    "Code-Patcher",
+    "System",
+)
 THEMES = (("system", "System"), ("dark", "Dark"), ("light", "Light"))
 OPTION_GROUPS = (
     (
@@ -143,6 +161,7 @@ class SettingsDialog(QDialog):
         store = window.store
         self.setWindowTitle("Settings")
         self.setMinimumSize(720, 480)
+        self.resize(780, 620)
         outer = QHBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
@@ -190,8 +209,9 @@ class SettingsDialog(QDialog):
         grid = _fields()
         self.code_font = QFontComboBox()
         self.code_font.setFontFilters(QFontComboBox.FontFilter.MonospacedFonts)
-        self.code_font.setCurrentFont(QFont(code_family(store.get("code_font"))))
-        self.font_size = Stepper(8, 22, store.get("font_size", 11), "pt", "Font size")
+        self.code_font.setCurrentFont(QFont(code_family(store.get("code_font", ""))))
+        low, usual, high = FONT_SIZES
+        self.font_size = Stepper(low, high, store.get("font_size", usual), "pt", "Font size")
         grid.addWidget(QLabel("Font"), 0, 0)
         grid.addWidget(self.code_font, 0, 1)
         grid.addWidget(self.font_size, 0, 2)
@@ -239,6 +259,26 @@ class SettingsDialog(QDialog):
         layout = self._add_page("Hotkeys", "keyboard")
         self.hotkeys = HotkeyPage()
         layout.addWidget(self.hotkeys, 1)
+
+        layout = self._add_page("Notifications", "bell", scrolls=True)
+        self.notifications = NotifyPage(window, _heading)
+        layout.addWidget(self.notifications)
+        layout.addStretch()
+
+        layout = self._add_page("Review", "columns", scrolls=True)
+        self.review = ReviewPage(window, _heading)
+        layout.addWidget(self.review)
+        layout.addStretch()
+
+        layout = self._add_page("Rules", "flag", scrolls=True)
+        self.rules = RulePage(window, _heading)
+        layout.addWidget(self.rules)
+        layout.addStretch()
+
+        layout = self._add_page("Private words", "lock", scrolls=True)
+        self.words = WordPage(window, _heading)
+        layout.addWidget(self.words)
+        layout.addStretch()
 
         layout = self._add_page("Commit", "commit")
         self.options = {}
@@ -307,6 +347,11 @@ class SettingsDialog(QDialog):
             integration.addWidget(button)
         integration.addStretch()
         layout.addLayout(integration)
+        layout.addWidget(_heading("FlowCodr"))
+        self.self_update = Switch("Self-update")
+        self.self_update.setChecked(store.get("self_update", True) is not False)
+        self.self_update.setToolTip("Install FlowCodr again after a patch for its own repository")
+        layout.addWidget(self.self_update)
         layout.addWidget(_heading("App data"))
         data_row = _fields()
         path = QLineEdit(str(window.store.folder))
@@ -338,7 +383,7 @@ class SettingsDialog(QDialog):
             box.setAccessibleName(name)
             for scope, text in (
                 (OFF, "Off"),
-                (STUDIO, "Visual Studio repositories"),
+                (STUDIO, "C++ and .NET repositories"),
                 (ALL, "All repositories"),
             ):
                 box.addItem(text, scope)
@@ -382,6 +427,10 @@ class SettingsDialog(QDialog):
             programs.addWidget(field, row, 1)
         programs.addWidget(_browse(self._choose_msbuild), 0, 2)
         layout.addLayout(programs)
+        self.catch_crashes = Switch("Crash catcher")
+        self.catch_crashes.setChecked(store.get("catch_crashes", True) is not False)
+        self.catch_crashes.setToolTip("Find the line and the calls when a started program crashes")
+        layout.addWidget(self.catch_crashes)
         layout.addWidget(_heading("Test copies"))
         copies = _fields()
         self.test_copies = QLineEdit(store.get("test_copies", "") or "")
@@ -389,7 +438,7 @@ class SettingsDialog(QDialog):
         self.test_copies.setPlaceholderText(str(self.window.builds.copies))
         self.test_copies.setAccessibleName("Folder of the test copies")
         self.clear_copies = QPushButton(icons.icon("trash"), " Delete")
-        self.clear_copies.setToolTip("Delete the copies. They are made again when needed.")
+        self.clear_copies.setToolTip("They are made again when needed")
         self.clear_copies.clicked.connect(self._clear_copies)
         copies.addWidget(QLabel("Folder"), 0, 0)
         copies.addWidget(self.test_copies, 0, 1)
@@ -481,7 +530,7 @@ class SettingsDialog(QDialog):
             self.hotkeys.build()
         self.pages.setCurrentIndex(index)
 
-    def _add_page(self, name: str, icon_name: str) -> QVBoxLayout:
+    def _add_page(self, name: str, icon_name: str, scrolls: bool = False) -> QVBoxLayout:
         page = QWidget()
         layout = QVBoxLayout(page)
         layout.setContentsMargins(16, 14, 16, 16)
@@ -490,7 +539,16 @@ class SettingsDialog(QDialog):
         title.setObjectName("pageTitle")
         title.setContentsMargins(8, 0, 8, 4)
         layout.addWidget(title)
-        self.pages.addWidget(page)
+        if scrolls:
+            area = QScrollArea()
+            area.setObjectName("settingsScroll")
+            area.setWidgetResizable(True)
+            area.setFrameShape(QScrollArea.Shape.NoFrame)
+            area.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            area.setWidget(page)
+            self.pages.addWidget(area)
+        else:
+            self.pages.addWidget(page)
         self.categories.addItem(QListWidgetItem(icons.icon(icon_name), name))
         return layout
 
@@ -525,9 +583,7 @@ class SettingsDialog(QDialog):
         self.editor_browse.setVisible(key in DETECTED)
         self.editor_path.setReadOnly(key not in DETECTED)
         self.editor_path.setPlaceholderText(
-            "Not found. Choose the program with Browse."
-            if key in DETECTED
-            else "No editor was found on this computer."
+            "Not found. Choose the program with Browse." if key in DETECTED else "No editor found"
         )
         found = None if custom else resolve_editor(key, "", self._other_paths(key))
         self._found_editor = found.executable if found else ""
@@ -571,6 +627,7 @@ class SettingsDialog(QDialog):
         self.editor_problem.setVisible(bool(problem))
 
     def done(self, result):
+        self.words.close_jobs()
         job, self._space_job = self._space_job, None
         if job is not None:
             job.token.cancel()
@@ -592,6 +649,8 @@ class SettingsDialog(QDialog):
             "profile_pictures": self.faces.isChecked(),
             **{f"auto_{step}": box.currentData() for step, box in self.auto.items()},
             "build_memory": self.build_memory.value(),
+            "catch_crashes": self.catch_crashes.isChecked(),
+            "self_update": self.self_update.isChecked(),
             "build_jobs": self.build_jobs.value(),
             "msbuild": self.msbuild.text().strip().strip('"'),
             "build_variables": self.build_variables.text().strip(),
@@ -605,6 +664,12 @@ class SettingsDialog(QDialog):
             "menu_kinds": self._chosen_kinds(),
             "ignored_secrets": self._ignored,
             "hotkeys": dict(self.hotkeys.chosen),
+            NOTIFICATIONS: self.notifications.wishes().dump(),
+            "review_order": self.review.order().dump(),
+            "moved_code": self.review.moves().dump(),
+            "own_rules": [rule.dump() for rule in self.rules.rules()],
+            "check_words": self.words.on.isChecked(),
+            "private_words": [group.dump() for group in self.words.groups()],
             **{key: box.isChecked() for key, box in self.options.items()},
             **{key: box.isChecked() for key, box in self.report_options.items()},
         }
@@ -828,7 +893,7 @@ class PatchAllDialog(QDialog):
 
 
 class LeakDialog(QDialog):
-    """What looks like a secret, before it gets into a commit or to the server."""
+    """What looks like a secret or is private, before it gets into a commit or to the server."""
 
     ROWS = 8
 
@@ -839,7 +904,9 @@ class LeakDialog(QDialog):
         # the finding to show in the comparison instead of an answer
         self.place = None
         self.rows: dict[str, list[QWidget]] = {}
-        self.setWindowTitle("Secret check")
+        self._private = {leak.mark for leak in leaks if leak.private}
+        only_words = bool(leaks) and all(leak.private for leak in leaks)
+        self.setWindowTitle("Private words" if only_words else "Secret check")
         self.setMinimumWidth(560)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 20, 22, 18)
@@ -865,7 +932,7 @@ class LeakDialog(QDialog):
             text = QLabel(leak.kind)
             value = QLabel(leak.shown)
             value.setFont(mono(9.5))
-            value.setObjectName("dim")
+            value.setObjectName("dim" if not leak.private else "warnText")
             where = QToolButton()
             where.setObjectName("statusAction")
             where.setText(_cut_middle(leak.place, 52))
@@ -873,11 +940,13 @@ class LeakDialog(QDialog):
             where.setCursor(Qt.CursorShape.PointingHandCursor)
             where.clicked.connect(lambda _=False, leak=leak: self._show(leak))
             # a line of an earlier commit is not on screen
-            where.setEnabled(not leak.commit and bool(leak.line))
+            where.setEnabled(
+                not leak.commit and bool(leak.line) and leak.path not in (MESSAGE, AUTHOR)
+            )
             ignore = QPushButton("Ignore")
             ignore.setObjectName("ghost")
             ignore.setAutoDefault(False)
-            ignore.setToolTip("Not a secret")
+            ignore.setToolTip("Allow in this repository" if leak.private else "Not a secret")
             ignore.setAccessibleName(f"Ignore {leak.kind} in {leak.place}")
             ignore.clicked.connect(lambda _=False, leak=leak: self._ignore(leak))
             for column, part in enumerate((text, value, where, ignore)):
@@ -893,7 +962,7 @@ class LeakDialog(QDialog):
         if problem:
             layout.addWidget(_note(problem, "dim"))
         self.risk = _note(
-            "A pushed secret stays in the history, also when it is deleted later.", "dim"
+            "Once pushed it stays in the history, also when it is deleted later.", "dim"
         )
         layout.addWidget(self.risk)
         self.risk.setVisible(bool(leaks))
@@ -915,8 +984,10 @@ class LeakDialog(QDialog):
 
     def _count(self):
         left = len(self.rows) + self.more
-        found = "Possible secret" if left == 1 else "Possible secrets"
-        self.title.setText(found if left else "Not checked" if self.unknown else "No secrets")
+        private = bool(self.rows) and self.rows.keys() <= self._private
+        found = "Private word" if private else "Possible secret"
+        found += "" if left == 1 else "s"
+        self.title.setText(found if left else "Not checked" if self.unknown else "Nothing found")
         verb = self.kind.capitalize()
         self.go.setText(f"{verb} anyway" if left or self.unknown else verb)
         self.risk.setVisible(bool(left))

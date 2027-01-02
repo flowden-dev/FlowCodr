@@ -43,6 +43,8 @@ class Leak:
     guess: bool = False
     # of an earlier commit that is not pushed yet
     commit: str = ""
+    # a word of the user that must not get into this repository, and no secret
+    private: bool = False
 
     @property
     def place(self) -> str:
@@ -58,6 +60,8 @@ class Added:
     lines: tuple[tuple[int, str], ...] = ()
     new: bool = False
     commit: str = ""
+    # no file had this name before
+    named: bool = False
     # the content of a binary file
     binary: bytes = field(default=b"", repr=False)
 
@@ -374,7 +378,9 @@ def _private_keys(added: Added, add):
 # from Git to new lines
 
 _HUNK = re.compile(rb"@@@* (?:-\d+(?:,\d+)? )+\+(\d+)(?:,(\d+))? @@@*")
-_COMMIT = b"\0commit "
+_COMMIT, _AUTHOR = b"\0commit ", b"\0author "
+# what stands for the path of these parts of a commit
+MESSAGE, AUTHOR = "commit message", "commit author"
 
 
 def _text(raw: bytes) -> str:
@@ -404,15 +410,15 @@ def _path(raw: bytes) -> str:
 
 def added_lines(diff: bytes) -> Iterator[Added]:
     """The new lines in the output of `git diff` or `git log -p`, also of merges."""
-    path, new, commit = "", False, ""
+    path, new, named, commit = "", False, False, ""
     lines: list[tuple[int, str]] = []
     # lines that are left in the hunk, the next line number and the columns in front of a line
     left, number, columns = 0, 0, 1
     message = False
 
     def finish() -> Iterator[Added]:
-        if path and (lines or new):
-            yield Added(path, tuple(lines), new, commit)
+        if path and (lines or new or named):
+            yield Added(path, tuple(lines), new, commit, new or named)
 
     for raw in diff.split(b"\n"):
         if left > 0 and not raw.startswith(_COMMIT):
@@ -428,17 +434,19 @@ def added_lines(diff: bytes) -> Iterator[Added]:
             yield from finish()
             lines, new = [], True
             commit = raw[len(_COMMIT) :].decode("ascii", "replace").strip()
-            path, number, message = "commit message", 0, True
-            new = False
+            path, number, message = MESSAGE, 0, True
+            new = named = False
         elif raw.startswith(b"\0"):
             yield from finish()
             path, lines, message = "", [], False
+            if raw.startswith(_AUTHOR):
+                yield Added(AUTHOR, ((1, _text(raw[len(_AUTHOR) :])),), False, commit)
         elif message:
             number += 1
             lines.append((number, _text(raw)))
         elif raw.startswith((b"diff --git ", b"diff --cc ", b"diff --combined ")):
             yield from finish()
-            path, lines, new = "", [], False
+            path, lines, new, named = "", [], False, False
             if raw.startswith(b"diff --git "):
                 # binary and empty files have no line with their name alone
                 head = raw[len(b"diff --git ") :].rstrip(b"\r")
@@ -446,6 +454,8 @@ def added_lines(diff: bytes) -> Iterator[Added]:
                 path = _path(head[half + 1 :]) if head[half : half + 1] == b" " else ""
         elif raw.startswith(b"new file mode"):
             new = True
+        elif raw.startswith((b"rename to ", b"copy to ")):
+            named = True
         elif raw.startswith(b"+++ "):
             path = "" if raw.rstrip(b"\r") == b"+++ /dev/null" else _path(raw[4:])
         elif raw.startswith(b"deleted file mode"):
@@ -466,29 +476,26 @@ def added_file(path: str, content: bytes, new: bool) -> Added:
     if content.startswith((b"\xff\xfe", b"\xfe\xff")):
         text = content.decode("utf-16", "replace")
     elif is_binary(content):
-        return Added(path, new=new, binary=content)
+        return Added(path, new=new, binary=content, named=new)
     else:
         text = content.decode("utf-8", "replace")
-    return Added(path, tuple(enumerate(text.split("\n"), 1)), new)
+    return Added(path, tuple(enumerate(text.split("\n"), 1)), new, named=new)
 
 
-def in_diff(diff: bytes, ignored: Iterable[str] = ()) -> tuple[Leak, ...]:
-    return in_added(added_lines(diff), ignored)
+def patch_files(patch, after: dict[str, bytes | None] | None = None) -> Iterator[Added]:
+    """The new lines of a patch, and its binary files as they are afterwards."""
+    contents = after or {}
+    for change in patch.files:
+        if change.new is None:
+            continue
+        new = change.old is None or change.kind in ("Added", "Copied")
+        if change.binary:
+            yield added_file(change.new, contents.get(change.new) or b"", new)
+            continue
+        lines = next(iter(added_lines(change.raw)), None)
+        named = new or change.old != change.new
+        yield Added(change.new, lines.lines if lines else (), new, named=named)
 
 
 def in_patch(patch, after: dict[str, bytes | None] | None = None, ignored=()) -> tuple[Leak, ...]:
-    """The new lines of a patch, and its binary files as they are afterwards."""
-    contents = after or {}
-
-    def files() -> Iterator[Added]:
-        for change in patch.files:
-            if change.new is None:
-                continue
-            new = change.old is None or change.kind in ("Added", "Copied")
-            if change.binary:
-                yield added_file(change.new, contents.get(change.new) or b"", new)
-                continue
-            lines = next(iter(added_lines(change.raw)), None)
-            yield Added(change.new, lines.lines if lines else (), new)
-
-    return in_added(files(), ignored)
+    return in_added(patch_files(patch, after), ignored)

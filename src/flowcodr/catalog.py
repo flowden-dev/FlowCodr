@@ -1,4 +1,5 @@
-"""The settings of C++ projects: their names, their values, and where a project keeps them."""
+"""The settings of C++ and C# projects: their names, their values, and where a project keeps
+them."""
 
 from __future__ import annotations
 
@@ -513,6 +514,225 @@ CATALOG: tuple[tuple[str, str, tuple[Setting, ...]], ...] = (
     ),
 )
 SETTINGS = {setting.key: setting for _, _, group in CATALOG for setting in group}
+
+
+# of projects for .NET. All of them are plain properties
+_FRAMEWORKS = (
+    "net10.0=.NET 10|net9.0=.NET 9|net8.0=.NET 8|net10.0-windows=.NET 10 for Windows"
+    "|net9.0-windows=.NET 9 for Windows|net8.0-windows=.NET 8 for Windows"
+    "|netstandard2.1=.NET Standard 2.1|netstandard2.0=.NET Standard 2.0"
+    "|net481=.NET Framework 4.8.1|net48=.NET Framework 4.8|net472=.NET Framework 4.7.2"
+)
+_RUNTIMES = (
+    "win-x64=Windows x64|win-x86=Windows x86|win-arm64=Windows ARM64|linux-x64=Linux x64"
+    "|linux-arm64=Linux ARM64|osx-arm64=macOS ARM64|osx-x64=macOS x64"
+)
+SHARP: tuple[tuple[str, str, tuple[Setting, ...]], ...] = (
+    (
+        "General",
+        "sliders",
+        (
+            _choice("TargetFramework", "Framework", "", _FRAMEWORKS),
+            _text("TargetFrameworks", "Several frameworks", ""),
+            _choice(
+                "OutputType",
+                "Output",
+                "",
+                "Exe=Program with console|WinExe=Program with window|Library",
+                "Library",
+            ),
+            _text("AssemblyName", "Output name", ""),
+            _text("RootNamespace", "Namespace", ""),
+            _text("StartupObject", "Start class", ""),
+            _text("ApplicationIcon", "Icon", ""),
+            _text("ApplicationManifest", "Manifest", ""),
+            _switch("UseWPF", "WPF", "", "false"),
+            _switch("UseWindowsForms", "Windows Forms", "", "false"),
+            _choice(
+                "ApplicationHighDpiMode",
+                "High DPI",
+                "",
+                "DpiUnaware=Off|SystemAware=System|PerMonitor=Per monitor"
+                "|PerMonitorV2=Per monitor, version 2",
+            ),
+            _switch("InvariantGlobalization", "Without languages", "", "false"),
+        ),
+    ),
+    (
+        "Compiler",
+        "code",
+        (
+            _choice(
+                "LangVersion",
+                "C# version",
+                "",
+                "latest=Latest|preview=Preview|14.0=C# 14|13.0=C# 13|12.0=C# 12|11.0=C# 11"
+                "|10.0=C# 10|9.0=C# 9|8.0=C# 8|7.3=C# 7.3",
+            ),
+            _choice(
+                "Nullable",
+                "Nullable types",
+                "",
+                "enable=On|warnings=Warnings only|annotations=Annotations only|disable=Off",
+                "disable",
+            ),
+            _choice("ImplicitUsings", "Usual usings", "", "enable=On|disable=Off", "disable"),
+            _switch("AllowUnsafeBlocks", "Unsafe code", "", "false"),
+            _switch("CheckForOverflowUnderflow", "Check for overflow", "", "false"),
+            _list("DefineConstants", "Defines", ""),
+            _switch("Optimize", "Optimize", ""),
+            _switch("Deterministic", "Same output for same code", "", "true"),
+            _choice("FileAlignment", "File alignment", "", "512|1024|2048|4096|8192"),
+        ),
+    ),
+    (
+        "Warnings",
+        "alert",
+        (
+            _choice(
+                "WarningLevel",
+                "Warning level",
+                "",
+                "0=Off|1|2|3|4|5|6|7|8|9|9999=Everything",
+            ),
+            _switch("TreatWarningsAsErrors", "Warnings are errors", "", "false"),
+            _list("WarningsAsErrors", "Errors instead of warnings", ""),
+            _list("WarningsNotAsErrors", "Always warnings", ""),
+            _list("NoWarn", "Ignored warnings", ""),
+            _switch("EnableNETAnalyzers", "Analyzers", "", "true"),
+            _choice(
+                "AnalysisLevel",
+                "Analysis version",
+                "",
+                "latest=Latest|preview=Preview|10.0=.NET 10|9.0=.NET 9|8.0=.NET 8",
+                "latest",
+            ),
+            _choice(
+                "AnalysisMode",
+                "Analysis",
+                "",
+                "None=Off|Default|Minimum|Recommended|All=Everything",
+                "Default",
+            ),
+            _switch("EnforceCodeStyleInBuild", "Code style in build", "", "false"),
+            _switch("CodeAnalysisTreatWarningsAsErrors", "Analysis warnings are errors", ""),
+        ),
+    ),
+    (
+        "Output",
+        "archive",
+        (
+            _choice(
+                "PlatformTarget",
+                "Platform",
+                "",
+                "AnyCPU=Any CPU|x64|x86|ARM64",
+                "AnyCPU",
+            ),
+            _switch("Prefer32Bit", "Prefer 32-bit", "", "false"),
+            _text("OutputPath", "Output folder", ""),
+            _text("BaseOutputPath", "Base of the output", ""),
+            _text("IntermediateOutputPath", "Temporary folder", ""),
+            _switch("AppendTargetFrameworkToOutputPath", "Framework in the folder", "", "true"),
+            _choice(
+                "DebugType",
+                "Debug information",
+                "",
+                "portable=Portable file|embedded=Inside the program|full=Windows file|none=Off",
+                "portable",
+            ),
+            _switch("DebugSymbols", "Debug symbols", ""),
+            _switch("GenerateDocumentationFile", "Documentation file", "", "false"),
+            _switch("CopyLocalLockFileAssemblies", "Copy packages", ""),
+            _switch("ProduceReferenceAssembly", "Reference assembly", ""),
+        ),
+    ),
+    (
+        "Runtime",
+        "gauge",
+        (
+            _switch("ServerGarbageCollection", "Server garbage collection", "", "false"),
+            _switch("ConcurrentGarbageCollection", "Concurrent garbage collection", "", "true"),
+            _switch("TieredCompilation", "Tiered compilation", "", "true"),
+            _switch("TieredPGO", "Optimize while running", "", "true"),
+            _choice(
+                "RollForward",
+                "Newer runtimes",
+                "",
+                "Minor|Major|LatestPatch=Latest patch|LatestMinor=Latest minor"
+                "|LatestMajor=Latest major|Disable=Never",
+                "Minor",
+            ),
+            _text("RuntimeFrameworkVersion", "Runtime version", ""),
+        ),
+    ),
+    (
+        "Publish",
+        "upload",
+        (
+            _choice("RuntimeIdentifier", "For", "", _RUNTIMES),
+            _list("RuntimeIdentifiers", "For several", ""),
+            _switch("SelfContained", "With the runtime", "", "false"),
+            _switch("PublishSingleFile", "Single file", "", "false"),
+            _switch("IncludeNativeLibrariesForSelfExtract", "Native libraries inside", ""),
+            _switch("EnableCompressionInSingleFile", "Compress", ""),
+            _switch("PublishReadyToRun", "Compile ahead", "", "false"),
+            _switch("PublishTrimmed", "Leave out unused code", "", "false"),
+            _choice("TrimMode", "Trimming", "", "full=Everything|partial=Only marked parts"),
+            _switch("PublishAot", "Native program", "", "false"),
+        ),
+    ),
+    (
+        "Package",
+        "tag",
+        (
+            _text("Version", "Version", ""),
+            _text("AssemblyVersion", "Assembly version", ""),
+            _text("FileVersion", "File version", ""),
+            _text("InformationalVersion", "Version as text", ""),
+            _text("Product", "Product", ""),
+            _text("Company", "Company", ""),
+            _text("Copyright", "Copyright", ""),
+            _text("Authors", "Authors", ""),
+            _text("Description", "Description", ""),
+            _switch("IsPackable", "Make a package", ""),
+            _switch("GeneratePackageOnBuild", "Package with every build", "", "false"),
+            _text("PackageId", "Package name", ""),
+            _text("PackageTags", "Tags", ""),
+            _text("PackageProjectUrl", "Website", ""),
+            _text("RepositoryUrl", "Repository", ""),
+            _text("PackageLicenseExpression", "License", ""),
+            _text("PackageReadmeFile", "Readme", ""),
+        ),
+    ),
+    (
+        "Events",
+        "bolt",
+        (
+            _lines("PreBuildEvent", "Before build", ""),
+            _lines("PostBuildEvent", "After build", ""),
+            _choice(
+                "RunPostBuildEvent",
+                "After build, when",
+                "",
+                "Always=Always|OnBuildSuccess=Without errors|OnOutputUpdated=With a new output",
+                "OnBuildSuccess",
+            ),
+        ),
+    ),
+    (
+        "Tests",
+        "test",
+        (
+            _switch("IsTestProject", "Has tests", ""),
+            _switch("IsPublishable", "Can be published", ""),
+            _switch("CollectCoverage", "Coverage", ""),
+            _switch("EnableMSTestRunner", "Runner of MSTest", ""),
+            _switch("UseMicrosoftTestingPlatformRunner", "Newer runner", ""),
+        ),
+    ),
+)
+SHARP_SETTINGS = {setting.key: setting for _, _, group in SHARP for setting in group}
 
 
 def split_list(setting: Setting, text: str) -> tuple[list[str], bool]:

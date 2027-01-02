@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from datetime import date, timedelta
 
 from PySide6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, Signal
@@ -23,15 +24,19 @@ from .theme import C
 
 HEIGHT = 60
 DAYS = 14
+# a click this soon after the button changed was meant for what it did before
+SETTLE = 0.6
 
 
 class BarButton(QAbstractButton):
-    """An icon with its name below it. The main one is filled."""
+    """An icon with its name below it. The main one is filled. While its work runs it can be the
+    button that stops it, so the mouse is there already."""
 
-    def __init__(self, icon: str, text: str, slot=None, tip="", main: bool = False):
+    def __init__(self, icon: str, text: str, slot=None, tip="", main: bool = False, stop=None):
         super().__init__()
         self.symbol, self.main = icon, main
-        self.working = False
+        self.working = self.stops = False
+        self._slot, self._stop, self._changed = slot, stop, 0.0
         self.frame = 0
         self.count = 0
         self.menu = None
@@ -40,9 +45,23 @@ class BarButton(QAbstractButton):
         self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         self.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Fixed)
         hint(self, tip or text)
-        if slot is not None:
-            self.clicked.connect(lambda *_: slot())
+        self.clicked.connect(self._clicked)
         self.toggled.connect(self.update)
+
+    def _clicked(self, *_):
+        if self.stops:
+            # the second half of a double click must not end what the first one began
+            if time.monotonic() - self._changed > SETTLE:
+                self._stop()
+        elif self._slot is not None:
+            self._slot()
+
+    def offer_stop(self, stops: bool):
+        """Turn into the button that stops the work, or back again."""
+        if stops != self.stops:
+            self.stops, self._changed = stops, time.monotonic()
+            self.updateGeometry()
+            self.update()
 
     def _font(self) -> QFont:
         font = QFont(self.font())
@@ -84,7 +103,10 @@ class BarButton(QAbstractButton):
         on, over = self.isEnabled(), self.underMouse() and self.isEnabled()
         painter.setPen(Qt.PenStyle.NoPen)
         ink, tone = C.DIM, "dim"
-        if self.main and on:
+        if self.stops and on:
+            fill = C.ROW if self.isDown() else C.HOVER if over or self.main else None
+            ink = C.TEXT
+        elif self.main and on:
             down = self.isDown()
             fill = C.SIGNAL_DOWN if down else C.SIGNAL_OVER if over else C.SIGNAL
             ink, tone = C.ON_SIGNAL, "void"
@@ -100,7 +122,7 @@ class BarButton(QAbstractButton):
         else:
             fill = C.HOVER if over else None
             ink, tone = (C.TEXT, "text") if over else (C.DIM, "dim")
-        if on and self.count and not self.main:
+        if on and self.count and not self.main and not self.stops:
             ink, tone = C.SIGNAL, "signal"
         if on and self.tone and not self.main:
             tone = self.tone
@@ -109,11 +131,11 @@ class BarButton(QAbstractButton):
             painter.drawRoundedRect(area, 4, 4)
         if self.hasFocus():
             painter.setBrush(Qt.BrushStyle.NoBrush)
-            painter.setPen(QColor(C.TEXT if self.main else C.SIGNAL))
+            painter.setPen(QColor(C.TEXT if self.main and not self.stops else C.SIGNAL))
             painter.drawRoundedRect(area, 4, 4)
         font = self._font()
         painter.setFont(font)
-        number = f"{self.count:,}" if self.count else ""
+        number = f"{self.count:,}" if self.count and not self.stops else ""
         gap = QFontMetrics(font).horizontalAdvance(number) + 5 if number else 0
         left = int((self.width() - 20 - gap) / 2)
         place = QRect(left, 7, 20, 20)
@@ -121,7 +143,15 @@ class BarButton(QAbstractButton):
             scale = self.devicePixelRatioF()
             frames = icons.spinner("signal", 20, scale)
             painter.drawPixmap(place.topLeft(), frames[self.frame % icons.SPINNER_FRAMES])
-        else:
+        if self.stops:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(icons.tone_color("error" if on else "off")))
+            size = 7.0 if self.working else 10.0
+            middle = QRectF(place).center()
+            painter.drawRoundedRect(
+                QRectF(middle.x() - size / 2, middle.y() - size / 2, size, size), 1.5, 1.5
+            )
+        elif not self.working:
             icons.icon(self.symbol, tone).paint(painter, place)
         painter.setPen(QColor(ink))
         middle = Qt.AlignmentFlag.AlignVCenter

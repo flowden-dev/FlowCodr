@@ -189,7 +189,7 @@ def test_a_click_on_a_file_shows_it_from_any_page(qtbot, shown):
     window, tab = shown
 
     def click(row):
-        rect = tab.files.visualItemRect(tab.files.topLevelItem(row))
+        rect = tab.files.visualItemRect(tab.files.item_of(row))
         qtbot.mouseClick(tab.files.viewport(), LEFT, pos=rect.center())
 
     for row in (1, 1, 0):

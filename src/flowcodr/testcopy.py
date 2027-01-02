@@ -19,10 +19,9 @@ from pathlib import Path, PurePosixPath
 from . import cancel
 from .engine import FileState, is_link
 from .patch import PatchError
-from .solution import Solution
+from .solution import Solution, project_file
 from .storage import path_key
 from .util import atomic_write
-from .vcxproj import ProjectFile
 
 MAX_IGNORED_FILE = 256 * 1024 * 1024
 # files Git ignores but a compiler may need, such as a licensed library or generated code
@@ -61,11 +60,11 @@ def leads_outside(root: Path, solution: Solution) -> str:
     """A path in the projects that a copy would miss or, worse, write to. Empty without one."""
     root = root.resolve()
     for project in solution.projects:
-        if not project.native:
+        if not (project.native or project.managed):
             continue
         folder = project.path.parent
         try:
-            paths = ProjectFile.read(project.path).outside_paths()
+            paths = project_file(project.path).outside_paths()
         except PatchError:
             continue
         for text in paths:
@@ -141,9 +140,18 @@ class Mirror:
     def _sources(self) -> dict[str, os.stat_result]:
         """Every file a build may need, with its size and time."""
         names = self._names("--cached", "--others", "--exclude-standard")
-        ignored = self._names("--others", "--ignored", "--exclude-standard")
-        names += [name for name in ignored if _wanted_ignored(name)]
-        listed = set(ignored)
+        return self._facts(names) | self._ignored()
+
+    def _ignored(self) -> dict[str, os.stat_result]:
+        """Files that Git leaves out and a compiler still needs."""
+        names = self._names("--others", "--ignored", "--exclude-standard")
+        found = self._facts([name for name in names if _wanted_ignored(name)])
+        return {name: info for name, info in found.items() if info.st_size <= MAX_IGNORED_FILE}
+
+    def ignored(self) -> dict[str, Path]:
+        return {name: self.root.joinpath(*name.split("/")) for name in self._ignored()}
+
+    def _facts(self, names: list[str]) -> dict[str, os.stat_result]:
         found = {}
         for name in dict.fromkeys(names):
             cancel.check()
@@ -151,12 +159,12 @@ class Mirror:
                 info = self.root.joinpath(*name.split("/")).lstat()
             except (OSError, ValueError):
                 continue
-            if is_link(info) or not stat.S_ISREG(info.st_mode):
-                continue
-            if name in listed and info.st_size > MAX_IGNORED_FILE:
-                continue
-            found[name] = info
+            if not is_link(info) and stat.S_ISREG(info.st_mode):
+                found[name] = info
         return found
+
+    def put(self, source: Path, target: Path) -> int:
+        return self._copy(source, target)
 
     def _known(self) -> dict[str, list[int]]:
         try:

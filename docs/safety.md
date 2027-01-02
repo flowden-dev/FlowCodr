@@ -19,25 +19,34 @@ What FlowCodr checks, what it refuses, and what it never does.
 - A push is a plain `git push` to the existing upstream. It is never forced.
 - An update is a fast-forward to the commit you were shown. It is refused if it would replace a file you changed, an untracked or an ignored one.
 - There is no reset, stash, merge, rebase or amend.
-- New lines are searched for keys and passwords before a commit and before a push. If the search fails, you are asked as well. The push sends exactly the commit that was searched, or stops.
+- New lines are searched for keys, passwords and your private words before a commit and before a push. If the search fails, you are asked as well. The push sends exactly the commit that was searched, or stops.
 - A found value is never saved or written to the log. For ignored ones a SHA-256 fingerprint is kept.
-- The server is asked with `git ls-remote`, for the repository of an open patch and for the saved ones while **Repositories** or **Builds** is on screen. New commits are downloaded without changing a branch. You can switch this off per repository.
+- The server is asked for its branches and tags, for the repository of an open patch, for the saved ones while **Repositories** or **Builds** is on screen, and for notifications. HTTPS servers are asked directly, all others with `git ls-remote`. The sign-in comes from your Git credential helper, stays in the memory and only goes to the server it belongs to. New commits are downloaded without changing a branch. You can switch this off per repository.
 - A pull is the same fast-forward, so own commits and changed files are never merged or replaced.
 
 ## Builds
 
 - A test build runs in a copy in the data folder. The repository is only read for it.
 - Nothing in a repository changes while a build reads it. An apply waits, and a build waits for an apply.
-- Building runs the build steps of your projects, exactly as Visual Studio would, and testing a Python project runs its code. Only build code you trust. A test build leaves out post-build events and your own program.
+- Building runs the build steps of your projects, exactly as Visual Studio would. `dotnet test`, a Python test and your own commands run code of the project. Only build code you trust. A test build leaves out post-build events and your own program.
+- **Try** runs the program of a patch with your rights. It starts from the copy, but it can still change files elsewhere.
+- The Investigator checks older commits out into a folder of its own in the data folder, with an index of its own. Your branch, index and files are not touched.
 - MSBuild and everything it starts run in one Windows job object with a memory limit and low priority. When the build ends or the app closes, all of them end. Visual Studio itself is not touched.
 - Changed project settings go through a patch, so nothing is written without a review.
+- A program started with **Run** or **Try** is no part of a build and has no memory limit. It goes on when FlowCodr closes. C++ programs are watched with the debugger interface of Windows until they end. For .NET, the event log is read after a crash. Debug information is only read from files on your computer. **Settings**, **Build**, **Crash catcher** switches it off.
+
+## Self-update
+
+After a patch for its own repository, an installed FlowCodr runs `Setup-Windows.cmd` of that folder, after a countdown that you can stop. It does not search for versions online. If a build of the repository failed after the patch, nothing is installed. **Settings**, **System**, **Self-update** switches it off.
 
 ## Names, comments and messages
 
 - Looking up names only reads files. Nothing is compiled for it.
 - Removing comments has to leave the same code, checked by two independent readers.
 - Messages for Claude go to the clipboard when you click, and nowhere else. Paths are relative to the repository, and your home folder becomes `~`.
-- The only connections are the update check, updates and pushes to your Git server, and the profile pictures from GitHub.
+- The only connections are the update check, updates and pushes to your Git server, the question whether a repository is public, and the profile pictures from GitHub.
+- The question whether a repository is public only comes up when there are private words for public repositories. It asks the server of the repository without a sign-in. The words themselves are never sent or logged.
+- A build may load packages, because NuGet does that before a .NET project is compiled.
 - For a picture, the mail address of a commit goes to GitHub. That only happens for commits that are on GitHub already, never for one you have not pushed, and never for repositories on another server. **Settings**, **General**, **Profile pictures** switches it off.
 
 ## Not supported
@@ -63,12 +72,13 @@ These are refused with a message:
 | Saved repositories | 1,000 |
 | Applied patches in the history | 5,000 |
 | Build reports per repository | 15 |
+| Commits for the Investigator | 3,000 |
 | Commit hooks / push | 300 / 180 seconds |
 
 ## What cannot be guaranteed
 
 The app lock coordinates FlowCodr with itself. Another program can still write a file in the moment Git does. The check afterwards notices this, and the recovery ZIP has the original. FlowCodr then leaves the file alone, because it may hold newer work.
 
-The secret check knows formats and typical names. It misses passwords that look like ordinary words, values that are encoded or put together from parts, and secrets inside pictures and archives. A push from another program is not checked, and binary files are only searched before they are committed here.
+The secret check knows formats and typical names, the private words only what you entered. Together they miss passwords that look like ordinary words, values that are encoded or put together from parts, and secrets inside pictures and archives. A push from another program is not checked, and binary files are only searched before they are committed here.
 
 A patch that fits and compiles can still be wrong. Review it.

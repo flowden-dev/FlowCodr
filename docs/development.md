@@ -20,9 +20,25 @@ python -m pytest -q
 python -m flowcodr --smoke-test
 ```
 
-CI runs the same script on Windows and Linux with Python 3.11 to 3.13, for `main` and pull requests. On Linux, set `QT_QPA_PLATFORM=offscreen`.
+On Linux, set `QT_QPA_PLATFORM=offscreen`.
 
-The tests use real Git and temporary repositories. Builds use `tests/fake_msbuild.py`, a stand-in that reads real solutions and prints what the Microsoft tools would print. `tests/test_real_build.py` uses the real MSBuild and runs only where Visual Studio is installed.
+CI runs the same script on Windows and Linux with Python 3.11 to 3.13, for `main` and pull requests. On Windows it also installs, updates and removes the program with the real setup scripts, and builds the package.
+
+### Coverage
+
+With Python 3.12 or newer, `scripts/run_checks.py` measures which lines the tests reach and stops below 92 %. CI adds Windows and Linux together and asks for 95 %. The pages with every line are in `build/coverage/html`.
+
+To measure by hand:
+
+```sh
+python -m pytest -q --cov
+```
+
+### Missing tools
+
+Tests that need Visual Studio, the .NET SDK or a compiler are skipped where it is missing. With `FLOWCODR_TESTS=complete` they fail instead, so that CI cannot skip them unnoticed.
+
+The tests use real Git and temporary repositories. Builds use `tests/fake_msbuild.py`, a stand-in that reads real solutions and prints what the Microsoft tools would print. `tests/test_real_build.py` uses the real MSBuild, `tests/test_dotnet.py` the real .NET SDK.
 
 ## Pictures and icons
 
@@ -49,3 +65,8 @@ Automatic tests do not cover these. Check them on Windows:
 11. Set the memory limit to 30 % and build a file with a table of a million objects with default values. The build must stop and name the file.
 12. Open **Repositories** with some that are behind, pull one and then all. Drop a folder with several repositories onto the window.
 13. Commit and push through Git Credential Manager, signed in and signed out.
+14. Push to a repository from another computer and wait. The notification must come up in the corner of the screen that FlowCodr is on, with its sound, and a click must open the commit. Start a game in full screen: none may come up.
+15. Switch on **Keep running when closed**, close the window, and open it again from the icon beside the clock.
+16. Apply a patch to the repository of FlowCodr with the installed program. It must close, show the setup in a console and come back with the new version.
+17. Start a program that reads from a null pointer with **Run**. The function, the line and the calls must be right, in a debug and in a release build.
+18. Search for a commit that broke a build with **Investigator**, and for one with **By hand**.

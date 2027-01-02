@@ -8,13 +8,14 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QSize, Qt, QTimer, QUrl, Signal
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QFont, QIcon
 from PySide6.QtWidgets import (
     QApplication,
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QMenu,
     QStyledItemDelegate,
     QTreeWidget,
     QTreeWidgetItem,
@@ -40,10 +41,12 @@ from .desktop import reveal
 from .engine import read_recovery
 from .hints import Hint
 from .jobs import Job
+from .keys import in_menu
 from .overview import counts_html
 from .patch import Patch, PatchError
-from .scopes import Scopes
-from .storage import HistoryEntry
+from .repomenu import add_places
+from .scopes import Scopes, add_project_entries
+from .storage import HistoryEntry, path_key
 from .theme import C
 
 COLUMNS = ("Time", "Patch", "Repository", "Commit")
@@ -82,6 +85,9 @@ class Look:
     backup: bool
     repository: bool
     files: tuple[FileRow, ...]
+
+    def can_undo(self, entry: HistoryEntry) -> bool:
+        return self.backup and self.repository and not entry.undone and not entry.commit_id
 
 
 def look_at(entry: HistoryEntry) -> Look:
@@ -283,6 +289,8 @@ class HistoryView(QWidget):
         self.list.currentItemChanged.connect(self._selected)
         # a double click or Enter
         self.list.itemActivated.connect(lambda *_: self._open())
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._menu)
         return self.list
 
     def _build_detail(self) -> QWidget:
@@ -537,19 +545,13 @@ class HistoryView(QWidget):
             self.files.show_rows(())
             self.detail.clear()
             self.title.setText(
-                ""
-                if self._job is not None
-                else "No patch matches this search."
-                if self.entries
-                else "No patch was applied yet."
+                "" if self._job is not None else "No match" if self.entries else "No patches yet"
             )
             return
         look = self._looks.get(entry.id) or Look(
             False, False, tuple(FileRow(path) for path in entry.files)
         )
-        self.undo_button.setEnabled(
-            look.backup and look.repository and not entry.undone and not entry.commit_id
-        )
+        self.undo_button.setEnabled(look.can_undo(entry))
         self.open_button.setEnabled(look.backup)
         self.backup_button.setEnabled(look.backup)
         self.commit_button.setEnabled(bool(entry.commit_id))
@@ -611,6 +613,46 @@ class HistoryView(QWidget):
 
     # actions
 
+    def _menu(self, point: QPoint):
+        """Everything for a patch and its repository."""
+        item = self.list.itemAt(point)
+        entry = item.data(0, Qt.ItemDataRole.UserRole) if item is not None else None
+        if entry is None:
+            return
+        # a click with the right button has chosen the row, and what the disk says about it may
+        # still be on its way
+        self.list.setCurrentItem(item)
+        look = self._looks.get(entry.id) or Look(bool(entry.backup), True, ())
+        root = entry.repository
+        menu = QMenu(self)
+        add = menu.addAction
+        again = add(icons.icon("patch"), in_menu("Open", "apply"), lambda: self._open_again(entry))
+        undo = add(icons.icon("undo"), "Undo", self._undo)
+        menu.addSeparator()
+        commit = add(icons.icon("copy"), "Copy commit ID", self._copy)
+        add(
+            icons.icon("text"),
+            "Copy name",
+            lambda: QApplication.clipboard().setText(entry.title or entry.patch),
+        )
+        copy = add(icons.icon("lifebuoy"), "Show recovery copy", self._backup)
+        menu.addSeparator()
+        known = path_key(root) in map(path_key, self.host.saved_repos())
+        show = add(icons.icon("repo"), "Show in Repositories", lambda: self.host.show_repo(root))
+        show.setEnabled(known and look.repository)
+        add(icons.icon("filter"), "Only this repository", lambda: self.show_repository(root))
+        menu.addSeparator()
+        add_places(menu, self.host, root, history=False)
+        if known:
+            menu.addSeparator()
+            add_project_entries(menu, self.host, [root])
+        again.setEnabled(look.backup)
+        copy.setEnabled(look.backup)
+        undo.setEnabled(look.can_undo(entry))
+        commit.setEnabled(bool(entry.commit_id))
+        menu.exec(self.list.viewport().mapToGlobal(point))
+        menu.deleteLater()
+
     def _undo(self):
         entry = self.current()
         if entry is not None:
@@ -628,8 +670,10 @@ class HistoryView(QWidget):
 
     def _open(self):
         entry = self.current()
-        if entry is None or not self.open_button.isEnabled():
-            return
+        if entry is not None and self.open_button.isEnabled():
+            self._open_again(entry)
+
+    def _open_again(self, entry: HistoryEntry):
         problem = self.host.open_entry(entry)
         if problem:
             self.status.set(problem, "error")

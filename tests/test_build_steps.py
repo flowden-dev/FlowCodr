@@ -19,7 +19,7 @@ from test_build_flow import (  # noqa: F401
     place,
 )
 
-from flowcodr import builds, buildsetup, pythonproject
+from flowcodr import builder, buildsetup, pythonproject
 from flowcodr.buildmodel import LATER, TEST, Setup
 from flowcodr.buildpage import PAGE_OUTPUT, PAGE_PROBLEMS, PAGE_PROJECT, PAGE_SETUP, Row
 from flowcodr.catalog import SETTINGS
@@ -74,7 +74,7 @@ def test_the_search_for_solutions_is_waited_for(qtbot, place, monkeypatch):  # n
 
 
 def test_without_visual_studio_nothing_stands_in_the_way(qtbot, place, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(builds, "installed", lambda: ())
+    monkeypatch.setattr(builder, "installed", lambda: ())
     repo = place.repository("alpha")
     window = opened(qtbot, place, place.patch(repo, {SESSION: BAD}))
     seen, tab = watch(window), window.current_tab()

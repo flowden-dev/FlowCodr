@@ -121,7 +121,7 @@ def test_a_patch_later_leads_to_the_patches(qtbot, start, teams, tmp_path):
     window = start([teams[0]])
     path = tmp_path / "one.patch"
     path.write_bytes(teams[0].patch({3: "new"}))
-    window.enqueue(str(path))
+    window.open_path(str(path))
     qtbot.waitUntil(lambda: window.tab_count() == 1 and window.idle(), timeout=WAIT)
     assert window.shows_patches() and window.current_tab().review is not None
 
@@ -224,12 +224,12 @@ def test_one_repository_and_its_commit(qtbot, start, teams):
     detail = view.detail
     qtbot.waitUntil(lambda: detail.details is not None, timeout=WAIT)
     assert detail.subject.text() == "Speed up the list" and detail.body.text() == "It was slow."
-    assert detail.author.text() == "Mate Alpha" and detail.files.count() == 1
+    assert detail.author.text() == "Mate Alpha"
     assert not view.pages.isTabEnabled(PAGE_CHANGES)
     # the lines are there without another click, and the name of the file leads to both versions
     qtbot.waitUntil(lambda: bool(detail.feed.files), timeout=WAIT)
-    assert not detail.files.isVisible() and "by the team" in detail.feed.toPlainText()
-    place = detail.feed.head_area(0).center().toPoint()
+    assert detail.feed.count() == 1 and "by the team" in detail.feed.toPlainText()
+    place = detail.feed.icon_area(detail.feed.head_area(0)).center().toPoint()
     qtbot.mouseClick(detail.feed.viewport(), LEFT, pos=place)
     assert view.pages.currentIndex() == PAGE_CHANGES
     qtbot.waitUntil(lambda: bool(view.changes.diff.rendered.left), timeout=WAIT)
@@ -379,7 +379,7 @@ def test_a_pull_waits_for_a_patch(qtbot, start, teams, monkeypatch):
     window.repo_view.pull([str(alpha.repo)])
     qtbot.wait(50)
     assert window.repos.pulling(alpha.repo) == "waiting" and alpha.subjects() == ["Start"]
-    assert window.repo_view.stop_button.isVisible()
+    assert window.repo_view.main_button.stops
     assert not window.close() and window.isVisible()
     busy[0] = False
     window.job_finished()
@@ -403,8 +403,12 @@ def test_waiting_pulls_can_be_left_out(qtbot, start, teams, monkeypatch):
     teams[0].team_pushes()
     window = start(teams)
     monkeypatch.setattr(window, "patches_running", lambda root: True)
+    monkeypatch.setattr("flowcodr.actionbar.SETTLE", 0.0)
+    button = window.repo_view.main_button
     window.repo_view.pull_all()
-    window.repo_view.stop_button.click()
+    assert button.stops and button.text() == "Stop"
+    button.click()
+    assert not button.stops and button.text() == "Pull all"
     assert not window.repos.pulls_running() and teams[0].subjects() == ["Start"]
     assert rows(window.repo_view)["alpha"].pull == 1 and not window.repo_view.status.working
 
@@ -638,8 +642,11 @@ def test_the_options_of_repositories(qtbot, start, teams, monkeypatch):
     roots = [str(team.repo) for team in teams[:2]]
     menu = QMenu()
     view._fill_repo_menu(menu, roots)
-    updates, only = menu.actions()
+    updates, only, muted = menu.actions()
     assert updates.isChecked() and not only.isChecked()
+    assert not muted.isChecked()
+    muted.trigger()
+    assert all(map(window.notifier.is_muted, roots))
     updates.trigger()
     only.trigger()
     assert not any(map(window.checks_updates, roots)) and all(map(window.commits_elsewhere, roots))

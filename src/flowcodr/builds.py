@@ -13,19 +13,22 @@ from pathlib import Path, PurePosixPath
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from . import testcopy
-from .builder import builder_for, last_report, open_solution, proposed
+from . import guard, testcopy
+from .builder import builder_for, can_build, last_report, open_solution, proposed
 from .buildmodel import BUILD, LATER, TEST, Options, Order, Report, Setup, State
 from .commits import written_since
 from .jobs import Job
-from .patch import PatchError
+from .patch import Patch, PatchError
 from .storage import path_key
-from .toolchain import installed
 
 # the output goes to the window in small portions
 PACE = 60
+# seconds for a program to end before its files are written
+FREE_LIMIT = 5.0
 # builds that are compared with their files at the same time
 DATE_LANES = 4
+# compilers at once, however large the computer is
+MOST_JOBS = 512
 # which repositories test and build their patches without a choice of their own
 OFF, STUDIO, ALL = "off", "studio", "all"
 SCOPES = (OFF, STUDIO, ALL)
@@ -62,6 +65,36 @@ class Ticket:
         return self.running and (not self.test or self.state.phase in ("Preparing", "Copying"))
 
 
+@dataclass(frozen=True)
+class Paths:
+    """Where the projects of a solution lead."""
+
+    solution: str
+    # the files that were read, with their times
+    files: tuple[tuple[Path, int], ...] = ()
+    outside: str = ""
+
+    def fits(self, setup: Setup) -> bool:
+        return self.solution == setup.solution
+
+
+def _paths_of(root: str, setup: Setup, before: Paths | None) -> Paths:
+    """Reads the projects, but only when one of them changed since the last time."""
+    try:
+        if before is not None and before.files and before.fits(setup):
+            if all(file.stat().st_mtime_ns == when for file, when in before.files):
+                return before
+        if not setup.solution:
+            return Paths("")
+        solution = open_solution(Path(root) / setup.solution)
+        places = {solution.path, *(project.path for project in solution.projects)}
+        files = tuple((file, file.stat().st_mtime_ns) for file in places if file.is_file())
+        return Paths(setup.solution, files, testcopy.leads_outside(Path(root), solution))
+    except (PatchError, OSError) as exc:
+        logging.getLogger("flowcodr").info("Projects of %s: %s", root, exc)
+        return Paths(setup.solution)
+
+
 class Builds(QObject):
     # a repository, by its path
     changed = Signal(str)
@@ -81,19 +114,21 @@ class Builds(QObject):
         self._setups: dict[str, tuple[str, Setup]] = {}
         # what repositories without a setup would build. Empty without a solution
         self._proposals: dict[str, Setup] = {}
-        # whether this computer has a Visual Studio, None until somebody looked
-        self._able: bool | None = None
+        # which of them this computer can build, with its Visual Studio or its .NET SDK
+        self._able: dict[str, bool] = {}
         self._search: Job | None = None
         self._wanted: dict[str, str] = {}
         self._asked: list[tuple[str, Callable[[], None]]] = []
         self._reports: dict[str, Report | None] = {}
-        self._outside: dict[str, tuple[float, str]] = {}
+        # whether a copy can build them, for the repositories of the open patches
+        self._paths: dict[str, Paths] = {}
+        self._to_prepare: dict[str, str] = {}
         # how many files are newer than the last build of a repository
         self.newer: dict[str, int] = {}
         self._dating: Job | None = None
         self._to_date: dict[str, str] = {}
         # repositories to build once their patches are through
-        self.due: dict[str, tuple[str, tuple[str, ...]]] = {}
+        self.due: dict[str, tuple[str, tuple[str, ...], Patch | None]] = {}
         self._heard: deque[str] = deque()
         self._state: State | None = None
         self._timer = QTimer(self)
@@ -129,13 +164,12 @@ class Builds(QObject):
                 self._setups[path_key(entry["root"])] = entry["root"], Setup.load(entry)
 
     def options(self) -> Options:
-        get = self.host.store.get
-        share, jobs = get("build_memory", Options.share), get("build_jobs", 0)
+        get, (low, high) = self.host.store.get, guard.SHARES
         return Options(
-            share if type(share) is int else Options.share,
-            jobs if type(jobs) is int else 0,
-            str(get("msbuild", "") or ""),
-            tuple(part.strip() for part in str(get("build_variables", "") or "").split(";")),
+            min(high, max(low, int(get("build_memory", Options.share)))),
+            min(MOST_JOBS, max(0, int(get("build_jobs", 0)))),
+            get("msbuild", ""),
+            tuple(part.strip() for part in get("build_variables", "").split(";")),
         )
 
     def setup(self, root) -> Setup:
@@ -154,6 +188,10 @@ class Builds(QObject):
     def known(self, root) -> bool:
         """Whether it is clear what this repository builds."""
         return bool(self.setup(root).solution) or path_key(root) in self._proposals
+
+    def prepared(self, root) -> bool:
+        """Whether everything is known that a patch for this repository needs."""
+        return self.known(root) and (not self.plan(root).ready or path_key(root) in self._paths)
 
     def shown(self, root) -> bool:
         """Whether a repository is in the list of builds."""
@@ -194,29 +232,40 @@ class Builds(QObject):
                 self._wanted[key] = str(root)
         self._look_next()
 
-    def when_known(self, root, then: Callable[[], None]):
-        """Call `then` as soon as it is clear what the repository builds."""
-        self._asked.append((str(root), then))
+    def prepare(self, root):
+        """Read in the background what a patch for this repository needs."""
+        self._to_prepare[path_key(root)] = str(root)
         self.look([root])
+
+    def when_prepared(self, root, then: Callable[[], None]):
+        self._asked.append((str(root), then))
+        self.prepare(root)
         self._answer()
 
     def _answer(self):
-        ready = [entry for entry in self._asked if self.known(entry[0]) or not self.looking]
+        ready = [entry for entry in self._asked if self.prepared(entry[0]) or not self.looking]
         self._asked = [entry for entry in self._asked if entry not in ready]
         for _, then in ready:
             then()
 
     def _look_next(self):
-        if self._search is not None or not self._wanted:
+        if self._search is not None or not (self._wanted or self._to_prepare):
             return
-        roots, self._wanted = dict(self._wanted), {}
+        roots, self._wanted = self._wanted, {}
+        places, self._to_prepare = self._to_prepare, {}
+        plans = {key: (self.plan(root), self._paths.get(key)) for key, root in places.items()}
 
         def work():
-            able = bool(installed()) if self._able is None else self._able
-            return able, {
+            found = {
                 key: propose(Path(root)) if Path(root).is_dir() else Setup()
                 for key, root in roots.items()
             }
+            able = {key: can_build(Path(roots[key]), plan) for key, plan in found.items()}
+            paths = {
+                key: _paths_of(places[key], found.get(key, plan), before)
+                for key, (plan, before) in plans.items()
+            }
+            return found, able, paths
 
         job = Job(work, self.host)
         self._search = job
@@ -228,8 +277,14 @@ class Builds(QObject):
             job.deleteLater()
             if job.error is not None:
                 logging.getLogger("flowcodr").error("Solutions: %s\n%s", job.error, job.trace)
-            self._able, found = job.value or (self._able, dict.fromkeys(roots, Setup()))
+            nothing = {key: Paths(plan.solution) for key, (plan, _) in plans.items()}
+            found, able, paths = job.value or (dict.fromkeys(roots, Setup()), {}, nothing)
             self._proposals.update(found)
+            self._able.update(able)
+            # a setup that changed meanwhile asks again
+            self._paths.update(
+                (key, now) for key, now in paths.items() if now.fits(self.plan(places[key]))
+            )
             self._look_next()
             if not self._told.isActive():
                 # every open patch looks at its buttons then, so not after each repository
@@ -248,7 +303,9 @@ class Builds(QObject):
         if not self.host.save(lambda: self.host.store.set("builds", rows)):
             return False
         self._setups = setups
-        self._outside.pop(key, None)
+        if key in self._paths and not self._paths[key].fits(setup):
+            del self._paths[key]
+            self.prepare(root)
         self.changed.emit(str(root))
         return True
 
@@ -258,6 +315,8 @@ class Builds(QObject):
         gone = {key: self._setups.pop(key) for key in keys & self._setups.keys()}
         for key in keys:
             self._proposals.pop(key, None)
+            self._able.pop(key, None)
+            self._paths.pop(key, None)
             self.newer.pop(key, None)
         if gone:
             self._save_setups()
@@ -273,19 +332,12 @@ class Builds(QObject):
         self.host.save(lambda: self.host.store.set("builds", rows))
 
     def leads_outside(self, root) -> str:
-        """Why a test in a copy would not work here. Reads the projects when they changed."""
-        setup, key = self.plan(root), path_key(root)
-        path = Path(root) / setup.solution
-        try:
-            seen = path.stat().st_mtime
-            known = self._outside.get(key)
-            if known is None or known[0] != seen:
-                known = seen, testcopy.leads_outside(Path(root), open_solution(path))
-                self._outside[key] = known
-            return known[1]
-        except (PatchError, OSError) as exc:
-            logging.getLogger("flowcodr").info("Projects of %s: %s", root, exc)
-            return ""
+        """Why a test in a copy would not work here."""
+        key, setup = path_key(root), self.plan(root)
+        known = self._paths.get(key)
+        if known is None or not known.fits(setup):
+            known = self._paths[key] = _paths_of(str(root), setup, None)
+        return known.outside
 
     def wants(self, root, step: str, quick: bool = False, setup: Setup | None = None) -> bool:
         """Whether a step runs around the patches of a repository. `quick` is for Apply, commit,
@@ -297,10 +349,10 @@ class Builds(QObject):
         if choice:
             return choice == "on"
         scope = self.scope(step)
-        if plan.python:
+        if plan.kind in ("python", "own"):
             return scope == ALL
-        # without a Visual Studio only a repository that was set up says that it is missing
-        return scope != OFF and (self.is_ready(root) or bool(self._able))
+        # without a compiler only a repository that was set up says that it is missing
+        return scope != OFF and (self.is_ready(root) or self._able.get(path_key(root), False))
 
     def tests(self, root, quick: bool = False) -> bool:
         """A patch is compiled in a copy before it is applied."""
@@ -400,6 +452,8 @@ class Builds(QObject):
         title: str = "",
         done=None,
         owner=None,
+        cause: Patch | None = None,
+        commit: str = "",
     ) -> Ticket | None:
         """Queue a build. The same build is not queued twice."""
         setup = self.plan(root)
@@ -411,6 +465,7 @@ class Builds(QObject):
             if twin is not None:
                 # one build for both, with everything either of them wanted
                 chosen = tuple(dict.fromkeys((*twin.order.modes, *chosen)))
+                cause = cause or twin.order.cause
                 self._remove(twin)
         order = Order(
             Path(root),
@@ -422,8 +477,11 @@ class Builds(QObject):
             test,
             tuple(patched),
             self.copies,
-            self.logs,
+            # the builds of a search would push out those of the user
+            None if commit else self.logs,
             title,
+            cause,
+            commit,
         )
         ticket = Ticket(str(root), test, title, order, done, owner=owner)
         ticket.state = replace(ticket.state, steps=len(chosen))
@@ -460,8 +518,16 @@ class Builds(QObject):
         def show(state: State):
             self._state = state
 
-        builder = builder_for(ticket.order, git, self._heard.append, show)
-        job = Job(builder.run, self.host)
+        order = ticket.order
+        # a program that runs from the copy holds its files
+        ends = self.host.programs.free_copy(ticket.root) if order.test else ()
+
+        def work():
+            for end in ends:
+                end.wait(FREE_LIMIT)
+            return builder_for(order, git, self._heard.append, show).run()
+
+        job = Job(work, self.host)
         ticket.job, self.running = job, ticket
 
         def finished():
@@ -551,22 +617,26 @@ class Builds(QObject):
 
     # after patches
 
-    def build_later(self, root, modes: tuple[str, ...]):
+    def build_later(self, root, modes: tuple[str, ...], cause: Patch | None = None):
         """Build the real folder as soon as no patch for it is on its way any more."""
-        _, earlier = self.due.get(path_key(root), ("", ()))
-        self.due[path_key(root)] = str(root), tuple(dict.fromkeys((*earlier, *modes)))
+        _, earlier, _ = self.due.get(path_key(root), ("", (), None))
+        self.due[path_key(root)] = str(root), tuple(dict.fromkeys((*earlier, *modes))), cause
 
     def start_due(self):
-        for key, (root, modes) in list(self.due.items()):
+        for key, (root, modes, cause) in list(self.due.items()):
             if not self.host.patches_running(root):
                 del self.due[key]
-                self.start(root, modes=modes)
+                self.start(root, modes=modes, cause=cause)
 
     # test copies
 
     def testing(self) -> bool:
         """A test needs its copy at the moment."""
         return self.running is not None and self.running.test
+
+    def copy_of(self, root) -> Path:
+        """Where the test copy of a repository is."""
+        return testcopy.folder_for(self.copies, Path(root))
 
     def clear_copies(self):
         testcopy.clear(self.copies)

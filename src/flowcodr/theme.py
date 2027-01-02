@@ -132,30 +132,24 @@ _LIGHT_CODE = {
     "#c9c9ce": "#45454a",
     "#8fc7ff": "#1f5fa8",
 }
-# for projects, in the order they are given away: about the same brightness, and apart from the
-# accent and the colors of a state. The dark one and the light one
-PROJECT_COLORS = {
-    "#5b9dff": "#1b57b5",
-    "#b48bf2": "#7a3bb0",
-    "#ff8fc7": "#a8286a",
-    "#a5c255": "#4d6400",
-    "#e18c5f": "#97450e",
-    "#d57cce": "#91388b",
-    "#9195e7": "#5453a4",
-    "#5fb7a5": "#006958",
-    "#c3af86": "#6e5b32",
-    "#db8a99": "#914455",
-    "#86b990": "#336640",
-    "#bca9e0": "#665487",
-    "#88bfe6": "#296287",
-    "#c69889": "#7e5344",
-    "#9ba6b1": "#545d68",
-    "#e3a8d5": "#814b76",
-    "#96984b": "#5f5f00",
-    "#a57ee6": "#7243b1",
-    "#ba90a7": "#795067",
-    "#4d9ebc": "#006481",
-}
+# for projects, in the order they are given away. Strong, and as different as colors can be
+PROJECT_COLORS = (
+    "#4c8dff",
+    "#ff86c8",
+    "#ff8a34",
+    "#3ddc84",
+    "#9b6bff",
+    "#ffc53a",
+    "#12b5a6",
+    "#ff4d4f",
+    "#d94ff0",
+    "#b4de38",
+    "#2fb7ff",
+    "#a3f0d6",
+    "#ffb49c",
+    "#5560f0",
+    "#9fb0c6",
+)
 THEMES = ("system", "dark", "light")
 _theme = "dark"
 
@@ -173,6 +167,7 @@ def use(name: str) -> bool:
         setattr(C, role, value)
     _theme = name
     shown.cache_clear()
+    project_shade.cache_clear()
     return True
 
 
@@ -208,12 +203,26 @@ def shown(color: str) -> str:
         return color
     if color in _LIGHT_CODE:
         return _LIGHT_CODE[color]
-    if color in PROJECT_COLORS:
-        return PROJECT_COLORS[color]
     role = next((role for role, value in DARK.items() if value == color), None)
     if role:
         return LIGHT[role]
     return _light(color)
+
+
+@lru_cache(maxsize=512)
+def project_shade(color: str, ground: str = "") -> str:
+    """The color of a project as it can be read on a faint ground of itself. Any color may be
+    chosen, so a dark one gets lighter in the dark theme and a light one darker in the other."""
+    ground = ground or C.PANEL
+    goal = 0 if _luminance(ground) > 0.3 else 255
+    parts = [int(color[i : i + 2], 16) for i in (1, 3, 5)]
+    for _ in range(60):
+        found = "#{:02x}{:02x}{:02x}".format(*parts)
+        if contrast(found, mixed(found, ground, 0.12)) >= 4.5:
+            return found
+        parts = [round(part + (goal - part) * 0.06 + (1 if goal else -1)) for part in parts]
+        parts = [min(255, max(0, part)) for part in parts]
+    return "#{:02x}{:02x}{:02x}".format(*parts)
 
 
 _COLOR = re.compile(r"""((?:bg)?color(?:=["']|:\s*))(#[0-9a-f]{6})""")
@@ -260,6 +269,10 @@ def load_fonts() -> tuple[str, str]:
     ui = next((f for f in (UI_FAMILY, *UI_FALLBACK) if f in available), UI_FAMILY)
     mono = next((f for f in (MONO_FAMILY, *MONO_FALLBACK) if f in available), MONO_FAMILY)
     return ui, mono
+
+
+# of the code: the smallest, the usual and the largest
+FONT_SIZES = (8, 11, 22)
 
 
 def code_family(preferred: str | None = None) -> str:
@@ -354,6 +367,8 @@ QPushButton#primary:pressed {{ background: {C.SIGNAL_DOWN}; border-color: {C.SIG
 QPushButton#primary:focus {{ border-color: {C.TEXT}; }}
 QPushButton#primary:disabled {{ background: {C.BLOCKED}; color: {C.ON_BLOCKED}; border-color: {C.BLOCKED}; }}
 QPushButton#primary[state="working"]:disabled {{ color: {C.SIGNAL}; }}
+QPushButton#primary[state="stops"] {{ color: {C.TEXT}; background: {C.HOVER}; }}
+QPushButton#primary[state="stops"]:hover {{ background: {C.ROW}; }}
 QPushButton#primary[state="applied"]:disabled, QPushButton#primary[state="done"]:disabled {{ color: {C.ADDED}; }}
 QPushButton#primary[joined="true"] {{ border-top-right-radius: 0; border-bottom-right-radius: 0; }}
 QToolButton#options {{ background: {C.RAISED}; border: 1px solid {C.RAISED}; border-left: 1px solid {C.BAR}; border-top-left-radius: 0; border-bottom-left-radius: 0; padding: 4px 4px; min-height: 20px; }}
@@ -375,9 +390,14 @@ QLineEdit:disabled, QComboBox:disabled {{ color: {C.FAINT}; border-bottom-color:
 QLineEdit:read-only {{ color: {C.DIM}; border-bottom-color: {C.LINE}; }}
 QLineEdit#path {{ font-family: {m}; font-size: 9pt; }}
 QLineEdit#search {{ padding: 0 2px; min-height: 24px; }}
-QLineEdit#search[missing="true"] {{ border-bottom-color: {C.REMOVED}; }}
+QLineEdit[missing="true"] {{ border-bottom-color: {C.REMOVED}; }}
 QLineEdit QToolButton {{ background: transparent; border: 0; padding: 0; min-height: 0; }}
 QComboBox {{ combobox-popup: 0; }}
+QSlider::groove:horizontal {{ height: 4px; background: {C.LINE_STRONG}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ height: 4px; background: {C.SIGNAL}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ width: 14px; height: 14px; margin: -5px 0; background: {C.TEXT}; border-radius: 7px; }}
+QSlider::handle:horizontal:hover, QSlider::handle:horizontal:focus {{ background: {C.SIGNAL}; }}
+QSlider::sub-page:horizontal:disabled, QSlider::handle:horizontal:disabled {{ background: {C.OUTLINE}; }}
 QComboBox::drop-down {{ border: 0; width: 20px; }}
 QComboBox::down-arrow {{ image: url("{_asset("chevron.svg")}"); width: 12px; height: 12px; }}
 QComboBox QAbstractItemView {{ background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; selection-background-color: {C.SIGNAL_SOFT}; selection-color: {C.SIGNAL}; outline: 0; padding: 4px; }}
@@ -405,6 +425,7 @@ QPlainTextEdit, QTextEdit {{ background: {C.CODE}; color: {C.TEXT}; border: 0; s
 QTextBrowser#formatted {{ font-family: "{UI_FAMILY}"; }}
 QPlainTextEdit#source, QPlainTextEdit#log {{ font-family: {m}; }}
 QPlainTextEdit#log {{ padding: 8px 12px; }}
+QPlainTextEdit#feed {{ background: {C.PANEL}; }}
 QLabel#commitText {{ font-family: {m}; background: {C.PANEL}; border-radius: 4px; padding: 10px 12px; }}
 QPlainTextEdit#commitEditor {{ font-family: {m}; background: {C.PANEL}; border: 1px solid {C.PANEL}; border-radius: 4px; padding: 6px 8px; }}
 QPlainTextEdit#commitEditor:focus {{ border-color: {C.SIGNAL}; }}
@@ -482,6 +503,8 @@ QWidget#inspectorFoot {{ background: {C.PANEL}; border-top: 1px solid {C.LINE}; 
 QToolButton#closePage {{ padding: 1px; margin-right: 4px; border-radius: 3px; min-height: 0; }}
 QListWidget#places {{ border: 0; border-right: 1px solid {C.LINE}; background: {C.PANEL}; }}
 QListWidget#places::item {{ padding: 0; }}
+QListWidget#calls {{ border: 0; border-bottom: 1px solid {C.LINE}; background: {C.CODE}; padding: 4px 0; }}
+QListWidget#calls::item {{ padding: 0; }}
 QListWidget#buildRepos {{ border: 0; background: {C.PANEL}; }}
 QListWidget#buildRepos::item {{ padding: 0; }}
 QListView#commits {{ border: 0; background: {C.CODE}; outline: 0; }}
@@ -502,9 +525,16 @@ QComboBox#people:hover {{ color: {C.TEXT}; }}
 QComboBox#format {{ background: {C.HOVER}; border: 1px solid {C.HOVER}; border-radius: 4px; padding: 0 4px 0 8px; min-height: 24px; font-size: 9pt; }}
 QComboBox#format:hover {{ border-color: {C.OUTLINE}; }}
 QComboBox#format:focus {{ border-color: {C.SIGNAL}; }}
+QListWidget#entries {{ border: 1px solid {C.LINE}; background: {C.PANEL}; outline: 0; }}
+QListWidget#entries::item {{ padding: 0; }}
+QListWidget#findings {{ border: 0; background: {C.RAISED}; outline: 0; }}
+QListWidget#findings::item {{ padding-left: 10px; border-bottom: 1px solid {C.LINE}; }}
+QListWidget#findings::item:hover {{ background: {C.HOVER}; }}
+QPlainTextEdit#words {{ background: transparent; border: 1px solid {C.LINE_STRONG}; border-radius: 4px; padding: 4px; }}
 QListWidget#modes {{ border: 0; background: {C.RAISED}; outline: 0; }}
 QListWidget#modes::item {{ padding: 0; }}
 QFrame#modePopup {{ background: {C.RAISED}; border: 1px solid {C.LINE_STRONG}; }}
+QScrollArea#settingsScroll, QScrollArea#settingsScroll > QWidget > QWidget {{ background: transparent; }}
 QScrollArea#setupPage, QWidget#setupBody {{ background: {C.CODE}; }}
 QTreeWidget#settings {{ border: 0; border-top: 1px solid {C.LINE}; padding: 4px 8px; }}
 QTreeWidget#settings::item, QTreeWidget#settings::item:selected, QTreeWidget#settings::item:hover:!selected {{ padding: 5px 4px; }}
@@ -534,6 +564,8 @@ QLabel#cardTitle {{ font-size: 9pt; color: {C.DIM}; }}
 QLabel#bigTitle {{ font-size: 13pt; font-weight: 600; }}
 QLabel#pageTitle {{ font-size: 13pt; font-weight: 600; }}
 QWidget#batchPage, QWidget#batchBody {{ background: {C.CODE}; }}
+QWidget#foundBar {{ background: {C.SIGNAL_SOFT}; }}
+QLabel#foundText {{ font-weight: 600; }}
 QLabel#batchTitle {{ font-size: 15pt; font-weight: 600; }}
 QLabel#batchCount, QLabel#batchTime {{ font-size: 9pt; color: {C.DIM}; }}
 QWidget#batchRow {{ border-bottom: 1px solid {C.LINE}; }}

@@ -24,7 +24,6 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFileDialog,
     QHBoxLayout,
-    QHeaderView,
     QLabel,
     QLineEdit,
     QMenu,
@@ -34,15 +33,14 @@ from PySide6.QtWidgets import (
     QStackedWidget,
     QTabWidget,
     QToolButton,
-    QTreeWidget,
-    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
 from shiboken6 import isValid
 
-from . import cleanup, hazards, helpers, icons, leaks
-from .buildmodel import TEST, Report
+from . import cleanup, hazards, helpers, icons
+from .actionbar import SETTLE
+from .buildmodel import TEST, TRY, Report
 from .buildpage import length, state_words
 from .builds import Ticket
 from .buildview import ProblemsView, from_disk
@@ -52,7 +50,6 @@ from .components import (
     KIND_ICONS,
     ROLE_BRANCH,
     ROLE_INDEX,
-    ROLE_INFO,
     ROLE_STATUS,
     CommitPanel,
     ElidedLabel,
@@ -65,7 +62,6 @@ from .components import (
     Splitter,
     StatusBanner,
     ToolPalette,
-    file_tag,
     icon_label,
     primary_text,
     rule,
@@ -108,14 +104,17 @@ from .keys import named, page_tip
 from .leaks import Leak
 from .lookup import source_text
 from .markdown import is_markdown, preview
-from .overview import ChangeCountDelegate, counts_html
+from .overview import counts_html
 from .patch import Patch, PatchError
+from .patchfiles import PatchFiles
 from .pictures import drawn
 from .pictureview import draw_svg
 from .preview import Preview
+from .reviewstudy import PatchStudy
 from .schedule import same_root
 from .search import MAX_HITS, find_matches
 from .sidepanel import MIN_WIDTH, PanelHeader
+from .solution import Mode
 from .sources import Source, save_patch
 from .storage import path_key
 from .updates import Updated, UpdateState, forecast
@@ -146,6 +145,7 @@ WORKING = {
     "check": "Checking",
     "update": "Updating",
     "test": "Testing",
+    "try": "Building",
     "build": "Building",
     "apply": "Applying",
     "commit": "Committing",
@@ -282,6 +282,11 @@ class ReviewTab(QWidget):
         self._dock_fits = False
         # the test build or the build before a commit that this patch waits for
         self._ticket_of_build: Ticket | None = None
+        # somebody only wants to know whether it builds
+        # the button that began the build: test, try or apply
+        self._begun_with = ""
+        self._crash: Report | None = None
+        self._build_began = 0.0
         self._tested: tuple[tuple, Report] | None = None
         self._untested = False
         self._to_build = False
@@ -290,8 +295,10 @@ class ReviewTab(QWidget):
         self._applied_at = 0.0
         self._hazards: tuple = ()
         # what looks like a secret in the patch with this digest, and what the user let pass
-        self._leaks: tuple[str, tuple[Leak, ...]] = ("", ())
+        # what was looked for in which patch, and what was found
+        self._leaks: tuple[tuple, tuple[Leak, ...]] = ((), ())
         self._passed: set[str] = set()
+        self.study = PatchStudy(self)
         self._build()
         self.host.apply_view_settings(self)
         self.commit_panel.set_message(self.notes.commit if self.notes else "")
@@ -446,19 +453,7 @@ class ReviewTab(QWidget):
         filter_row.addWidget(self.file_filter)
         side.addLayout(filter_row)
         side.addSpacing(4)
-        self.files = QTreeWidget()
-        self.files.setObjectName("files")
-        self.files.setColumnCount(2)
-        self.files.setHeaderHidden(True)
-        self.files.setItemDelegateForColumn(0, FileDelegate(self.files))
-        self.files.setItemDelegateForColumn(1, ChangeCountDelegate(self.files))
-        self.files.setRootIsDecorated(False)
-        self.files.setIndentation(0)
-        self.files.setUniformRowHeights(False)
-        self.files.setMouseTracking(True)
-        self.files.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
-        self.files.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
-        self.files.header().setStretchLastSection(False)
+        self.files = PatchFiles()
         self.files.currentItemChanged.connect(self._file_changed)
         self.files.viewport().installEventFilter(self)
         self.files.installEventFilter(self)
@@ -655,6 +650,7 @@ class ReviewTab(QWidget):
 
         self.problems = ProblemsView()
         self.problems.open_requested.connect(self._open_problem)
+        self.problems.only_new_picked.connect(self.host.show_only_new)
         self.tabs.addTab(self.problems, icons.icon("hammer"), "Build")
         self.tabs.setTabVisible(TAB_BUILD, False)
 
@@ -671,6 +667,12 @@ class ReviewTab(QWidget):
         self.remarks_button = add(
             "comments", "Annotations", lambda: self.tools.show_remarks(self.remarks_button)
         )
+        self.findings_button = add(
+            "flag",
+            Hint("Findings", "next_finding"),
+            lambda: self.study.show_list(self.findings_button),
+        )
+        self.findings_button.setEnabled(False)
         self.cleanup_button = add(
             "comment-off",
             Hint("Remove new code comments from all files", "cleanup"),
@@ -733,15 +735,15 @@ class ReviewTab(QWidget):
             "Copy annotations", self.tools.copy_remarks, "comments", "amber"
         )
         hint(self.copy_remarks_button, Hint("Copy annotations", "copy_remarks"))
-        self.test_button = self._button("Test", self.test_build, "test")
+        self.test_button = self._button("Test", self._test_clicked, "test")
         hint(self.test_button, Hint("Test in a copy", "build"))
-        self.stop_button = self._button("Stop", self.stop_build, "stop", "error")
-        hint(self.stop_button, Hint("Stop", "stop_build"))
+        self.try_button = self._button("Try", self._try_clicked, "play")
+        hint(self.try_button, Hint("Start from a copy", "try"))
         for button in (
             self.undo_button,
             self.copy_remarks_button,
             self.test_button,
-            self.stop_button,
+            self.try_button,
         ):
             bottom.addWidget(button)
         bottom.addStretch()
@@ -763,7 +765,7 @@ class ReviewTab(QWidget):
         self.apply_button = QPushButton(icons.icon("bolt", "void"), " Apply patch")
         self.apply_button.setObjectName("primary")
         self.apply_button.setIconSize(QSize(16, 16))
-        self.apply_button.clicked.connect(self.primary)
+        self.apply_button.clicked.connect(self._primary_clicked)
         self.apply_button.setProperty("joined", True)
         joined = QHBoxLayout()
         joined.setSpacing(0)
@@ -802,6 +804,7 @@ class ReviewTab(QWidget):
             (self.undo_button, "Undo apply"),
             (self.copy_remarks_button, "Copy annotations"),
             (self.test_button, "Test"),
+            (self.try_button, "Try"),
         )
         return dock
 
@@ -850,6 +853,7 @@ class ReviewTab(QWidget):
             return
         layout = self.dock.layout()
         for button, text in self._shrinking:
+            text = "Stop" if button.property("stops") else text
             if button.text() != f" {text}":
                 button.setText(f" {text}")
         for button, _ in self._shrinking:
@@ -915,7 +919,7 @@ class ReviewTab(QWidget):
         self.changed.emit()
 
     def _spin(self, frame: int):
-        if self._doing:
+        if self._doing and not self._stops_with(self.apply_button):
             self.apply_button.setIcon(
                 icons.spinner_icon(frame, "signal", 16, self.devicePixelRatioF())
             )
@@ -926,6 +930,8 @@ class ReviewTab(QWidget):
             self.apply_button.setMinimumWidth(self.apply_button.width())
         self._doing = step
         self._failed = ""
+        if step in ("test", "try", "apply"):
+            self._crash = None
 
     def _fail(self):
         self._failed = self._doing
@@ -933,7 +939,7 @@ class ReviewTab(QWidget):
     def steps(self) -> tuple[tuple[str, str], ...]:
         """Apply, Commit and Push with their state, once the patch is being applied."""
         done = STAGES.index(self._stage)
-        doing = "" if self._doing in ("check", "update") else self._doing
+        doing = "" if self._doing in ("check", "update", "try") else self._doing
         if not done and not doing and not self._failed:
             return ()
         found = []
@@ -995,8 +1001,10 @@ class ReviewTab(QWidget):
         self.preview = review
         self._render_generation += 1
         self._render_cache.clear()
+        self.study.start()
         self.tabs.setCurrentIndex(TAB_COMPARE)
-        self._select_file(max(0, self._current))
+        rows = self._visible_rows()
+        self._select_file(self._current if self._current >= 0 else rows[0] if rows else 0)
 
     def changes_files(self) -> bool:
         """The running work writes files of the repository, and not only its history."""
@@ -1320,13 +1328,18 @@ class ReviewTab(QWidget):
             tip = ""
             icon = "working"
         enabled = enabled and not locked
+        if self._stops_with(self.apply_button):
+            # what the click on this button began ends with another one
+            text, icon, done = "Stop", "stop", False
+            enabled = not self._ticket_of_build.cancelled
+            tip = named("Stop", "stop_build")
         self.apply_button.setEnabled(enabled)
         self.apply_button.setToolTip(tip)
         if self.apply_button.text() != f" {text}":
             self.apply_button.setText(f" {text}")
         state = "done" if done else ("applied" if self._applied and not enabled else "")
         if self._doing:
-            state = "working"
+            state = "stops" if icon == "stop" else "working"
         if (
             self.apply_button.property("state") != state
             or self.apply_button.property("picture") != icon
@@ -1336,17 +1349,43 @@ class ReviewTab(QWidget):
             if icon == "working":
                 self._spin(0)
             else:
-                self.apply_button.setIcon(icons.icon(icon, "void" if not done else "ok"))
+                tone = "error" if icon == "stop" else "ok" if done else "void"
+                self.apply_button.setIcon(icons.icon(icon, tone))
             self.apply_button.style().unpolish(self.apply_button)
             self.apply_button.style().polish(self.apply_button)
+
+    @staticmethod
+    def _turn(button, stops: bool, name: str, icon: str, usual: Hint):
+        """Make a button the one that ends what it began, or the usual one again."""
+        if button.property("stops") == stops:
+            return
+        button.setProperty("stops", stops)
+        button.setIcon(icons.icon("stop" if stops else icon, "error" if stops else "dim"))
+        if button.text():
+            button.setText(" Stop" if stops else f" {name}")
+        hint(button, Hint("Stop", "stop_build") if stops else usual)
 
     def _update_build(self, locked: bool):
         ready, running = self.can_test(), self._ticket_of_build is not None
         failed = ready and self.failed_test() is not None and self.wants_test()
+        stops = self._stops_with(self.test_button)
         # after a failed test the main button tests again
-        self.test_button.setVisible(ready and not running and not failed)
-        self.test_button.setEnabled(ready and not locked)
-        self.stop_button.setVisible(running)
+        self.test_button.setVisible(stops or (ready and not running and not failed))
+        self.test_button.setEnabled(
+            not self._ticket_of_build.cancelled if stops else ready and not locked
+        )
+        self._turn(self.test_button, stops, "Test", "test", Hint("Test in a copy", "build"))
+        # the program that was started from the copy ends with the same button
+        started = bool(self.review) and self.host.programs.active(self.review.repo.root, True)
+        stops = self._stops_with(self.try_button)
+        ready = self.can_try()
+        self.try_button.setVisible(stops or started or (ready and not running))
+        self.try_button.setEnabled(
+            not self._ticket_of_build.cancelled if stops else started or (ready and not locked)
+        )
+        self._turn(
+            self.try_button, stops or started, "Try", "play", Hint("Start from a copy", "try")
+        )
         self.anyway_button.setVisible(failed and not running)
         self.anyway_button.setEnabled(not locked and self.ack.isChecked())
 
@@ -1510,6 +1549,7 @@ class ReviewTab(QWidget):
         self._revalidate_wanted = False
         self._render_generation += 1
         self.problems.close_jobs()
+        self.study.stop()
         ticket, self._ticket_of_build = self._ticket_of_build, None
         if ticket is not None:
             ticket.done = None
@@ -1544,7 +1584,7 @@ class ReviewTab(QWidget):
         self._reviewed.clear()
         self._visited.clear()
         self._all_reviewed_noted = False
-        for i in range(self.files.topLevelItemCount()):
+        for i in range(len(self.patch.files) if self.patch else 0):
             self._paint_state(i)
 
     def _invalidate_review(self, message):
@@ -1949,7 +1989,7 @@ class ReviewTab(QWidget):
             )
         self.repos.update()
         self._look_for_updates()
-        self.host.builds.look([review.repo.root])
+        self.host.builds.prepare(review.repo.root)
         self.scan_strip.set_selected(str(review.repo.root))
         self.commit_panel.set_target(self._target_name(), review.repo.branch_label)
         if keep_progress:
@@ -1974,8 +2014,9 @@ class ReviewTab(QWidget):
         self._look_for_hazards()
         self._look_for_leaks()
         self.tabs.setCurrentIndex(TAB_COMPARE)
+        self.study.start()
         rows = self._visible_rows()
-        item = self.files.topLevelItem(rows[0] if rows else 0)
+        item = self.files.item_of(rows[0] if rows else 0)
         if self.files.currentItem() == item:
             self._file_changed(item, None)
         else:
@@ -2387,24 +2428,7 @@ class ReviewTab(QWidget):
         with QSignalBlocker(self.file_filter):
             self.file_filter.clear()
         self._show_filter()
-        with QSignalBlocker(self.files):
-            self.files.clear()
-            for i, change in enumerate(patch.files):
-                info = "binary" if change.binary else f"−{change.removed:,}  +{change.added:,}"
-                path = PurePosixPath(change.path)
-                folder = str(path.parent) if str(path.parent) != "." else ""
-                item = QTreeWidgetItem([change.path, info])
-                item.setData(0, ROLE_INDEX, i)
-                tag, color = file_tag(change.path, change.binary)
-                item.setData(0, ROLE_INFO, (path.name, folder, change.kind, tag, color, "new"))
-                origin = change.old or "∅"
-                item.setToolTip(0, f"{change.kind}: {origin} → {change.new or '∅'}")
-                if not change.binary:
-                    item.setData(1, ROLE_INDEX, (change.removed, change.added))
-                    item.setToolTip(
-                        1, f"Patch: {change.removed:,} lines removed, {change.added:,} lines added"
-                    )
-                self.files.addTopLevelItem(item)
+        self.files.show_patch(patch, self.study.first_order(), self.host.review_order)
         self._show_commit_files()
         self._load_source()
         self.diagnostics.appendPlainText(
@@ -2497,22 +2521,32 @@ class ReviewTab(QWidget):
     # review navigation
 
     def _visible_rows(self) -> list[int]:
-        return [
-            i
-            for i in range(self.files.topLevelItemCount())
-            if not self.files.topLevelItem(i).isHidden()
-        ]
+        """The numbers of the files on the list, in the order in which they are read."""
+        return self.files.shown()
 
     def _paint_state(self, index: int):
-        item = self.files.topLevelItem(index)
-        if item is None:
-            return
-        info = item.data(0, ROLE_INFO)
-        if not info:
-            return
         state = "reviewed" if index in self._reviewed else "seen" if index in self._seen else "new"
-        if info[5] != state:
-            item.setData(0, ROLE_INFO, (*info[:5], state))
+        self.files.set_state(index, state)
+
+    def study_arrived(self):
+        """The list is sorted for real now. Somebody who did not begin yet starts at its top."""
+        began = self._reviewed or len(self._seen) > 1 or self._visited.get(self._current)
+        self.files.show_study(self.study.study, self.host.review_order)
+        first = next(iter(self._visible_rows()), -1)
+        if self.review and not began and not self._applied and first not in (-1, self._current):
+            self._select_file(first)
+        self.update_next_label()
+
+    def next_finding(self):
+        if self.can_read():
+            self.study.step()
+
+    def _mark_section(self, files: tuple[int, ...]):
+        """Mark every file of a section, or take it back when all of them are marked."""
+        wanted = not all(index in self._reviewed for index in files)
+        for index in files:
+            if (index in self._reviewed) != wanted:
+                self._set_reviewed(index, wanted)
 
     def _set_reviewed(self, index: int, reviewed: bool):
         if not self.review or not self.patch:
@@ -2743,7 +2777,7 @@ class ReviewTab(QWidget):
         if index == self._current and self._active_render is None:
             self._go_to_pending_line()
             return
-        self.files.topLevelItem(index).setHidden(False)
+        self.files.reveal(index)
         self._select_file(index)
 
     def _go_to_pending_line(self):
@@ -2778,6 +2812,7 @@ class ReviewTab(QWidget):
             self._set_reviewed(index, True)
         self._update_raw_button()
         self.tools.refresh()
+        self.study.show()
         self._go_to_pending_line()
         self._paint_state(index)
         self._controls()
@@ -2789,7 +2824,8 @@ class ReviewTab(QWidget):
         if self.host.current_tab() is not self:
             # it happens once the tab is shown
             return
-        following = next((i for i in self._visible_rows() if i > index), None)
+        rows = self._visible_rows()
+        following = next(iter(rows[rows.index(index) + 1 :]), None) if index in rows else None
         key = (following, self.encoding.currentText())
         if following is not None and key not in self._render_cache:
             self._render(key)
@@ -2800,7 +2836,7 @@ class ReviewTab(QWidget):
             self._prefetch(self._current)
 
     def _select_file(self, index: int, start: str = "first"):
-        item = self.files.topLevelItem(index)
+        item = self.files.item_of(index)
         if item is None:
             return
         self._pending_start = start
@@ -2930,9 +2966,7 @@ class ReviewTab(QWidget):
     def _filter_files(self, text):
         if not self.patch:
             return
-        needle = text.casefold()
-        for i, change in enumerate(self.patch.files):
-            self.files.topLevelItem(i).setHidden(needle not in change.path.casefold())
+        self.files.search(text)
 
     def _filter_accept(self):
         rows = self._visible_rows()
@@ -3157,12 +3191,12 @@ class ReviewTab(QWidget):
             self._status(f"Path copied: {path}")
 
     def _file_menu(self, point):
-        item = self.files.itemAt(point)
-        if item is None:
+        index = self.files.index_at(point)
+        if index < 0:
+            self._section_menu(point)
             return
-        index = item.data(0, ROLE_INDEX)
         if index != self._current:
-            self.files.setCurrentItem(item)
+            self.files.setCurrentItem(self.files.item_of(index))
         menu = QMenu(self)
         reviewed = index in self._reviewed
         mark = menu.addAction(
@@ -3175,6 +3209,22 @@ class ReviewTab(QWidget):
         menu.addAction(icons.icon("code"), "Open in editor", self._open_in_editor)
         menu.addAction(icons.icon("folder-search"), "Open folder", self._reveal_file)
         menu.addAction(icons.icon("copy"), "Copy path", self._copy_path)
+        menu.exec(self.files.viewport().mapToGlobal(point))
+
+    def _section_menu(self, point):
+        files = self.files.section_at(point)
+        if not files:
+            return
+        menu = QMenu(self)
+        done = all(index in self._reviewed for index in files)
+        mark = menu.addAction(
+            icons.icon("ring" if done else "check-circle"),
+            "Mark as not reviewed" if done else "Mark all as reviewed",
+        )
+        mark.setEnabled(bool(self.review))
+        mark.triggered.connect(lambda: self._mark_section(files))
+        menu.addSeparator()
+        menu.addAction(icons.icon("gears"), "Order", lambda: self.host.settings("Review"))
         menu.exec(self.files.viewport().mapToGlobal(point))
 
     def _open_repo(self):
@@ -3562,7 +3612,7 @@ class ReviewTab(QWidget):
         self._misfit = problem or "The patch does not fit."
         if self.target():
             self.status.offer(
-                "agent",
+                "robot",
                 "Copy for Claude",
                 self.copy_for_agent,
                 named("Copy the error with its code", "agent"),
@@ -3585,7 +3635,7 @@ class ReviewTab(QWidget):
                 lambda: (misfit_message(engine, root, patch, subject, problem), -1), problem
             )
             return
-        report = self._failed_build()
+        report = self._crash if self._crash is not None else self._failed_build()
         if report is not None:
             contents = {} if self._applied else {s.path: s.content for s in self.review.after}
             self._collect(lambda: build_message(engine, root, report, subject, patch, contents))
@@ -3604,6 +3654,15 @@ class ReviewTab(QWidget):
         dialog.deleteLater()
         if accepted and text:
             self._collect(lambda: problem_message(engine, root, patch, subject, text))
+
+    def copy_warnings(self):
+        """The new warnings of the last test for Claude."""
+        report = self.test_result()
+        if self.busy() or report is None or not report.fresh or not self.engine:
+            return
+        root, patch, subject = Path(self.target()), self.patch, self.subject()
+        contents = {state.path: state.content for state in self.review.after}
+        self._collect(lambda: build_message(self.engine, root, report, subject, patch, contents))
 
     def _collect(self, work, misfit: str = ""):
         def done(result):
@@ -3709,7 +3768,7 @@ class ReviewTab(QWidget):
         name = PurePosixPath(first.path).name
         self._status(f"{name}:{first.line} may fill the memory while compiling", "warn")
         self.status.offer(
-            "agent",
+            "robot",
             "Copy for Claude",
             self.copy_for_agent,
             named("Copy the table with its code", "agent"),
@@ -3719,23 +3778,29 @@ class ReviewTab(QWidget):
 
     def _search_patch(self):
         """A search through the new lines of the patch, for a job."""
-        review, ignored = self.review, frozenset(self.host.ignored_secrets)
-        after = {state.path: state.content for state in review.after}
-        return lambda: (review.patch.digest, leaks.in_patch(review.patch, after, ignored))
+        review, engine, key = self.review, self.engine, self._leak_key()
+        return lambda: (key, engine.leaks_in_patch(review, key[2]))
+
+    def _leak_key(self) -> tuple:
+        """An earlier search only counts for the same patch, repository and wishes."""
+        if self.review is None:
+            return ()
+        root = self.review.repo.root
+        return self.review.patch.digest, path_key(root), self.host.protection(root)
 
     def _open_leaks(self, found=None) -> tuple[Leak, ...]:
         """Findings nobody has decided about yet."""
         if found is None:
-            known = self.patch is not None and self._leaks[0] == self.patch.digest
+            known = self.patch is not None and self._leaks[0][:1] == (self.patch.digest,)
             found = self._leaks[1] if known else ()
         decided = self._passed | self.host.ignored_secrets
         return tuple(leak for leak in found if leak.mark not in decided)
 
     def _look_for_leaks(self):
         """Point out secrets while the patch is reviewed, long before anything is committed."""
-        if not self.host.option("check_secrets"):
-            return
         review = self.review
+        if not self.host.protection(review.repo.root):
+            return
         job = Job(self._search_patch(), self)
         self._render_jobs.add(job)
 
@@ -3746,7 +3811,7 @@ class ReviewTab(QWidget):
             job.deleteLater()
             if job.error is not None:
                 logging.getLogger("flowcodr").warning("Secret check: %s", job.error)
-            elif self.patch is not None and job.value[0] == self.patch.digest:
+            elif job.value[0] == self._leak_key():
                 self._leaks = job.value
                 if self.review is review and not self._applied:
                     self._show_leaks()
@@ -3758,15 +3823,20 @@ class ReviewTab(QWidget):
         found = self._open_leaks()
         if not found:
             return
-        listing = "\n".join(f"{leak.place}: {leak.kind} {leak.shown}" for leak in found)
-        self.diagnostics.appendPlainText(f"\nPossible secrets:\n{listing}")
+        # a private word itself stays out of every log
+        listing = "\n".join(
+            f"{leak.place}: {leak.kind} {'' if leak.private else leak.shown}".rstrip()
+            for leak in found
+        )
+        self.diagnostics.appendPlainText(f"\nShould not get out:\n{listing}")
         if self.busy() or not self._ready_shown:
             return
         first = found[0]
         name = PurePosixPath(first.path).name
         place = f"{name}:{first.line}" if first.line else name
         more = f" and {len(found) - 1} more" if len(found) > 1 else ""
-        self._status(f"Possible secret in {place}{more}", "warn")
+        what = "Private word" if first.private else "Possible secret"
+        self._status(f"{what} in {place}{more}", "warn")
         self.status.offer("search", "Show", lambda: self.show_leak(first), first.kind)
 
     def show_leak(self, leak: Leak):
@@ -3777,7 +3847,8 @@ class ReviewTab(QWidget):
 
     def _after_secret_check(self, kind: str, search, proceed) -> bool:
         """Go on with `proceed` once nothing looks like a secret, or the user says so."""
-        if not self.host.option("check_secrets"):
+        root = self.review.repo.root if self.review else self.repos.currentData()
+        if not self.host.protection(root):
             return proceed()
 
         def failed(error):
@@ -3789,7 +3860,7 @@ class ReviewTab(QWidget):
             search,
             lambda found: self._ask_about_leaks(kind, found, proceed),
             failed,
-            root=self.review.repo.root if self.review else self.repos.currentData(),
+            root=root,
         )
 
     def _ask_about_leaks(self, kind: str, found, proceed, problem: str = "") -> bool:
@@ -3813,19 +3884,19 @@ class ReviewTab(QWidget):
         finally:
             self._asking = False
         if not accepted:
-            self._status(f"{kind.capitalize()} cancelled, possible secret", "warn")
+            private = bool(found) and all(leak.private for leak in found)
+            what = "private word" if private else "possible secret"
+            self._status(f"{kind.capitalize()} cancelled, {what}", "warn")
             self._chain_end(False)
             return False
         self._passed |= {leak.mark for leak in found}
         return proceed()
 
     def _check_patch_secrets(self, chain: bool | None, proceed) -> bool:
-        """Ask before the apply when the commit is made in another program, which asks nobody."""
-        if chain is None:
-            chain = self.host.option("commit_after_apply") and not self.commits_elsewhere()
-        if chain or not self.host.option("check_secrets"):
+        """Ask before anything is written. The commit asks again only about what is new in it."""
+        if not self.host.protection(self.review.repo.root):
             return proceed()
-        if self._leaks[0] == self.review.patch.digest:
+        if self._leaks[0] == self._leak_key():
             return self._ask_about_leaks("apply", self._leaks[1], proceed)
 
         def found(result):
@@ -3835,6 +3906,10 @@ class ReviewTab(QWidget):
         search = self._search_patch()
         return self._after_secret_check("apply", lambda: found(search()), proceed)
 
+    def through(self) -> bool:
+        """Applied, and nothing is left that the user could want to do with it."""
+        return self._applied and not (self.offers_commit() or self.can_push() or self.busy())
+
     def can_test(self) -> bool:
         """Whether the files of the patch can be compiled in a copy of the repository."""
         if self._applied or self._editing is not None or self._draft_dirty:
@@ -3842,9 +3917,9 @@ class ReviewTab(QWidget):
         if not self.review or not self._review_target_matches():
             return False
         builds, root = self.host.builds, self.review.repo.root
-        if not builds.matters(self.patch.paths) or not builds.plan(root).ready:
+        if not builds.matters(self.patch.paths) or not builds.prepared(root):
             return False
-        return not builds.leads_outside(root)
+        return builds.plan(root).ready and not builds.leads_outside(root)
 
     def wants_test(self) -> bool:
         """Applying compiles the patch first, unless it already passed."""
@@ -3884,6 +3959,122 @@ class ReviewTab(QWidget):
             return None
         return last if self._applied_at and last.started >= self._applied_at else None
 
+    def _stops_with(self, button) -> bool:
+        """Whether this button stops the running build: the one whose click began it."""
+        if self._ticket_of_build is None:
+            return False
+        own = {"test": self.test_button, "try": self.try_button}
+        return button is own.get(self._begun_with, self.apply_button)
+
+    def _stop_clicked(self):
+        # the second half of a double click must not end what the first one began
+        if time.monotonic() - self._build_began > SETTLE:
+            self.stop_build()
+
+    def _primary_clicked(self):
+        if self._stops_with(self.apply_button):
+            self._stop_clicked()
+        else:
+            self.primary()
+
+    def _test_clicked(self):
+        if self._stops_with(self.test_button):
+            self._stop_clicked()
+        else:
+            self.test_build()
+
+    def can_try(self) -> bool:
+        """Whether the program of the repository can be started with the patch."""
+        if self._applied or self._editing is not None or self._draft_dirty:
+            return False
+        if not self.review or not self._review_target_matches():
+            return False
+        builds, root = self.host.builds, self.review.repo.root
+        if not builds.prepared(root) or not builds.plan(root).ready:
+            return False
+        if builds.leads_outside(root):
+            return False
+        return self.host.programs.has_program(root)
+
+    def _try_clicked(self):
+        root = self.review.repo.root if self.review else None
+        if self._stops_with(self.try_button):
+            self._stop_clicked()
+        elif root is not None and self.host.programs.active(root, True):
+            self.host.programs.stop(root, True)
+        else:
+            self.try_patch()
+
+    def try_patch(self):
+        """Start the program as it would be with the patch. Nothing is applied."""
+        if self.busy() or not self.can_try():
+            return
+        review, key, builds = self.review, self._test_key(), self.host.builds
+        root = review.repo.root
+        builds.keep_plan(root)
+        modes = builds.plan(root).wanted(TEST, self._through)
+
+        def done(report: Report):
+            self._ticket_of_build = None
+            if report.stopped == "cancelled":
+                self._status(report.summary)
+            elif not report.ok:
+                self._tested = key, report
+                self._show_test(report)
+                self._build_failed(report.summary)
+            else:
+                if len(modes) == 1 and Mode.parse(modes[0]).builds:
+                    # the same build as before applying, so it is not made twice
+                    self._tested = key, report
+                    self._show_test(report)
+                self._status("Starting", "busy")
+                self.host.programs.start(
+                    root, report.outputs, tried=True, owner=self, failed=self._not_started
+                )
+            self._build_over(False)
+
+        self._begin("try")
+        self._begun_with = "try"
+        self._start_build(
+            builds.start(
+                root,
+                action=TRY,
+                test=True,
+                modes=modes,
+                patched=review.after,
+                cause=self.patch,
+                title=self.title(),
+                done=done,
+                owner=self,
+            )
+        )
+
+    def _not_started(self, problem: str):
+        self._status(problem, "error")
+
+    def program_changed(self, running):
+        """The program of this patch was started or is over."""
+        if running is not None and not self.busy():
+            failed = running.failed or running.crash is not None
+            if not failed:
+                self._status(running.summary, "ok" if not running.over.is_set() else "info")
+            elif running.failed:
+                self._status(running.summary, "error")
+        self._controls()
+
+    def program_crashed(self, report: Report):
+        """Where it happened, with the code of the patch and a message for Claude."""
+        self._crash = report
+        self._show_problems(report)
+        self.tabs.setCurrentIndex(TAB_BUILD)
+        text = report.problems[0].text if report.problems else ""
+        self._status(f"{report.title}: {text}"[:200], "error")
+        tip = named("Copy the calls with their code", "agent")
+        self.status.offer("robot", "Copy for Claude", self.copy_for_agent, tip)
+
+    def shows_crash_of(self, root) -> bool:
+        return self._crash is not None and self._crash.root == str(root)
+
     def test_build(self):
         """Compile the patched files in a copy. Nothing is applied."""
         if self.busy() or not self.can_test():
@@ -3893,6 +4084,7 @@ class ReviewTab(QWidget):
 
     def stop_build(self):
         self.host.builds.cancel(self._ticket_of_build)
+        self._controls()
 
     def apply_untested(self):
         """Apply although the test failed. The user has seen the errors."""
@@ -3904,7 +4096,7 @@ class ReviewTab(QWidget):
 
     def _test_first(self, chain: bool | None, held: str):
         builds = self.host.builds
-        if self.review and not builds.known(self.review.repo.root):
+        if self.review and not builds.prepared(self.review.repo.root):
             # the search for something to build has only just begun
             def known():
                 if isValid(self):
@@ -3914,7 +4106,7 @@ class ReviewTab(QWidget):
             self._begin("test")
             self._searching = True
             self._status("Looking for solutions", "busy")
-            builds.when_known(self.review.repo.root, known)
+            builds.when_prepared(self.review.repo.root, known)
             self._controls()
             return True
         return self._test_known(chain, held)
@@ -3941,17 +4133,22 @@ class ReviewTab(QWidget):
                 self._status(report.summary)
             elif report.ok:
                 self._status(f"{report.summary}, {length(report.seconds)}", "ok")
+                if report.fresh:
+                    tip = "Copy the new warnings with their code"
+                    self.status.offer("robot", "Copy for Claude", self.copy_warnings, tip)
             else:
                 self._build_failed(report.summary)
             self._build_over(then is not None)
 
         self._begin("test")
+        self._begun_with = "test" if then is None else "apply"
         return self._start_build(
             self.host.builds.start(
                 review.repo.root,
                 test=True,
                 modes=modes,
                 patched=review.after,
+                cause=self.patch,
                 title=self.title(),
                 done=done,
                 owner=self,
@@ -3966,7 +4163,7 @@ class ReviewTab(QWidget):
         # a build that ended at once has called back already
         if ticket.over:
             return True
-        self._ticket_of_build = ticket
+        self._ticket_of_build, self._build_began = ticket, time.monotonic()
         self.build_progressed(ticket)
         self._controls()
         return True
@@ -3986,12 +4183,8 @@ class ReviewTab(QWidget):
     def _build_failed(self, text: str):
         self._fail()
         self._status(text, "error")
-        self.status.offer(
-            "agent",
-            "Copy for Claude",
-            self.copy_for_agent,
-            named("Copy the errors with their code", "agent"),
-        )
+        tip = named("Copy the errors with their code", "agent")
+        self.status.offer("robot", "Copy for Claude", self.copy_for_agent, tip)
 
     def _build_over(self, chained: bool):
         if chained:
@@ -4003,7 +4196,7 @@ class ReviewTab(QWidget):
         self._catch_up()
         self.host.job_finished(self)
 
-    def _show_test(self, report: Report):
+    def _show_problems(self, report: Report):
         contents = {}
         if self.review:
             root = self.review.repo.root
@@ -4015,12 +4208,15 @@ class ReviewTab(QWidget):
             return contents[key] if key in contents else from_disk(path)
 
         self.problems.show_report(report, load)
-        count = report.errors
-        tone = "ok" if report.ok else "error"
+        count = report.errors or report.fresh
+        tone = "error" if not report.ok else "warn" if report.fresh else "ok"
         self.tabs.setTabVisible(TAB_BUILD, True)
         self.tabs.setTabIcon(TAB_BUILD, icons.icon("hammer", tone))
         self.tabs.setTabText(TAB_BUILD, f"Build  {count}" if count else "Build")
         self.name_pages()
+
+    def _show_test(self, report: Report):
+        self._show_problems(report)
         if not report.ok:
             self.tabs.setCurrentIndex(TAB_BUILD)
         self.diagnostics.appendPlainText("\n".join(("", report.summary, *report.lines[-200:])))
@@ -4050,8 +4246,11 @@ class ReviewTab(QWidget):
             self._build_over(True)
 
         self._begin("build")
+        self._begun_with = "apply"
         # the files are written, so the other patches may look at them meanwhile
-        ticket = host.builds.start(root, modes=modes, title=self.title(), done=done, owner=self)
+        ticket = host.builds.start(
+            root, modes=modes, title=self.title(), done=done, owner=self, cause=self.patch
+        )
         self._start_build(ticket)
         return True
 
@@ -4270,10 +4469,10 @@ class ReviewTab(QWidget):
                 self.look_outside(force=True)
                 return
             if not checked:
-                ignored = frozenset(self.host.ignored_secrets)
+                wanted = self.host.protection(root)
                 self._after_secret_check(
                     "commit",
-                    lambda: engine.leaks_in_commit(plan, text, ignored),
+                    lambda: engine.leaks_in_commit(plan, text, wanted),
                     lambda: planned(plan, True),
                 )
                 return
@@ -4481,12 +4680,12 @@ class ReviewTab(QWidget):
             self._status(str(error).splitlines()[0], "error")
             self._chain_end(False)
 
-        ignored = frozenset(self.host.ignored_secrets)
+        wanted = self.host.protection(root)
         # the commit that was checked is the one that is pushed
         head: list[str] = []
 
         def search():
-            checked, found = engine.leaks_in_push(root, branch, ignored)
+            checked, found = engine.leaks_in_push(root, branch, wanted)
             head[:] = [checked]
             return found
 
@@ -4516,7 +4715,7 @@ class ReviewTab(QWidget):
             self._to_build = False
             root = self.review.repo.root
             if modes := self.host.builds.modes_after(root, quick):
-                self.host.builds.build_later(root, modes)
+                self.host.builds.build_later(root, modes, self.patch)
         self._history = self._mark_history()
         self._controls()
         if wrote:
@@ -4542,11 +4741,11 @@ class ReviewTab(QWidget):
 
     def eventFilter(self, watched, event):
         if watched is self.files.viewport() and event.type() == QEvent.Type.MouseButtonPress:
-            item = self.files.itemAt(event.position().toPoint())
+            point = event.position().toPoint()
+            index = self.files.index_at(point)
+            item = self.files.item_of(index)
             if item is not None and self.review:
-                rect = self.files.visualItemRect(item)
-                if FileDelegate.state_hit(rect, event.position().toPoint()):
-                    index = item.data(0, ROLE_INDEX)
+                if FileDelegate.state_hit(self.files.visualItemRect(item), point):
                     self._set_reviewed(index, index not in self._reviewed)
                     return True
             if item is not None and event.button() == Qt.MouseButton.LeftButton:

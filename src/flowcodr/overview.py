@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from math import ceil
 
@@ -88,6 +89,7 @@ class ChangeOverview(QScrollBar):
         super().__init__(Qt.Orientation.Vertical, editor)
         self.editor = editor
         self.data = OverviewData()
+        self._quiet: tuple[frozenset[int], frozenset[int]] = frozenset(), frozenset()
         self._dragging = False
         self._strip: QPixmap | None = None
         self.setObjectName("changeOverview")
@@ -97,8 +99,31 @@ class ChangeOverview(QScrollBar):
         self.setAccessibleName("File change overview")
         self.setMouseTracking(True)
 
+    def set_quiet(self, removed: frozenset[int], added: frozenset[int]):
+        """Rows that only moved, whose marks step back."""
+        if (removed, added) != self._quiet:
+            self._quiet = removed, added
+            self._strip = None
+            self.update()
+
+    def _marks(self) -> Iterator[tuple[Marker, str]]:
+        """The markers with the name of their color. Parts that only moved are quiet."""
+        for marker in self.data.markers:
+            rows = self._quiet[0 if marker.kind == "removed" else 1]
+            if not rows:
+                yield marker, marker.kind
+                continue
+            start = marker.start
+            while start < marker.end:
+                quiet, end = start in rows, start + 1
+                while end < marker.end and (end in rows) == quiet:
+                    end += 1
+                yield Marker(start, end, marker.kind), "quiet" if quiet else marker.kind
+                start = end
+
     def set_data(self, data: OverviewData):
         self.data = data
+        self._quiet = frozenset(), frozenset()
         self._dragging = False
         self._strip = None
         self.setEnabled(data.rows > 0)
@@ -195,11 +220,15 @@ class ChangeOverview(QScrollBar):
         painter = QPainter(strip)
         # runs below one pixel fall together
         marks = {
-            (*place, marker.kind)
-            for marker in self.data.markers
+            (*place, color)
+            for marker, color in self._marks()
             if (place := self._place(marker, *track.getRect())) is not None
         }
-        colors = {"removed": QColor(C.REMOVED), "added": QColor(C.ADDED)}
+        colors = {
+            "removed": QColor(C.REMOVED),
+            "added": QColor(C.ADDED),
+            "quiet": QColor(C.LINE_STRONG),
+        }
         for x, y, width, height, kind in sorted(marks):
             painter.fillRect(x, y, width, height, colors[kind])
         painter.end()

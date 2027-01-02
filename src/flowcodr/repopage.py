@@ -81,6 +81,7 @@ from .repolist import (
 )
 from .repomenu import (
     add_places,
+    service_of,
     show_folder,
     show_history,
     show_page,
@@ -143,9 +144,12 @@ class RepositoriesView(QWidget):
         self._result = ""
         self._undo = None
         self._finding = None
+        self._more_folders: list[tuple] = []
         # a commit whose files were asked for before they were read
         self._opening: Commit | None = None
         self._push_problems: dict[str, str] = {}
+        # a commit that somebody wants to see before it is on the list
+        self._wished: tuple[str, str] | None = None
         self._build()
         self.repos.changed.connect(self._changed)
         self.repos.progressed.connect(self._progressed)
@@ -319,17 +323,15 @@ class RepositoriesView(QWidget):
     def _build_bar(self) -> QWidget:
         """What can be done with the chosen repositories, and how all of them are doing."""
         bar = self.bar = ActionBar()
-        self.main_button = BarButton("download", "Pull all", self.primary, main=True)
+        self.main_button = BarButton(
+            "download", "Pull all", self.primary, main=True, stop=self._stop_pulls
+        )
         self.all_button = BarButton("download", "Pull all", self.pull_all)
         self.push_button = BarButton("upload", "Push", self.push)
         self.check_button = BarButton(
             "refresh", "Check", self.check_chosen, Hint("Check for updates", "check")
         )
-        self.stop_button = BarButton(
-            "stop", "Stop", self._stop_pulls, "Leave out the repositories that wait"
-        )
         bar.add(self.main_button, self.all_button, self.push_button, self.check_button)
-        bar.add(self.stop_button)
         bar.add_divider()
         self.folder_button = BarButton(
             "folder", "Folder", self.open_folder, Hint("Open folder", "reveal")
@@ -342,7 +344,7 @@ class RepositoriesView(QWidget):
             "studio", "Solution", one(show_solution, self.host), "Open in Visual Studio"
         )
         self.web_button = BarButton(
-            "globe", "Browser", one(show_page, self.host), "Open in browser"
+            "external", "Website", one(show_page, self.host), "Open in browser"
         )
         self.build_button = BarButton("hammer", "Build", one(self.build))
         self.history_button = BarButton(
@@ -821,6 +823,7 @@ class RepositoriesView(QWidget):
         self._fit_filters()
         self.search.set_note(f"{number:,}" if words else "")
         self._show_problem()
+        self._show_wished()
 
     def _count_new(self):
         """A commit is not new any more once it was looked at. While only the new ones are listed
@@ -954,9 +957,9 @@ class RepositoriesView(QWidget):
             # it opens as soon as it was read
             self._opening = self.detail.commit
             return
-        if self.detail.files.currentRow() < 0:
-            self.detail.files.setCurrentRow(0)
-        self._file_picked(max(0, self.detail.files.currentRow()), True)
+        at = max(0, self.detail.current_file())
+        self.detail.choose_file(at)
+        self._file_picked(at, True)
         self.changes.diff.setFocus()
 
     def _commit_read(self):
@@ -975,8 +978,8 @@ class RepositoriesView(QWidget):
             self.changes.clear()
             self.pages.setTabEnabled(PAGE_CHANGES, False)
             return
-        with QSignalBlocker(self.detail.files):
-            self.detail.files.setCurrentRow(at)
+        with QSignalBlocker(self.detail):
+            self.detail.choose_file(at)
         self.changes.show_file(self.detail.commit, files[at])
 
     def _older(self, root: str):
@@ -1170,6 +1173,17 @@ class RepositoriesView(QWidget):
         self._show_commits()
         self._controls()
 
+    def show_commit(self, root: str, oid: str):
+        """A commit of this repository, as soon as it is on the list."""
+        self._wished = root, oid
+        self._show_wished()
+
+    def _show_wished(self):
+        if self._wished is None or self.chosen != [self._wished[0]]:
+            return
+        if self.commits.show_commit(self._wished[1]):
+            self._wished = None
+
     # states
 
     def _progressed(self):
@@ -1218,24 +1232,27 @@ class RepositoriesView(QWidget):
         if single:
             words = mode_words(self.host.builds.plan(chosen[0]).modes)
             self.build_button.setToolTip(named(f"Build {words}".strip(), "build"))
-        show(self.web_button, bool(found is not None and found.page))
+        page = found.page if found is not None else ""
+        show(self.web_button, bool(page))
+        self.web_button.say(service_of(page) or "Website")
         # the other ones, while something was chosen
         show(self.all_button, bool(chosen))
         others = len(everything) if len(everything) > len(due) or not due else 0
         self.all_button.say("Pull all", others)
         self.all_button.setEnabled(bool(others) and not waiting)
         self.all_button.setToolTip(named("Pull every repository with an update", "apply_all"))
-        show(
-            self.stop_button,
-            self.repos.doing("waiting") > 0,
-        )
         count = self.repos.behind(chosen[0]) if single and due else len(due)
-        self.main_button.say("Pull" if chosen else "Pull all", count)
+        # those that did not begin yet can still be left out
+        stops = self.repos.doing("waiting") > 0
+        self.main_button.offer_stop(stops)
+        self.main_button.say("Stop" if stops else "Pull" if chosen else "Pull all", count)
         self.main_button.set_working(self.repos.doing("running", "waiting") > 0)
-        self.main_button.setEnabled(bool(due) and not waiting)
+        self.main_button.setEnabled(stops or (bool(due) and not waiting))
         noun = "commit" if single else "repository"
         self.main_button.setToolTip(
-            named(f"Pull {counted(count, noun)}", "apply")
+            "Leave out the repositories that wait"
+            if stops
+            else named(f"Pull {counted(count, noun)}", "apply")
             if due and not waiting
             else self._why_not(waiting)
         )
@@ -1358,6 +1375,8 @@ class RepositoriesView(QWidget):
     def add_folders(self, folders: list[Path], otherwise=None):
         """Add every repository in some folders. `otherwise` is for folders without any."""
         if self._finding is not None:
+            # dropped while the folder before it is still searched
+            self._more_folders.append((folders, otherwise))
             return
         if self.host.engine is None:
             self.status.set("Git not found", "warn")
@@ -1368,6 +1387,8 @@ class RepositoriesView(QWidget):
         def done(found: list[Path], error):
             self._finding = None
             self.status.set_background("")
+            if self._more_folders:
+                QTimer.singleShot(0, self, lambda: self.add_folders(*self._more_folders.pop(0)))
             self._result = "added"
             if error is None and not found and otherwise is not None:
                 self._result = ""
@@ -1507,6 +1528,13 @@ class RepositoriesView(QWidget):
             all(map(host.commits_elsewhere, roots)),
             host.set_commits_elsewhere,
         )
+        if host.notifier.wishes.on:
+            switch(
+                "Mute notifications",
+                "Nothing is shown about what happens here",
+                all(map(host.notifier.is_muted, roots)),
+                host.notifier.mute,
+            )
 
     def _add_remove(self, menu: QMenu, roots: list[str]):
         keys = "\tDel"

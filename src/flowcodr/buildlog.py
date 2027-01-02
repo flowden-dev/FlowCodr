@@ -13,7 +13,8 @@ MAX_DETAILS = 12
 _PREFIX = re.compile(r"^\s*\d+(?::\d+)?>")
 _PROBLEM = re.compile(
     r"^(?P<origin>.*?)\s*:\s*(?:(?:Command line|Befehlszeilen)\s*|[\w ]*?\b(?:fatal|schwerwiegender)\s+)?"
-    r"(?P<kind>error|warning|Fehler|Warnung)\s*(?P<code>[A-Z]{1,8}\d{1,6})?\s*:\s*(?P<text>.*)$",
+    r"(?P<kind>error|warning|Fehler|Warnung)\s*(?P<code>[A-Z]{1,8}\d{1,6}|(?-i:[A-Z]{4,14}))?\s*:\s*"
+    r"(?P<text>.*)$",
     re.IGNORECASE,
 )
 _NOTE = re.compile(
@@ -32,6 +33,28 @@ _FOLLOWING = {"MSB6006", "MSB3073", "LNK1120"}
 
 
 @dataclass(frozen=True)
+class Frame:
+    """One call, the innermost one first in every stack."""
+
+    function: str = ""
+    path: str = ""
+    line: int = 0
+    module: str = ""
+    offset: int = 0
+
+    @property
+    def place(self) -> str:
+        name = PureWindowsPath(self.path).name
+        return f"{name}:{self.line}" if name and self.line else name
+
+    def as_text(self) -> str:
+        name = self.function or (f"{self.module} + 0x{self.offset:X}" if self.module else "?")
+        if self.path:
+            return f"{name}  {self.path}({self.line})"
+        return f"{name}  {self.module}" if self.function and self.module else name
+
+
+@dataclass(frozen=True)
 class Problem:
     kind: str
     text: str
@@ -43,6 +66,10 @@ class Problem:
     source: str = ""
     project: str = ""
     details: tuple[str, ...] = ()
+    # those that led to a crash, the innermost first
+    calls: tuple[Frame, ...] = ()
+    # a warning that was not there before the last patch
+    fresh: bool = False
 
     @property
     def name(self) -> str:
@@ -58,7 +85,8 @@ class Problem:
             place += f"({self.line}{f',{self.column}' if self.column else ''})"
         head = f"{place}: " if place else ""
         code = f" {self.code}" if self.code else ""
-        return "\n".join((f"{head}{self.kind}{code}: {self.text}", *self.details))
+        calls = (call.as_text() for call in self.calls)
+        return "\n".join((f"{head}{self.kind}{code}: {self.text}", *self.details, *calls))
 
 
 @dataclass
@@ -74,6 +102,8 @@ class Reader:
     file: str = ""
     phase: str = "Building"
     dropped: int = 0
+    # the names of all files that were compiled, in small letters
+    sources: set[str] = field(default_factory=set)
     _seen: set = field(default_factory=set)
     _open: bool = False
 
@@ -102,6 +132,7 @@ class Reader:
     def _understand(self, line: str, text: str):
         if _SOURCE.match(text) and (not self.known or text.casefold() in self.known):
             self.compiled += 1
+            self.sources.add(text.casefold())
             self.file, self.phase, self._open = text, "Compiling", False
             return
         project = _PROJECT.search(text)

@@ -67,8 +67,9 @@ def _write(stream, data: bytes):
 def _tasks() -> dict:
     from .comparison import compared, pictures_of
     from .excerpt import built
+    from .study import studied
 
-    return {"compare": compared, "pictures": pictures_of, "excerpt": built}
+    return {"compare": compared, "pictures": pictures_of, "excerpt": built, "study": studied}
 
 
 def serve():
@@ -328,6 +329,20 @@ def excerpt(work):
             log.info("Changed lines here: %s", exc)
             cancel.check()
     return built(work)
+
+
+def study(work):
+    """What the review finds out about a whole patch, from a helper if there is one."""
+    from .study import studied
+
+    shared = _shared
+    if shared is not None:
+        try:
+            return shared.run("study", work, turn=Turn(urgent=False))
+        except HelperGone as exc:
+            log.info("Studying the patch here: %s", exc)
+            cancel.check()
+    return studied(work)
 
 
 def compare(work, turn: Turn | None = None):

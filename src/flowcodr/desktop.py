@@ -25,6 +25,22 @@ def shorten_waits() -> bool:
         return False
 
 
+def screen_is_taken() -> bool:
+    """A game, a film or a presentation has the whole screen, or Windows wants silence."""
+    if sys.platform != "win32":
+        return False
+    import ctypes
+
+    state = ctypes.c_int()
+    try:
+        if ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state)):
+            return False
+    except (AttributeError, OSError):
+        return False
+    # busy, Direct3D in full screen, presentation, quiet time
+    return state.value in (2, 3, 4, 6)
+
+
 def set_app_id() -> None:
     """Group taskbar buttons under the app's own icon instead of pythonw's."""
     if sys.platform == "win32":

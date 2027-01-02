@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 
 from . import cancel
 from .buildlog import causes
-from .buildmodel import Report
+from .buildmodel import RUN, Report
 from .engine import eol_hint, snapshot
 from .guard import amount
 from .lookup import source_text
@@ -17,6 +17,7 @@ from .patch import FileChange, Patch, PatchError
 
 MAX_MESSAGE = 60_000
 MAX_ERROR = 12_000
+MAX_CULPRIT = 60_000
 WHOLE_FILE = 160
 AROUND = 14
 # lines around an annotated place
@@ -603,6 +604,16 @@ def problem_message(
 
 def _opening(report: Report, subject: Subject, patch: Patch | None) -> str:
     memory = report.stopped == "memory"
+    if report.action == RUN:
+        return _crash_opening(report, subject, patch)
+    if report.ok:
+        if patch is None:
+            return "The build of my project has new warnings. Fix their cause."
+        did = "tested" if subject.stage == "review" else "applied"
+        return (
+            f"I {did} your patch `{subject.patch}`. It builds, but it brings new warnings. Fix "
+            "their cause and do not only silence them."
+        )
     if report.python:
         return _python_opening(report, subject, patch)
     if patch is None:
@@ -617,9 +628,22 @@ def _opening(report: Report, subject: Subject, patch: Patch | None) -> str:
     return f"I applied {name} and now the build {what}. Find the cause and fix it."
 
 
+def _crash_opening(report: Report, subject: Subject, patch: Patch | None) -> str:
+    name = report.problems[0].source if report.problems else "The program"
+    what = f"`{name}` {'shows an error' if report.title.endswith('error') else 'crashes'}"
+    if patch is None:
+        return f"{what}. Find the cause and fix it."
+    if subject.stage == "review":
+        return f"I tried your patch `{subject.patch}` and {what}. Find the cause and fix it."
+    return f"I applied your patch `{subject.patch}` and {what}. Find the cause and fix it."
+
+
 def _python_opening(report: Report, subject: Subject, patch: Patch | None) -> str:
-    step = f"the step `{report.failed_mode}`" if report.failed_mode else "the checks"
-    what = f"{step} needs too much memory" if report.stopped == "memory" else f"{step} fails"
+    memory = report.stopped == "memory"
+    if report.failed_mode:
+        what = f"the step `{report.failed_mode}` {'needs too much memory' if memory else 'fails'}"
+    else:
+        what = f"the checks {'need too much memory' if memory else 'fail'}"
     if patch is None:
         return f"On my computer {what}. Find the cause and fix it."
     did = "tested" if subject.stage == "review" else "applied"
@@ -627,6 +651,11 @@ def _python_opening(report: Report, subject: Subject, patch: Patch | None) -> st
 
 
 def _build_facts(report: Report) -> str:
+    if report.action == RUN:
+        code = report.problems[0].code if report.problems else ""
+        return f"- Ran for: {max(1, round(report.seconds))} s" + (
+            f"\n- Code: `{code}`" if code else ""
+        )
     mode = report.failed_mode or ", ".join(m.replace("|", " ").strip() for m in report.modes)
     row = f"- {'Step' if report.python else 'Build'}: `{mode}` of `{report.solution}`"
     return f"{row} with {report.studio}" if report.studio else row
@@ -664,7 +693,7 @@ def build_message(
     branch, commit = _repository(engine, root)
     subject = subject or Subject("", root.name)
     subject = replace(subject, branch=branch, commit=commit.split(" ", 1)[0])
-    errors = [p for p in report.problems if p.kind == "error"]
+    errors = [p for p in report.problems if p.kind == "error" or (report.ok and p.fresh)]
     first = causes(errors)
     ordered = [*first, *(p for p in errors if p not in first)]
     if report.stopped == "memory":
@@ -684,13 +713,22 @@ def build_message(
     parts[1] += "\n" + _build_facts(report)
     if report.stopped == "memory":
         parts.append(_memory_facts(report))
-    parts.append("## Errors\n\n" + fenced("\n".join(rows) or "No output.", "text"))
+    title = "## Warnings" if report.ok else "## Errors"
+    if report.action == RUN:
+        title = "## Crash"
+    parts.append(f"{title}\n\n" + fenced("\n".join(rows) or "No output.", "text"))
+    if report.action == RUN and report.lines:
+        last = without_folders("\n".join(report.lines[-30:]), root)[-MAX_ERROR:]
+        parts.append("## Last output\n\n" + fenced(last, "text"))
     found = []
     for problem in ordered:
         path = without_folders(problem.path, root).replace("\\", "/")
         # a file outside of the repository keeps its folder and is not shown
         if problem.line and path and not re.match(r"[A-Za-z]:|[/~]", path):
             found.append((path, problem.line))
+    if report.action == RUN:
+        # the calls that led there, as far as they are in the repository
+        found = [*found, *_called(ordered, root)]
     marked = _marked(list(dict.fromkeys(found))[:MAX_PLACES])
     code = _code(root, marked, set(patch.paths) if patch else (), contents)
     parts += code
@@ -700,6 +738,53 @@ def build_message(
     else:
         parts.append("Send me a patch.")
     return _join(parts), sum(map(len, marked.values())) if code else 0
+
+
+def _called(problems, root: Path) -> list[tuple[str, int]]:
+    """The places of a call stack in the repository, the innermost first."""
+    found = []
+    for call in (call for problem in problems for call in problem.calls):
+        path = without_folders(call.path, root).replace("\\", "/")
+        if path and call.line and not re.match(r"[A-Za-z]:|[/~]", path):
+            found.append((path, call.line))
+    return found
+
+
+def culprit_message(engine, root: Path, commits, report: Report | None, seen: bool) -> str:
+    """The commit that broke something, with its changes and what fails since then."""
+    branch, newest = _repository(engine, root)
+    names = ", ".join(f"`{commit.oid[:10]}`" for commit in commits[:12])
+    if len(commits) == 1:
+        opening = f"The commit {names} broke my project. Find the cause in its changes and fix it."
+    else:
+        opening = (
+            f"One of the commits {names} broke my project. Find the cause in their changes and "
+            "fix it."
+        )
+    parts = [f"{opening} Your patch has to fit the current state, not this old one."]
+    parts.append(_facts(Subject("", root.name, branch, newest.split(" ", 1)[0]), newest, []))
+    if report is not None and not report.ok:
+        errors = [p for p in report.problems if p.kind == "error"]
+        text = "\n".join(p.as_text() for p in (causes(errors) or errors)[:40])
+        parts.append(
+            "## What fails since then\n\n" + fenced(without_folders(text, root)[:MAX_ERROR], "text")
+        )
+    elif seen:
+        parts.append("## What fails since then\n\nI saw it in the running program.")
+    left = MAX_CULPRIT
+    for commit in commits[:6]:
+        answer = engine.git.run(
+            root, "show", "--first-parent", "-m", "--format=%B", "--stat=100", "-p", commit.oid
+        ).require()
+        text = answer.stdout.decode("utf-8", "replace").strip()
+        if len(text) > left:
+            text = text[:left] + "\n… and more"
+        left -= len(text)
+        parts.append(f"## Commit {commit.oid[:10]}\n\n" + fenced(text, "diff"))
+        if left <= 0:
+            break
+    parts.append("Send me a patch.")
+    return _join(parts)
 
 
 def hazard_message(

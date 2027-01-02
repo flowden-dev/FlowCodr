@@ -1,6 +1,8 @@
 """The Settings window explains itself without descriptions."""
 
+import re
 import sys
+from pathlib import Path
 
 import pytest
 from conftest import run
@@ -14,6 +16,7 @@ from flowcodr import dialogs
 from flowcodr.desktop import Editor
 from flowcodr.dialogs import SettingsDialog
 from flowcodr.integration import KINDS
+from flowcodr.storage import Store
 from flowcodr.theme import code_family
 
 
@@ -58,7 +61,18 @@ def test_no_descriptions(qtbot, window):
     assert not any("Forget" in text for text in buttons)
     # the repositories have their own view
     names = [dialog.categories.item(i).text() for i in range(dialog.categories.count())]
-    assert names == ["General", "Hotkeys", "Commit", "Build", "Code-Patcher", "System"]
+    assert names == [
+        "General",
+        "Hotkeys",
+        "Notifications",
+        "Review",
+        "Rules",
+        "Private words",
+        "Commit",
+        "Build",
+        "Code-Patcher",
+        "System",
+    ]
     # the changes count when the window closes
     assert not {"Save", "Cancel", "OK"} & set(buttons)
 
@@ -266,3 +280,23 @@ def test_a_new_git_checks_patches_without_a_preview(qtbot, opened, monkeypatch):
     path = engine.git.executable
     save_settings(monkeypatch, opened, lambda dialog: dialog.git_path.setText(path))
     qtbot.waitUntil(lambda: tab.review is not None and opened.idle(), timeout=20000)
+
+
+def every_setting() -> set[str]:
+    """Also those of a later version, because they are found in the source."""
+    found = {"notifications", "news_tips", "muted", "side_panel", "build_panel", "repo_panel"}
+    for path in Path(dialogs.__file__).parent.glob("*.py"):
+        found |= set(re.findall(r'\bget\(\s*"([a-z_]+)"', path.read_text(encoding="utf-8")))
+    return found
+
+
+@pytest.mark.parametrize("damaged", [{"a": 1}, [{"name": 5}, 1, "x", None], "x", 10**12, True])
+def test_damaged_settings_never_stop_the_start(qtbot, tmp_path, repo, patch, damaged):
+    store = Store(tmp_path / "prefs")
+    store.set_many(dict.fromkeys(every_setting(), damaged))
+    window = make_window(qtbot, tmp_path, repo, patch)
+    ready(qtbot, window)
+    for show in (window.show_repos, window.show_builds, window.show_history, window.show_patches):
+        show()
+        qtbot.waitUntil(window.idle)
+    SettingsDialog(window).close()

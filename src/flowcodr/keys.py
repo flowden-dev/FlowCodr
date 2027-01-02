@@ -45,6 +45,7 @@ GROUPS = (
         (
             Action("mark", "check-circle", "Mark file reviewed", "Ctrl+Space"),
             Action("remark", "comment-plus", "Annotate", "Ctrl+[MARK]"),
+            Action("next_finding", "flag", "Next finding", "F9"),
             Action("save_remark", "check", "Save annotation", "Ctrl+Return", EDITOR),
             Action("copy_remarks", "comments", "Copy annotations", "Ctrl+Shift+C"),
             Action("find", "search", "Find", "Ctrl+F"),
@@ -81,7 +82,8 @@ GROUPS = (
             Action("build", "play", "Build or test", "Ctrl+Shift+B"),
             Action("rebuild", "refresh", "Rebuild", "Ctrl+Shift+R"),
             Action("stop_build", "stop", "Stop build", "Ctrl+Shift+X"),
-            Action("agent", "agent", "Copy a problem for Claude", "Ctrl+Shift+A"),
+            Action("try", "play", "Try patch or start program", "F10"),
+            Action("agent", "robot", "Copy a problem for Claude", "Ctrl+Shift+A"),
         ),
     ),
     (

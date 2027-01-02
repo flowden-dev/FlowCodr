@@ -12,6 +12,7 @@ import tempfile
 import time
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 # popups need a screen that is larger than the default one. The path has to be relative,
 # because Qt splits this value at colons
@@ -32,11 +33,15 @@ from PySide6.QtWidgets import QApplication
 from flowcodr import guard, keyboard
 from flowcodr.app import configure
 from flowcodr.buildmodel import Setup
-from flowcodr.buildpage import PAGE_OUTPUT, PAGE_PROJECT, PAGE_SETUP
+from flowcodr.buildpage import PAGE_INVESTIGATOR, PAGE_OUTPUT, PAGE_PROJECT, PAGE_SETUP
 from flowcodr.components import ROLE_LABEL, mono
+from flowcodr.crash import Crash, Frame
 from flowcodr.dialogs import LeakDialog, PatchAllDialog, SettingsDialog
-from flowcodr.storage import HistoryEntry, Store
+from flowcodr.news import COMMITS, News
+from flowcodr.runs import report_of
+from flowcodr.storage import HistoryEntry, Store, path_key
 from flowcodr.theme import C
+from flowcodr.toast import Toast
 from flowcodr.vcxproj import SETTINGS
 from flowcodr.window import TAB_NOTES, MainWindow
 
@@ -513,6 +518,29 @@ EARLIER = (
 OTHER_REPOS = ("game-tools", "notes-cli", "shader-lab", "dotfiles", "build-scripts")
 
 
+# the commits for the picture of the Investigator
+LOGGER = (
+    "Ask for the port only once",
+    "Close the port after an error",
+    "Keep the last value after a reset",
+    "Save the window size",
+    "Show the age of a value",
+    "Add a filter for spikes",
+    "Draw the chart without flicker",
+    "Scale the values of each channel",
+    "Move the parser into its own file",
+    "Reset the counter at midnight",
+    "Write the log in the background",
+    "Read the limits from a file",
+)
+LOGGER_CHECK = """import sys
+
+if {broken}:
+    print("logger.py(1): error: test_scale: 40.0 is not 0.4")
+    sys.exit(1)
+"""
+
+
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True).stdout
 
@@ -780,7 +808,70 @@ class Stage:
         page.set_value(SETTINGS["ClCompile/WarningLevel"], "Level3")
         self.save("project.png")
         page.discard()
+        self.crash()
+        self.investigator()
         window.show_patches()
+
+    def crash(self):
+        """A program that ended with an access violation."""
+        calls = (
+            ("Renderer::draw", "render/Renderer.cpp", "++drawn"),
+            ("Window::run", "viewer/Window.cpp", "Window::run"),
+            ("main", "viewer/main.cpp", "window.run"),
+        )
+        frames = []
+        for name, path, text in calls:
+            rows = (self.viewer / path).read_text(encoding="utf-8").split("\n")
+            line = next(number for number, row in enumerate(rows, 1) if text in row)
+            frames.append(Frame(name, str(self.viewer / path), line, "viewer.exe"))
+        frames.append(Frame("invoke_main", module="viewer.exe"))
+        frames.append(Frame("BaseThreadInitThunk", module="KERNEL32.DLL"))
+        running = SimpleNamespace(
+            root=str(self.viewer),
+            launch=SimpleNamespace(copy=None),
+            tried=False,
+            started=time.time() - 9,
+            seconds=8,
+            lines=[],
+        )
+        found = Crash("viewer.exe", "Access violation reading 0x18", "0xC0000005", tuple(frames))
+        view, programs = self.window.build_view, self.window.programs
+        programs._crashes[path_key(self.viewer)] = report_of(running, found)
+        view.show_crash(str(self.viewer))
+        self.wait(lambda: view.problems.code.lines)
+        self.save("crash.png")
+
+    def investigator(self):
+        """A branch on which the scale of a value broke five commits ago."""
+        names = "GIT_COMMITTER_DATE", "GIT_AUTHOR_DATE"
+        os.environ.update(dict.fromkeys(names, f"{int(time.time()) - 600_000} +0000"))
+        repo = make_repo(self.folder / "dev", "port-logger", {"README.md": "# port-logger\n"})
+        people = ("Mara Lind", "Jonas Weber", "Aiko Tanaka")
+        for number, subject in enumerate(LOGGER):
+            broken = number >= len(LOGGER) - 5
+            (repo / "logger.py").write_text(f"STEP = {number}\n")
+            (repo / "check.py").write_text(LOGGER_CHECK.format(broken=broken))
+            git(repo, "add", ".")
+            person = people[number % 3]
+            git(repo, "config", "user.name", person)
+            git(repo, "config", "user.email", f"{person.split()[0].lower()}@example.invalid")
+            when = f"{int(time.time()) - (len(LOGGER) - number) * 40_000} +0000"
+            os.environ.update(dict.fromkeys(names, when))
+            git(repo, "commit", "-qm", subject)
+        for name in names:
+            del os.environ[name]
+        window, view = self.window, self.window.build_view
+        window.remember_repo(repo)
+        command = f"Tests = {sys.executable} check.py"
+        window.builds.save_setup(repo, Setup(".", ("Tests|$",), commands=(command,)))
+        window.show_builds(str(repo))
+        self.idle()
+        window.show_page(PAGE_INVESTIGATOR)
+        page = view.investigator
+        self.wait(lambda: page.list.count() > len(LOGGER))
+        page.button.click()
+        self.wait(lambda: page.search.culprits)
+        self.save("investigator.png")
 
     def light(self):
         self.app._appearance.choose("light")
@@ -1060,6 +1151,21 @@ class TeamStage(Stage):
         self.wait(lambda: view.detail.details and view.detail.details.commit.oid == first.oid)
         self.wait(lambda: view.detail._reading is None and view.detail.feed.files)
         self.save("repositories.png")
+        news = News(
+            COMMITS,
+            next(r for r in self.window.saved_repos() if Path(r).name == "stats-hud"),
+            "Mara Lind",
+            "Show the ping in the lobby",
+            "Mara Lind",
+            "mara@example.invalid",
+            more=1,
+        )
+        toast = Toast(self.window.notifier.message(news))
+        toast.adjustSize()
+        room = self.window.rect().bottomRight() - toast.rect().bottomRight()
+        toast.move(self.window.pos() + room - QPoint(20, 48))
+        self.save("notification.png", popup=toast)
+        toast.deleteLater()
 
     def close(self):
         self.window.close()

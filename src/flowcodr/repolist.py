@@ -36,7 +36,7 @@ from . import icons
 from .components import ROLE_INFO
 from .projects import NONE, PALETTE, Project, Scope
 from .storage import path_key
-from .theme import C, mixed, shown
+from .theme import C, mixed, project_shade
 
 # the keys of the sections. Those of a project and of a kind of build have a number or name too
 FAVORITES, UPDATES, PROBLEMS, REST, PROJECT = "favorites", "updates", "problems", "rest", "project"
@@ -409,8 +409,8 @@ class RepoDelegate(QStyledItemDelegate):
 
     def _color(self, row: Row) -> str:
         if row.projects:
-            return shown(row.projects[0].color)
-        return shown(own_color(row.name)) if self.own_colors else ""
+            return project_shade(row.projects[0].color)
+        return project_shade(own_color(row.name)) if self.own_colors else ""
 
     def _paint_tile(self, painter, rect: QRect, row: Row):
         """The first letter in the color of the project. While something runs it turns."""
@@ -473,7 +473,7 @@ class RepoDelegate(QStyledItemDelegate):
             place = QRect(left, rect.center().y() - 7, wide, 17)
             painter.setPen(QColor(C.DIM))
             if project is not None:
-                color = shown(project.color)
+                color = project_shade(project.color)
                 painter.setPen(Qt.PenStyle.NoPen)
                 painter.setBrush(QColor(mixed(color, C.PANEL, TINT)))
                 painter.drawRoundedRect(place, 4, 4)

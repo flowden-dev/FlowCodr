@@ -142,6 +142,10 @@ def test_pictures_in_a_patch(qtbot, tmp_path, repo):
     tab = ready(qtbot, window)
     wait_idle(qtbot, window)
     view, canvas = tab.diff.picture, tab.diff.picture.canvas
+    # the document comes before the pictures
+    assert tab.current_change().path == "guide.pdf"
+    tab.step_file(1)
+    wait_idle(qtbot, window)
     assert tab.current_change().path == "art.png"
     assert tab.diff.shows_picture and canvas.both and canvas.beside
     view.prefer_slider(True)
@@ -150,9 +154,9 @@ def test_pictures_in_a_patch(qtbot, tmp_path, repo):
     assert not tab.raw_button.isEnabled()
     # an enlarged version covers the old one
     assert canvas.target(0, canvas._areas()[0][1]) == canvas.target(1, canvas._areas()[1][1])
-    assert tab._reviewed == {0}
+    assert tab._reviewed == {0, 1}
 
-    tab.step_file(1)
+    tab.step_file(-1)
     wait_idle(qtbot, window)
     assert tab.current_change().path == "guide.pdf"
     assert view.place.text() == "1 / 2" and not canvas.both
@@ -160,7 +164,7 @@ def test_pictures_in_a_patch(qtbot, tmp_path, repo):
     qtbot.waitUntil(lambda: view.place.text() == "2 / 2", timeout=10000)
     assert not view.following.isEnabled()
 
-    tab.step_file(1)
+    tab._select_file(tab.index_of("logo.svg"))
     wait_idle(qtbot, window)
     assert tab.diff.shows_picture and tab.raw_button.isEnabled()
     qtbot.mouseClick(tab.raw_button, LEFT)

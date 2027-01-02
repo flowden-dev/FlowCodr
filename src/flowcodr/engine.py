@@ -21,9 +21,11 @@ from pathlib import Path
 
 from . import cancel
 from .git import Git
-from .leaks import Added, Leak, added_file, added_lines, in_added, in_diff, is_binary
+from .leaks import AUTHOR, MESSAGE, Added, Leak, added_file, added_lines, is_binary, patch_files
 from .patch import Patch, PatchError, replace_block, safe_path
+from .protection import Protection, Visibility, remotes
 from .storage import path_key, repository_lock
+from .wire import Wire
 
 MAX_FILE_BYTES = 32 * 1024 * 1024
 MAX_TOTAL_BYTES = 256 * 1024 * 1024
@@ -41,6 +43,8 @@ DIFF_OPTIONS = (
     "--src-prefix=a/",
     "--dst-prefix=b/",
 )
+# without a wish of the user
+ALL = Protection()
 AGAINST_HEAD = ("diff", "--name-only", "-z", "--no-renames", "HEAD")
 
 
@@ -583,6 +587,9 @@ class Engine:
     def __init__(self, git: Git, data_dir: Path):
         self.git = git
         self.data_dir = data_dir
+        # asks servers without starting a program
+        self.wire = Wire(git)
+        self.visibility = Visibility(self.wire)
         self._scanned: dict[str, tuple[float, tuple, RepoState]] = {}
         # patches that Git and the parser read the same way
         self._validated: set[str] = set()
@@ -1348,9 +1355,22 @@ class Engine:
                 result.detail,
             )
 
-    def leaks_in_commit(self, plan: CommitPlan, message: str, ignored=()) -> tuple[Leak, ...]:
-        """What looks like a secret in the files as they are about to be committed."""
+    def remotes(self, root: Path) -> tuple[str, ...]:
+        """The addresses a repository sends to."""
+        return remotes(self.git, root)
+
+    def leaks_in_patch(self, review: Review, protection: Protection = ALL) -> tuple[Leak, ...]:
+        """What a patch would bring into the repository that should not be there."""
+        after = {state.path: state.content for state in review.after}
+        checks = protection.ready(self, review.repo.root)
+        return checks.find(patch_files(review.patch, after))
+
+    def leaks_in_commit(
+        self, plan: CommitPlan, message: str, protection: Protection = ALL
+    ) -> tuple[Leak, ...]:
+        """What should not get out, in the files as they are about to be committed."""
         root, untracked = plan.root, set(plan.untracked)
+        checks = protection.ready(self, root)
         if self.git.run(root, "rev-parse", "--verify", "--quiet", "HEAD").code:
             untracked = set(plan.paths)
         states = {state.path: state for state in snapshot(root, plan.paths)}
@@ -1373,12 +1393,18 @@ class Engine:
                 max_output=LEAK_OUTPUT,
             ).require()
             parts.append(answer.stdout)
-        text = Added("commit message", tuple(enumerate(message.splitlines(), 1)))
+        texts = [Added(MESSAGE, tuple(enumerate(message.splitlines(), 1)))]
+        if checks.words:
+            author = self.git.run(root, "var", "GIT_AUTHOR_IDENT")
+            name = author.stdout.decode("utf-8", "replace").rpartition(">")[0]
+            texts.append(Added(AUTHOR, ((1, name),)))
         found = (added for part in parts for added in added_lines(part))
-        return in_added((*whole, *found, text), ignored)
+        return checks.find((*whole, *found, *texts))
 
-    def leaks_in_push(self, root: Path, branch: str, ignored=()) -> tuple[str, tuple[Leak, ...]]:
-        """The commit a push would send, and what looks like a secret in every commit on the way.
+    def leaks_in_push(
+        self, root: Path, branch: str, protection: Protection = ALL
+    ) -> tuple[str, tuple[Leak, ...]]:
+        """The commit a push would send, and what should not get out in every commit on the way.
         A secret that a later commit removes is still sent."""
         head = self.git.run(root, "rev-parse", "HEAD").require().stdout.decode().strip()
         server = self.git.run(root, "rev-parse", "--verify", "--quiet", f"{branch}@{{upstream}}")
@@ -1387,7 +1413,7 @@ class Engine:
         answer = self.git.run(
             root,
             "log",
-            "--format=%x00commit %h%n%B%n%x00",
+            "--format=%x00commit %h%n%B%n%x00author %an <%ae>%n%x00",
             "--no-show-signature",
             "-p",
             "--cc",
@@ -1397,7 +1423,8 @@ class Engine:
             timeout=120,
             max_output=LEAK_OUTPUT,
         ).require()
-        return head, in_diff(answer.stdout, ignored)
+        checks = protection.ready(self, root)
+        return head, checks.find(added_lines(answer.stdout))
 
     def is_pushed(self, root: Path, commit: str) -> bool:
         """Whether a branch of a server is known to hold a commit."""

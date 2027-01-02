@@ -50,9 +50,9 @@ def test_open_larger_patch_with_active_filter(qtbot, tmp_path, repo, patch, monk
     with qtbot.captureExceptions() as errors:
         tab._loaded(Patch.parse(patch.data + ADDITION))
     assert not errors
-    assert tab.files.topLevelItemCount() == 2
+    assert len(tab.files.shown()) == 2
     assert not tab.file_filter.text()
-    assert all(not tab.files.topLevelItem(i).isHidden() for i in range(2))
+    assert all(not tab.files.item_of(i).isHidden() for i in range(2))
 
 
 @pytest.mark.parametrize("control", ["\x0c", "\u2028", "\u2029", "\x85"])

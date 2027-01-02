@@ -201,7 +201,7 @@ def unmatched(qtbot, tmp_path, repo, patch, path=None):
 
 
 def pick(qtbot, tab, index):
-    tab.files.setCurrentItem(tab.files.topLevelItem(index))
+    tab.files.setCurrentItem(tab.files.item_of(index))
     qtbot.waitUntil(lambda: tab._active_render is None, timeout=10000)
     return "\n".join(line.text for line in tab.diff.rendered.right)
 

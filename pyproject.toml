@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flowcodr"
-version = "2.4.2"
+version = "2.5.0"
 description = "Review patches, test them with Visual Studio, then apply, commit and push them from one window."
 readme = "README.md"
 requires-python = ">=3.11,<3.14"
 license = "MIT"
 authors = [{name = "FlowCodr contributors"}]
 dependencies = ["PySide6-Essentials==6.8.3", "Pygments==2.21.0", "markdown-it-py==4.4.0", "Pillow==13.0.0", "pypdfium2==5.16.1"]
-keywords = ["git", "patch", "diff", "code-review", "visual-studio", "msbuild", "cpp", "windows", "qt"]
+keywords = ["git", "patch", "diff", "code-review", "visual-studio", "msbuild", "cpp", "csharp", "dotnet", "windows", "qt"]
 classifiers = [
   "Programming Language :: Python :: 3",
   "Operating System :: Microsoft :: Windows",
@@ -26,7 +26,7 @@ Issues = "https://github.com/flowden-dev/FlowCodr/issues"
 Changelog = "https://github.com/flowden-dev/FlowCodr/blob/main/CHANGELOG.md"
 
 [project.optional-dependencies]
-dev = ["pytest==8.4.2", "pytest-qt==4.5.0", "pytest-xdist==3.8.0", "ruff==0.17.4", "build==1.6.1"]
+dev = ["pytest==8.4.2", "pytest-qt==4.5.0", "pytest-xdist==3.8.0", "pytest-cov==7.1.0", "coverage==7.18.1", "ruff==0.17.4", "build==1.6.1"]
 packaging = ["pyinstaller==6.22.3"]
 
 [project.gui-scripts]
@@ -44,6 +44,21 @@ pythonpath = ["src"]
 qt_api = "pyside6"
 # a test that hangs says where
 faulthandler_timeout = 120
+
+[tool.coverage.run]
+source_pkgs = ["flowcodr"]
+data_file = "build/coverage/data"
+relative_files = true
+# sees the threads of Qt, and the helper processes too
+core = "sysmon"
+patch = ["subprocess"]
+parallel = true
+
+[tool.coverage.paths]
+source = ["src/flowcodr", "*/src/flowcodr"]
+
+[tool.coverage.report]
+exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
 
 [tool.ruff]
 line-length = 100

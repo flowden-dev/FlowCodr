@@ -100,7 +100,9 @@ class Git:
         max_output: int = MAX_OUTPUT,
         prompts: bool = False,
         extra_env: dict[str, str] | None = None,
+        calm: bool = False,
     ) -> Result:
+        """`calm` is for work that nobody waits for. It gives way to every other program."""
         command = [
             self.executable,
             "--no-pager",
@@ -114,7 +116,10 @@ class Git:
             "apply.whitespace=warn",
             *args,
         ]
-        flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        flags = 0
+        if os.name == "nt":
+            flags = subprocess.CREATE_NO_WINDOW
+            flags |= subprocess.BELOW_NORMAL_PRIORITY_CLASS if calm else 0
         cancel.check()
         with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
             try:

@@ -317,6 +317,10 @@ class CodeTools(QObject):
         )
         action.setEnabled(real and editor.takes_remarks)
         action.triggered.connect(partial(self.write_remark, after, row))
+        other = self.tab.study.other_place(after, editor.lines.numbers[row]) if real else None
+        if other is not None:
+            action = menu.addAction(icons.icon("moved"), "Go to the other place")
+            action.triggered.connect(lambda: self.tab.show_line(*other, not after))
         menu.addSeparator()
         action = menu.addAction(icons.icon("copy"), "Copy\tCtrl+C")
         action.setEnabled(editor.textCursor().hasSelection())
@@ -382,7 +386,9 @@ class CodeTools(QObject):
                 end,
             )
         self.point_out(remark)
-        popup = RemarkPopup(self.tab, f"{Path(path).name}, {remark.where}", remark.text)
+        # a line that breaks a rule already says what to change
+        text = remark.text or self.tab.study.advice_at(after, line)
+        popup = RemarkPopup(self.tab, f"{Path(path).name}, {remark.where}", remark.text, text)
         popup.destroyed.connect(self._unmark)
         popup.saved.connect(partial(self._keep, remark))
         popup.deleted.connect(partial(self._remove, remark))
@@ -438,9 +444,19 @@ class CodeTools(QObject):
             self.remarks[self.remarks.index(remark)] = kept
         else:
             self.remarks.append(kept)
-            order = {c.path: i for i, c in enumerate(self.tab.patch.files)}
-            self.remarks.sort(key=lambda r: (order.get(r.path, 0), r.line, not r.after))
+            self._sort()
         self._changed()
+
+    def add_remarks(self, remarks: list[Remark]):
+        """Several at once, such as everything that breaks a rule."""
+        if remarks:
+            self.remarks += remarks
+            self._sort()
+            self._changed()
+
+    def _sort(self):
+        order = {c.path: i for i, c in enumerate(self.tab.patch.files)}
+        self.remarks.sort(key=lambda r: (order.get(r.path, 0), r.line, not r.after))
 
     def _remove(self, remark: Remark):
         if remark in self.remarks:

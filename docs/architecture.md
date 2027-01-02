@@ -1,6 +1,6 @@
 # Architecture
 
-Python with Qt Widgets (PySide6). Git does all the patching, MSBuild all the compiling. Everything below the window works without Qt and is tested with real, temporary repositories.
+Python with Qt Widgets (PySide6). Git does all the patching, MSBuild or the .NET SDK all the compiling. Everything below the window works without Qt and is tested with real, temporary repositories.
 
 ```mermaid
 flowchart LR
@@ -17,14 +17,19 @@ flowchart LR
 | Module | Job |
 | --- | --- |
 | `sources`, `patch`, `binary`, `notes` | Files, ZIPs and folders to patches, strict parsing, delivery reports |
+| `gitfiles`, `wire`, `watcher`, `looks` | What is known about a repository without starting Git: its plain files, its server over HTTPS, changed folders, the commits since the last start |
 | `git`, `engine`, `updates`, `commits` | Git processes, checks, preview, apply, commit, push, undo, fast-forward, state and commits of a repository |
 | `preview` | Patches that do not fit: whole files from the bundle, the history or the working files |
 | `symbols`, `lookup`, `glance` | Scopes, declarations and references without a compiler |
 | `pictures`, `leaks` | Pictures and PDF pages as pixels, secrets in new lines |
+| `words`, `protection` | Private words, and everything that is looked for before something gets out |
+| `changed`, `triage`, `moved`, `rules`, `study` | One file of a patch for these checks, its section and its risk, code that only moved, the rules of the user, all of it for a whole patch |
 | `cleanup`, `edits` | Removing new comments, changing the result of a patch |
-| `toolchain`, `solution`, `vcxproj`, `catalog` | Visual Studio installations, `.sln` and `.slnx`, reading and changing projects, every project setting |
+| `toolchain`, `dotnet`, `solution`, `vcxproj`, `csproj`, `catalog` | Visual Studio installations, the .NET SDK, `.sln` and `.slnx`, reading and changing projects, every project setting |
 | `testcopy` | The copy of a repository that a patch is compiled in |
-| `guard`, `builder`, `buildmodel`, `buildlog`, `hazards` | Memory limit, one build from start to end, its data, output, tables that fill the memory |
+| `guard`, `builder`, `buildmodel`, `buildlog`, `baseline`, `hazards` | Memory limit, one build from start to end, its data, output, which warnings are new, tables that fill the memory |
+| `bisection`, `pastcopy` | Which commit to look at next, and the folder it is built in |
+| `programs`, `crash`, `debugger`, `windowslog` | The program of a repository, what is known about a crash, the helper that watches a program, the event log |
 | `pythonproject` | The steps of Python projects and how each one is called |
 | `feedback` | Messages for the author of a patch |
 | `storage`, `integration`, `desktop`, `visualstudio` | Settings and history, Explorer menu, editors, a running Visual Studio |
@@ -42,8 +47,12 @@ flowchart LR
 | `merge`, `excerpt`, `changefeed` | One list from the commits of many repositories, the changed lines of a commit, and their place on its page |
 | `builds`, `buildpage`, `buildview`, `buildsetup`, `projectpage` | Build queue, build view and its pages |
 | `window`, `dialogs`, `hotkeypage`, `history`, `jobs`, `app` | Main window, settings, history, background jobs, start |
+| `launcher`, `runs`, `investigator`, `investigatorpage` | Started programs and their crashes, the search for the commit that broke something |
+| `news`, `sounds`, `notifications`, `toast`, `notifypage` | What is new, how it sounds, when it is told, its window, its settings |
+| `patchfiles`, `reviewstudy`, `reviewpage`, `rulepage`, `wordpage`, `entries` | The file list with its sections, the results of `study` in the review, their settings |
+| `colorpicker`, `commandrows`, `selfupdate` | Any color, the commands of a repository, the setup after a patch for this repository |
 
-The first twelve rows, `search`, `glide` and the row with `cancel` import no Qt widgets.
+The rows up to `storage` import no Qt widgets, and neither do `search`, `glide`, `news`, `sounds` and the row with `cancel`.
 
 ## A patch in a tab
 
@@ -81,9 +90,13 @@ Only the tab in front is laid out. `SidePanels` keeps the others in `_late` unti
 
 ## State of the repositories
 
-`Repos` has two facts per repository. `Look` comes from this computer: `commits.look` runs `git status`, and reads the commits only when `history_mark` or the answer of the server changed. `UpdateState` comes from the server and is shared with the patches. `state_of` drops it as soon as the branch is at another commit.
+`Repos` has two facts per repository. `Look` comes from this computer: `commits.look` runs `git status`, and reads the commits only when `history_mark` or the answer of the server changed. `looks.Looks` keeps them between two starts, so a start needs no `git log` where nothing happened. `UpdateState` comes from the server and is shared with the patches. `state_of` drops it as soon as the branch is at another commit.
 
-Nothing of this runs while another view is in front. What would have been read then is kept in `_missed`. Somebody who comes back within half a minute only gets that and what `history_mark` finds, otherwise everything is read again. A few lanes keep the number of Git processes small.
+Nothing of this runs while another view is in front. What would have been read then is kept in `_missed`. Somebody who comes back within half a minute only gets that and what `history_mark` finds, otherwise everything is read again. A few lanes keep the number of Git processes small. The first forty repositories are read as fast as possible, the rest behind them in fewer lanes and with a low priority. A repository somebody clicks goes first.
+
+With Windows, `Watcher` gives every repository a number that moves on with each change below its folder. A `Look` with the same number is still right, so coming back to the view starts nothing. Without a number, such as for a network drive, the repository is read as before.
+
+`Wire` asks an HTTPS server with the protocol of Git and one open connection per server. `updates.check` uses it first and starts `git ls-remote` when `Wire` says `Unfit`. `Notifier` asks the repository with the oldest answer, one at a time, so the questions spread over the chosen minutes. Every answer goes through `news.Ledger`, whoever asked, so nothing is told twice.
 
 Incoming commits are listed before they are pulled: the check downloads their objects without moving a ref, and `git log` starts at the commit the server named.
 
@@ -104,6 +117,14 @@ The rows only change their place when a round is through and the mouse is not ov
 `Projects` has the favorites, the projects with their repositories, and the `Scope`, which is the part of the list that is shown. The window has one, so a filter is the same in every view. It is saved with `set_many` before it counts. `free_color` takes the next color of `theme.PROJECT_COLORS` that looks different from those in use.
 
 `RepoPanel` is the side panel of `RepositoriesView` and `BuildView`. A view gives it `Row` objects in sections, `arranged` leaves out the closed ones, and `RepoList` only makes items for the rest. `Row.state` is the dot, and `RepoDelegate` decides what fits into a row: the name and what is up come first, then the projects, then the branch and quiet words.
+
+## Study of a patch
+
+`study` sorts the files, finds moved blocks and checks the rules. It runs in a helper process after the patch is on screen, and `ReviewStudy` puts the result into the file list and the editors. Every sign of a risk comes from the changed lines alone.
+
+`Order`, `Rule` and `WordGroup` are what the user set. They load any saved value and fall back to the default for a wrong one. `triage.patterns` reads the file patterns of all three.
+
+`protection` joins `leaks` and `words`. Both return `Leak` objects, so the question before a commit is the same. `words.Target` says what is known about a repository, and one that nobody could ask counts as public.
 
 ## Repositories of a patch
 
@@ -141,7 +162,9 @@ A report has the commit it was built from. `commits.written_since` looks at the 
 
 `BuildView.build_all` starts every build of the view. Repositories that want new commits first wait in `_pull_first` until `Repos.pulled`.
 
-A Python project is a `Solution` whose modes are its steps. `PythonBuilder` replaces the parts of `Builder` that are about MSBuild. Copy, memory limit, queue, reports and pages are the same.
+A Python project is a `Solution` whose modes are its steps. `PythonBuilder` replaces the parts of `Builder` that are about MSBuild, `DotnetBuilder` those for the .NET SDK. Copy, memory limit, queue, reports and pages are the same. A command of the user is a mode too, `Name|$`.
+
+`baseline` keeps the warnings of earlier builds beside their logs. A warning is new when none of them had it. Without an earlier build the changed lines of the patch decide.
 
 `Builder.run` executes an `Order`:
 
@@ -155,7 +178,21 @@ A Python project is a `Solution` whose modes are its steps. `PythonBuilder` repl
 
 `testcopy.leads_outside` finds projects with files outside of the repository. A copy would miss them, so `_build_before_commit` builds the real folder between the apply and the commit.
 
-`ProjectFile` changes a `.vcxproj` by splicing bytes, so everything else in it stays as it is. `Engine.patch_for` turns the changes into a patch for a normal tab.
+`Builds.prepare` finds this out in the background when a patch is open, and `prepared` says whether it is through. Until then the buttons for a test are not there, and an apply waits.
+
+`ProjectFile` changes a `.vcxproj` by splicing bytes, and `SharpProject` a `.csproj`, so everything else in it stays as it is. `Engine.patch_for` turns the changes into a patch for a normal tab.
+
+## Programs and crashes
+
+`Launcher` starts a program with its output in a file, so it goes on when the window closes. A native program for Windows runs under `debugger.py`, in a process of its own: a debugger sees the calls of a crash, and damaged debug information can only end the helper. It reads one line with the order and writes events as JSON. When its input ends, it lets the program go. For .NET and Python `crash` reads what the program wrote, and `windowslog` the event log.
+
+**Try** is a test build with `Order.start`. The program runs in the copy, and FlowCodr itself gets a data folder of its own there.
+
+`Investigation` runs one search. `bisection.Search` picks the commits, `pastcopy` checks them out into a folder with an index of its own, and the builds stand in the same queue as all others. The first failure is the one that is looked for. A commit that fails with another one is skipped.
+
+## Self-update
+
+`SelfUpdate` waits until the patch and everything that follows are done, then counts down. `start_setup` starts `Setup-Windows.cmd` in a console of its own when the window is closed, and the setup waits for the end of the process in `FLOWCODR_WAIT_FOR`. Only a program in the `runtime` folder of an installation does this.
 
 ## Names in the code
 

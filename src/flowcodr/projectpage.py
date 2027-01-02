@@ -1,7 +1,8 @@
-"""The page with the compiler, linker and other settings of a C++ project."""
+"""The page with the compiler, linker and other settings of a project."""
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView,
     QComboBox,
     QDialog,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -28,10 +30,11 @@ from PySide6.QtWidgets import (
 
 from . import icons
 from .buildsetup import ROLE_KEY, Dropdown, Facts
-from .catalog import CATALOG, SETTINGS, Setting, join_list, split_list
+from .catalog import CATALOG, Setting, join_list, split_list
 from .components import ElidedLabel, IconLabel, SearchField, Switch
+from .csproj import PACKAGE, SharpProject
 from .patch import PatchError
-from .solution import Mode, Solution
+from .solution import Mode, Solution, project_file
 from .theme import C
 from .toolchain import Studio
 from .vcxproj import ProjectFile
@@ -79,6 +82,48 @@ class ListDialog(QDialog):
         if self.setting.kind == "list":
             return join_list(self.setting, lines, self.inherit.isChecked())
         return "\n".join(lines).strip()
+
+
+class PackageDialog(QDialog):
+    """The name and the version of one more package."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle("Add package")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(16, 16, 16, 16)
+        layout.setSpacing(12)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
+        self.name, self.version = QLineEdit(), QLineEdit()
+        self.name.setMinimumWidth(320)
+        self.name.setPlaceholderText("Serilog")
+        self.version.setPlaceholderText("Newest")
+        for row, (text, field) in enumerate((("Name", self.name), ("Version", self.version))):
+            field.setAccessibleName(text)
+            grid.addWidget(QLabel(text), row, 0)
+            grid.addWidget(field, row, 1)
+        layout.addLayout(grid)
+        row = QHBoxLayout()
+        row.addStretch()
+        self.add = QPushButton("Add")
+        self.add.setObjectName("primary")
+        self.add.setEnabled(False)
+        self.add.clicked.connect(self.accept)
+        cancel = QPushButton("Cancel")
+        cancel.setAutoDefault(False)
+        cancel.clicked.connect(self.reject)
+        row.addWidget(self.add)
+        row.addWidget(cancel)
+        layout.addLayout(row)
+        self.name.textChanged.connect(lambda *_: self.add.setEnabled(self._fits()))
+
+    def _fits(self) -> bool:
+        return bool(re.fullmatch(r"\w[\w.-]*", self.name.text().strip()))
+
+    def values(self) -> tuple[str, str]:
+        return self.name.text().strip(), self.version.text().strip() or "*"
 
 
 # groups that are open from the start
@@ -175,11 +220,16 @@ class ValueDelegate(QStyledItemDelegate):
 
 
 def _settings(file: ProjectFile) -> tuple[Setting, ...]:
-    return (*SETTINGS.values(), *file.others())
+    return (*file.settings.values(), *file.others())
+
+
+def _all_settings(file: ProjectFile, before: ProjectFile) -> tuple[Setting, ...]:
+    """Also those that only one of the two states has."""
+    return tuple(dict.fromkeys((*_settings(before), *file.others())))
 
 
 class ProjectPage(QWidget):
-    """The compiler and linker settings of a project. Changes become a patch."""
+    """The settings of a project for C++ or .NET. Changes become a patch."""
 
     edited = Signal()
     refresh_wanted = Signal()
@@ -246,7 +296,9 @@ class ProjectPage(QWidget):
         self.stack.addWidget(self._build_empty())
         layout.addWidget(self.stack, 1)
         self._rows: dict[str, tuple[Setting, QTreeWidgetItem]] = {}
-        self._build_rows()
+        self._catalog = ()
+        self._sharp = False
+        self._use_catalog(CATALOG)
 
     def _build_empty(self) -> QWidget:
         page = QWidget()
@@ -254,7 +306,7 @@ class ProjectPage(QWidget):
         column.addStretch(2)
         column.addWidget(IconLabel("sliders", "faint", 40), 0, Qt.AlignmentFlag.AlignHCenter)
         column.addSpacing(10)
-        self.empty_text = QLabel("No C++ project")
+        self.empty_text = QLabel("No project")
         self.empty_text.setObjectName("dim")
         self.empty_text.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.empty_text.setWordWrap(True)
@@ -267,15 +319,24 @@ class ProjectPage(QWidget):
         column.addStretch(3)
         return page
 
-    def _build_rows(self):
-        for title, icon_name, settings in CATALOG:
+    def _use_catalog(self, catalog):
+        """The rows for a kind of project. Most solutions have only one kind."""
+        if catalog is self._catalog:
+            return
+        self._catalog, self._opened = catalog, None
+        self.tree.clear()
+        self._rows = {}
+        for title, icon_name, settings in catalog:
             group = self._add_group(title, icon_name)
             for setting in settings:
                 self._add_row(group, setting)
             group.setExpanded(title in OPEN)
+        self._known = frozenset(self._rows)
+        self._packages = self._add_group("Packages", "archive")
         # what a project has and the catalog does not know
         self._more = self._add_group("Other", "inspect")
-        self._more.setHidden(True)
+        for group in (self._packages, self._more):
+            group.setHidden(True)
 
     def _add_group(self, title: str, icon_name: str) -> QTreeWidgetItem:
         bold = QFont(self.tree.font())
@@ -300,15 +361,23 @@ class ProjectPage(QWidget):
     def _show_others(self, file: ProjectFile | None):
         """The rows for settings that only this project has."""
         others = file.others() if file is not None else ()
-        shown = [key for key in self._rows if key not in SETTINGS]
-        if [setting.key for setting in others] == shown:
+        self._sharp = isinstance(file, SharpProject)
+        self._packages.setHidden(not self._sharp)
+        shown = [key for key in self._rows if key not in self._known]
+        if [setting.key for setting in others] == shown and self._packages.childCount():
             return
         for key in shown:
             del self._rows[key]
-        self._more.takeChildren()
+        for group in (self._packages, self._more):
+            group.takeChildren()
         for setting in others:
-            self._add_row(self._more, setting)
-        self._more.setHidden(not others)
+            self._add_row(self._packages if setting.place == PACKAGE else self._more, setting)
+        more = QTreeWidgetItem(["Add package", ""])
+        more.setIcon(0, icons.icon("plus", "signal"))
+        more.setForeground(0, QColor(C.SIGNAL))
+        more.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable)
+        self._packages.addChild(more)
+        self._more.setHidden(not any(setting.place != PACKAGE for setting in others))
 
     # showing
 
@@ -324,8 +393,9 @@ class ProjectPage(QWidget):
         self.root, self.solution, self.studio = root, facts.solution, facts.studio
         self.saved, self.files = self._parked.pop(root, ({}, {}))
         self._wanted = wanted
-        projects = [p for p in facts.solution.projects if p.native] if facts.solution else []
-        self.empty_text.setText(facts.problem if facts.solution is None else "No C++ project")
+        own = facts.solution.projects if facts.solution else ()
+        projects = [p for p in own if p.native or p.managed]
+        self.empty_text.setText(facts.problem if facts.solution is None else "No project")
         with QSignalBlocker(self.project):
             self.project.clear()
             for project in projects:
@@ -345,7 +415,7 @@ class ProjectPage(QWidget):
         file = None
         if path is not None:
             try:
-                file = self.files.get(path) or ProjectFile.read(path)
+                file = self.files.get(path) or project_file(path)
             except PatchError as exc:
                 self.note.setText(str(exc))
                 self.note.show()
@@ -395,7 +465,9 @@ class ProjectPage(QWidget):
         file = self.current_file()
         self.stack.setCurrentIndex(0 if file is not None else 1)
         self.search.setEnabled(file is not None)
-        self._show_others(self.saved.get(self.project.currentData()))
+        if file is not None:
+            self._use_catalog(file.catalog)
+        self._show_others(self._with_all(file))
         for setting, item in self._rows.values() if file is not None else ():
             shown = self._shown(setting)
             item.setData(1, ROLE_KEY, shown)
@@ -408,6 +480,13 @@ class ProjectPage(QWidget):
         if self.search.text():
             self._filter(self.search.text())
         self.edited.emit()
+
+    def _with_all(self, file: ProjectFile | None) -> ProjectFile | None:
+        """The state whose own settings are listed. One that was removed stays until the review."""
+        before = self.saved.get(self.project.currentData())
+        if file is None or before is None:
+            return before
+        return file if len(file.others()) >= len(before.others()) else before
 
     def choices(self, setting: Setting) -> list[tuple[str, str]]:
         if setting.kind != "toolset":
@@ -423,8 +502,7 @@ class ProjectPage(QWidget):
         if file is None:
             return
         try:
-            for mode in self._modes():
-                file = file.changed(setting, mode, text)
+            file = file.changed_for(setting, self._modes(), text)
         except PatchError as exc:
             self.note.setText(str(exc))
             self.note.show()
@@ -440,8 +518,21 @@ class ProjectPage(QWidget):
                 self.set_value(shown.setting, text or None)
         dialog.deleteLater()
 
+    def add_package(self):
+        dialog = PackageDialog(self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            name, version = dialog.values()
+            self.set_value(Setting(name, name, PACKAGE), version)
+            found = self._rows.get(Setting(name, name, PACKAGE).key)
+            if found is not None:
+                self._packages.setExpanded(True)
+                self.tree.setCurrentItem(found[1])
+        dialog.deleteLater()
+
     def _clicked(self, item, column: int):
-        if item.data(1, ROLE_KEY) is not None:
+        if item.parent() is self._packages and item.data(1, ROLE_KEY) is None:
+            self.add_package()
+        elif item.data(1, ROLE_KEY) is not None:
             self.tree.editItem(item, 1)
         elif item.childCount():
             item.setExpanded(not item.isExpanded())
@@ -467,8 +558,11 @@ class ProjectPage(QWidget):
             icons.icon("undo"), "Undo change", lambda: self._undo(shown.setting)
         )
         action.setEnabled(shown.changed)
+        package = shown.setting.place == PACKAGE
         action = menu.addAction(
-            icons.icon("x"), "Not set", lambda: self.set_value(shown.setting, None)
+            icons.icon("trash" if package else "x"),
+            "Remove package" if package else "Not set",
+            lambda: self.set_value(shown.setting, None),
         )
         action.setEnabled(shown.own)
         menu.exec(self.tree.viewport().mapToGlobal(point))
@@ -476,10 +570,15 @@ class ProjectPage(QWidget):
 
     def _undo(self, setting: Setting):
         path = self.project.currentData()
-        file, before = self.current_file(), self.saved[path]
-        for mode in self._modes():
-            file = file.changed(setting, mode, before.own_text(setting, mode))
-        self.files[path] = file
+        before = self.saved[path]
+        file = self.current_file().restored(setting, self._modes(), before)
+        same = all(
+            file.value(one, mode) == before.value(one, mode)
+            for one in _all_settings(file, before)
+            for mode in file.modes
+        )
+        # nothing is left of a change that was taken back, not even an empty group
+        self.files[path] = before if same else file
         self._show_values()
 
     def _filter(self, text: str):
@@ -494,7 +593,7 @@ class ProjectPage(QWidget):
                 hit = all(word in f"{group.text(0).casefold()} {content}" for word in words)
                 item.setHidden(not hit)
                 some = some or hit
-            group.setHidden(not some)
+            group.setHidden(not some or (group is self._packages and not self._sharp))
             if words:
                 group.setExpanded(True)
         if not words and self._opened is not None:
@@ -511,7 +610,7 @@ class ProjectPage(QWidget):
             before = self.saved[path]
             if file.data == before.data:
                 continue
-            for setting in _settings(before):
+            for setting in _all_settings(file, before):
                 count += any(file.value(setting, m) != before.value(setting, m) for m in file.modes)
         return count
 
@@ -532,7 +631,7 @@ class ProjectPage(QWidget):
             if file.data == before.data:
                 continue
             names.append(path.stem)
-            for setting in _settings(before):
+            for setting in _all_settings(file, before):
                 by_text: dict[str, list[str]] = {}
                 for mode in file.modes:
                     new, old = file.value(setting, mode), before.value(setting, mode)
@@ -567,15 +666,18 @@ class ProjectPage(QWidget):
             if file.data == before.data:
                 continue
             try:
-                fresh = ProjectFile.read(path)
+                fresh = project_file(path)
                 if fresh.data == before.data:
                     continue
                 result = fresh
-                for setting in _settings(before):
+                for setting in _all_settings(file, before):
+                    by_text: dict[str | None, list[Mode]] = {}
                     for mode in file.modes:
                         text = file.own_text(setting, mode)
                         if text != before.own_text(setting, mode) and mode in fresh.modes:
-                            result = result.changed(setting, mode, text)
+                            by_text.setdefault(text, []).append(mode)
+                    for text, modes in by_text.items():
+                        result = result.changed_for(setting, tuple(modes), text)
             except PatchError as exc:
                 return str(exc)
             self.saved[path], self.files[path] = fresh, result

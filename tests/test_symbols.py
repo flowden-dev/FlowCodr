@@ -147,7 +147,7 @@ def load(path, *rest, deep=False):
 @pytest.mark.parametrize(
     ("path", "text", "name", "kind", "line"),
     [
-        ("a.cs", "class A {\n    public string Name { get; set; }\n}\n", "Name", "function", 2),
+        ("a.cs", "class A {\n    public string Name { get; set; }\n}\n", "Name", "field", 2),
         ("a.cs", "class A {\n    public event Action Done;\n}\n", "Done", "field", 2),
         ("a.java", "class A {\n    int run(int x) { return x; }\n}\n", "run", "function", 2),
         ("a.ts", "export const go = (a: number) => {\n  return a;\n};\n", "go", "function", 1),
@@ -223,3 +223,11 @@ def test_broken_code_is_harmless_and_fast(path, text):
     for name in ("a", "X", "class"):
         file.declarations(name)
     assert time.process_time() - started < 5
+
+
+def test_a_function_that_is_called_like_a_kind_of_type():
+    """`record` begins a type in C#, and is an ordinary name everywhere else."""
+    text = "bool record(int channel) {\n    return true;\n}\n"
+    assert [(s.kind, s.name) for s in outline(text, "hub.cpp")] == [("function", "record")]
+    text = "public record Point(int X) { }\n"
+    assert [(s.kind, s.name) for s in outline(text, "Point.cs")] == [("class", "Point")]

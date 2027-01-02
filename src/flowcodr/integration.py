@@ -65,7 +65,7 @@ def legacy_verbs() -> tuple[Verb, ...]:
 
 
 def normalize_kinds(kinds) -> tuple[str, ...]:
-    chosen = set(kinds or ())
+    chosen = {kind for kind in kinds or () if isinstance(kind, str)}
     return tuple(kind for kind in KINDS if kind in chosen)
 
 

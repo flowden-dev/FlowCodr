@@ -240,7 +240,7 @@ def test_window_counts_match_patch_and_cached_selection(qtbot, tmp_path, repo, p
     change = patch.files[0]
     assert tab.diff.removed_count.text() == f"−{change.removed}"
     assert tab.diff.added_count.text() == f"+{change.added}"
-    assert tab.files.topLevelItem(0).data(1, Qt.ItemDataRole.UserRole) == (
+    assert tab.files.item_of(0).data(1, Qt.ItemDataRole.UserRole) == (
         change.removed,
         change.added,
     )
@@ -417,7 +417,7 @@ def test_binary_patch_summary_does_not_claim_zero_text_changes(qtbot, tmp_path, 
     assert "1 binary" in tab.summary.text()
     assert "−0" not in tab.summary.text()
     assert "+0" not in tab.summary.text()
-    assert tab.files.topLevelItem(0).text(1) == "binary"
+    assert tab.files.item_of(0).text(1) == "binary"
     assert not tab.diff.left.overview.isEnabled()
     assert tab.diff.removed_count.text() == ""
     assert tab.diff.added_count.text() == ""

@@ -69,6 +69,8 @@ ROLE_STATUS = Qt.ItemDataRole.UserRole + 2
 ROLE_BRANCH = Qt.ItemDataRole.UserRole + 3
 QWIDGETSIZE_MAX = (1 << 24) - 1
 ROLE_LABEL = Qt.ItemDataRole.UserRole + 4
+# what the review found out about a file
+ROLE_STUDY = Qt.ItemDataRole.UserRole + 5
 
 STATUS_TONES = {
     "ready": "ok",
@@ -427,9 +429,6 @@ class ToolPalette(QWidget):
         self._column.insertWidget(self._column.count() - 1, button)
         return button
 
-    def add_gap(self):
-        self._column.insertSpacing(self._column.count() - 1, 12)
-
 
 class ToolButton(QToolButton):
     """An icon button that can carry a small count."""
@@ -642,9 +641,11 @@ class StatusBanner(QFrame):
             self.background = text
             self._animate()
 
-    def set_result(self, text: str, tip: str = ""):
-        """What was finished in a tab that closed by itself, beside the message of this one."""
+    def set_result(self, text: str, tip: str = "", tone: str = "ok"):
+        """What was finished in a tab that closed by itself, or what was not opened, beside the
+        message of this one."""
         self.result.setToolTip(tip)
+        self.result_icon.show_icon(*self.ICONS[tone])
         if text == self.result.text():
             return
         self.result.setText(text)
@@ -712,7 +713,7 @@ class Stepper(QWidget):
             part.setFixedHeight(28)
             row.addWidget(part)
         self.box.valueChanged.connect(self._limits)
-        self.box.setValue(value)
+        self.box.setValue(round(min(high, max(low, value))))
         self._limits()
 
     def _button(self, icon_name: str, object_name: str, tip: str, slot) -> QToolButton:
@@ -1090,8 +1091,31 @@ class RepoCombo(QComboBox):
         )
 
 
+@dataclass(frozen=True)
+class SectionRow:
+    """The line above files that belong together."""
+
+    text: str
+    icon: str
+    tone: str
+    count: int
+
+
+@dataclass(frozen=True)
+class FileNote:
+    """Why somebody should look at a file: the first sign of a risk, and broken rules."""
+
+    reason: str = ""
+    more: int = 0
+    findings: int = 0
+    level: str = ""
+
+
 class FileDelegate(QStyledItemDelegate):
     """File checklist row: review state, language tag, name, folder and change kind."""
+
+    # the height of a section line
+    HEAD = 32
 
     STATE_ICONS = {
         "reviewed": ("check-circle", "ok"),
@@ -1104,10 +1128,17 @@ class FileDelegate(QStyledItemDelegate):
         info = index.data(ROLE_INFO)
         if not info:
             return super().paint(painter, option, index)
-        name, folder, kind, tag, tag_color, state = info
         rect = option.rect
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        if isinstance(info, SectionRow):
+            from .patchfiles import paint_section
+
+            paint_section(painter, rect, info, option.font)
+            painter.restore()
+            return
+        name, folder, kind, tag, tag_color, state = info
+        note = index.data(ROLE_STUDY) or FileNote()
         selected = bool(option.state & QStyle.StateFlag.State_Selected)
         if selected:
             painter.fillRect(rect, QColor(C.SIGNAL_SOFT))
@@ -1122,11 +1153,14 @@ class FileDelegate(QStyledItemDelegate):
         left = int(tag_rect.right()) + 9
         kind_width = 14
         width = rect.right() - left - kind_width - 8
+        if note.findings:
+            width -= self._paint_findings(painter, rect, rect.right() - kind_width - 8, note)
         name_font = mono(9.25, selected)
         painter.setFont(name_font)
         metrics = QFontMetrics(name_font)
-        top = rect.top() + (6 if folder else 0)
-        height = metrics.height() if folder else rect.height()
+        below = bool(folder or note.reason)
+        top = rect.top() + (6 if below else 0)
+        height = metrics.height() if below else rect.height()
         tone = C.SIGNAL if selected else C.DIM if state == "reviewed" else C.TEXT
         painter.setPen(QColor(tone))
         painter.drawText(
@@ -1134,12 +1168,16 @@ class FileDelegate(QStyledItemDelegate):
             Qt.AlignmentFlag.AlignVCenter,
             metrics.elidedText(name, Qt.TextElideMode.ElideMiddle, width),
         )
-        if folder:
+        line = top + metrics.height()
+        if note.reason:
+            used = self._paint_reason(painter, option.font, QRect(left, line, width, 15), note)
+            left, width = left + used, width - used
+        if folder and width > (48 if note.reason else 24):
             small = mono(8.25)
             painter.setFont(small)
             painter.setPen(QColor(C.DIM if selected else C.FAINT))
             painter.drawText(
-                QRect(left, top + metrics.height(), width, QFontMetrics(small).height()),
+                QRect(left, line, width, QFontMetrics(small).height()),
                 Qt.AlignmentFlag.AlignVCenter,
                 QFontMetrics(small).elidedText(folder, Qt.TextElideMode.ElideMiddle, width),
             )
@@ -1149,9 +1187,40 @@ class FileDelegate(QStyledItemDelegate):
         )
         painter.restore()
 
+    @staticmethod
+    def _paint_reason(painter, font: QFont, area: QRect, note: FileNote) -> int:
+        """The first sign of a risk, and how many others there are. Returns its width."""
+        font = QFont(font)
+        font.setPixelSize(11)
+        metrics = QFontMetrics(font)
+        text = f"{note.reason} +{note.more}" if note.more else note.reason
+        text = metrics.elidedText(text, Qt.TextElideMode.ElideRight, area.width())
+        painter.setFont(font)
+        painter.setPen(QColor(C.AMBER))
+        painter.drawText(area, Qt.AlignmentFlag.AlignVCenter, text)
+        return metrics.horizontalAdvance(text) + 10
+
+    @staticmethod
+    def _paint_findings(painter, rect: QRect, right: int, note: FileNote) -> int:
+        """A flag with the number of places that break a rule of the user."""
+        font = mono(8.25)
+        text = f"{note.findings:,}"
+        wide = QFontMetrics(font).horizontalAdvance(text)
+        tone = {"error": "error", "warning": "warn"}.get(note.level, "signal")
+        painter.setFont(font)
+        painter.setPen(QColor(icons.tone_color(tone)))
+        area = QRect(right - wide - 4, rect.top(), wide, rect.height())
+        painter.drawText(area, Qt.AlignmentFlag.AlignVCenter, text)
+        place = QRect(area.left() - 15, rect.center().y() - 6, 12, 12)
+        icons.icon("flag", tone).paint(painter, place)
+        return wide + 25
+
     def sizeHint(self, option, index):
         info = index.data(ROLE_INFO)
-        return QSize(200, 42 if info and info[1] else 32)
+        if isinstance(info, SectionRow):
+            return QSize(200, self.HEAD)
+        note = index.data(ROLE_STUDY)
+        return QSize(200, 42 if info and (info[1] or (note and note.reason)) else 32)
 
     @classmethod
     def state_hit(cls, rect: QRect, point: QPoint) -> bool:

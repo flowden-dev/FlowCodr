@@ -31,11 +31,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from . import icons, keyboard, schedule
+from . import icons, keyboard, rules, schedule, study, words
 from .avatars import Avatars
 from .batchview import BatchView
 from .buildmodel import Report
-from .buildpage import BuildView, state_words
+from .buildpage import PAGE_INVESTIGATOR, BuildView, state_words
 from .builds import Builds, Ticket
 from .components import DropOverlay, EmptyState, Notice, ToolButton, linked_options
 from .engine import AlreadyUndone, Engine, read_recovery
@@ -51,11 +51,17 @@ from .integration import (
     uninstall_menu,
     update_menu,
 )
+from .investigator import Investigation
 from .jobs import Job, Writer
 from .keys import KEYS, in_menu, named, sequences
+from .moved import Moves
+from .news import Wishes
 from .notes import Notes
+from .notifications import SETTING as NOTIFICATIONS
+from .notifications import Notifier
 from .patch import Patch, PatchError
 from .projects import Projects
+from .protection import Protection
 from .repopage import RepositoriesView
 from .repos import Pull, Repos
 from .review import (
@@ -67,7 +73,9 @@ from .review import (
     TAB_SOURCE,
     ReviewTab,
 )
+from .runs import Programs
 from .schedule import same_root
+from .selfupdate import SelfUpdate
 from .sidepanel import SidePanels
 from .sources import Expanded, Source, expand, is_patch_name, natural_key
 from .storage import (
@@ -76,7 +84,8 @@ from .storage import (
     Store,
     path_key,
 )
-from .theme import RESOURCES, code_family
+from .theme import FONT_SIZES, RESOURCES, code_family
+from .triage import Order
 from .updates import UpdateState
 from .updates import check as check_updates
 
@@ -118,6 +127,7 @@ MORE_OPTIONS = (
     ("close_after_all", True),
     ("use_changed_files", True),
     ("check_secrets", True),
+    ("check_words", True),
     ("profile_pictures", True),
 )
 IGNORED_SECRETS = 2000
@@ -152,7 +162,7 @@ class MainWindow(QMainWindow):
         self.store = store
         self.engine: Engine | None = None
         self.git_version = ""
-        self._result = "", ""
+        self._result = "", "", "ok"
         self._git_searched = False
         self.writer = Writer(self)
         self._job: Job | None = None
@@ -175,6 +185,10 @@ class MainWindow(QMainWindow):
         self._options = {key: store.get(key, default) is True for key, _, default in OPTIONS}
         self._options |= {key: store.get(key, default) is True for key, default in MORE_OPTIONS}
         self.ignored_secrets = self._read_ignored()
+        self.private_words = words.load(self.store.get("private_words"))
+        self.own_rules = rules.load(self.store.get("own_rules"))
+        self.review_order = Order.load(self.store.get("review_order"))
+        self.moved_code = Moves.load(self.store.get("moved_code"))
         self._places = places if isinstance(places := store.get("places", {}), dict) else {}
         self._elsewhere = self._read_paths("commit_elsewhere")
         self._unchecked = self._read_paths("skip_update_check")
@@ -186,6 +200,10 @@ class MainWindow(QMainWindow):
         self._waived: dict[tuple[str, str], str] = {}
         self.projects = Projects(self)
         self.builds = Builds(self)
+        self.programs = Programs(self)
+        self.programs.launcher.changed.connect(self._program_changed)
+        self.programs.changed.connect(self._programs_changed)
+        self.programs.crashed.connect(self._program_crashed)
         # of the button for the builds, when one runs or failed
         self._build_tone = ""
         self.repos = Repos(self)
@@ -195,6 +213,10 @@ class MainWindow(QMainWindow):
         self._counting.timeout.connect(self._count_repos)
         self.avatars = Avatars(store.folder / "people", self)
         self.avatars.switch(self._options["profile_pictures"])
+        # the program ends, also when closing the window usually leaves it running
+        self._leaving = False
+        self.notifier = Notifier(self)
+        self.updater = SelfUpdate(self)
         # every view has its own side panel, only the history has none
         self.panels = SidePanels(self)
         self.build_panels = SidePanels(self, "build_panel")
@@ -223,6 +245,8 @@ class MainWindow(QMainWindow):
         self._watch.timeout.connect(self._look_outside)
         self._watch.start()
         QApplication.instance().applicationStateChanged.connect(self._application_state)
+        # Windows shuts down, so nothing stays behind
+        QApplication.instance().commitDataRequest.connect(self._session_ends)
         QTimer.singleShot(0, lambda: self._initialize(initial))
 
     # construction
@@ -288,21 +312,6 @@ class MainWindow(QMainWindow):
         root.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
         root.setFocus()
         self._build_actions()
-
-    def _tool(self, icon_name, tip, slot, tone="dim", text="", object_name="ghost"):
-        button = QToolButton()
-        button.setIcon(icons.icon(icon_name, tone))
-        button.setIconSize(QSize(16, 16))
-        if text:
-            button.setText(f" {text}")
-            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-            button.setProperty("labelled", True)
-        hint(button, tip)
-        button.setObjectName(object_name)
-        button.setCursor(Qt.CursorShape.PointingHandCursor)
-        if slot:
-            button.clicked.connect(slot)
-        return button
 
     def _build_header(self):
         header = QWidget()
@@ -500,7 +509,7 @@ class MainWindow(QMainWindow):
             "Copy a problem for Claude",
             "agent",
             self.copy_for_agent,
-            "agent",
+            "robot",
         )
 
         def opened():
@@ -532,6 +541,7 @@ class MainWindow(QMainWindow):
             ("Next file", "next_file", lambda: self.step_file(1)),
             ("Previous change in all files", "prev_step", on_tab("_step_change", -1)),
             ("Next change in all files", "next_step", on_tab("_step_change", 1)),
+            ("Next finding", "next_finding", on_tab("next_finding")),
             ("Mark file reviewed", "mark", on_tab("_toggle_mark")),
             ("Find in code", "find", self.focus_find),
             ("Find in all files", "find_all", on_tab("switch_find_scope")),
@@ -586,6 +596,7 @@ class MainWindow(QMainWindow):
             ("Build", "build", lambda: self.build()),
             ("Rebuild", "rebuild", lambda: self.build("Rebuild")),
             ("Stop the build", "stop_build", self.stop_build),
+            ("Try or start", "try", self.start_program),
             ("Close patch or window", "finish", lambda: self.finish()),
         ):
             add(None, name, keys, slot)
@@ -618,12 +629,15 @@ class MainWindow(QMainWindow):
 
     def bring_to_front(self):
         """Show the window for a new request without undoing a maximized state."""
+        hidden = not self.isVisible()
         if self.isMinimized():
             self.setWindowState(self.windowState() & ~Qt.WindowState.WindowMinimized)
         if not self.isVisible():
             self.showMaximized()
         self.raise_()
         self.activateWindow()
+        if hidden and self.shows_repos():
+            self.repos.start()
 
     def tabs(self) -> list[ReviewTab]:
         """The open patches. The overview has a tab too, but it is no patch."""
@@ -827,7 +841,7 @@ class MainWindow(QMainWindow):
         loading = self._job is not None or self._loader is not None
         self.empty.status.set_background("Loading…" if loading else "")
         for tab in self.tabs():
-            tab.status.set_result(*(("", "") if tab._applied else self._result))
+            tab.status.set_result(*(("",) if tab._applied else self._result))
             asking = tab.shows_updates() and self.update_running(tab.target())
             tab.status.set_background(
                 "Loading…"
@@ -977,9 +991,9 @@ class MainWindow(QMainWindow):
                 self.select_tab(tab)
                 return
 
-    def show_result(self, text: str, tip: str = ""):
-        if (text, tip) != self._result:
-            self._result = text, tip
+    def show_result(self, text: str, tip: str = "", tone: str = "ok"):
+        if (text, tip, tone) != self._result:
+            self._result = text, tip, tone
             self._update_chrome()
 
     def finish(self, tab=None):
@@ -1137,9 +1151,6 @@ class MainWindow(QMainWindow):
         paths = saved if isinstance(saved, list) else []
         return {path_key(path): path for path in paths if isinstance(path, str)}
 
-    def elsewhere_repos(self) -> list[str]:
-        return list(self._elsewhere.values())
-
     def commits_elsewhere(self, root) -> bool:
         """The user commits and pushes this repository in another program."""
         return bool(root) and path_key(root) in self._elsewhere
@@ -1162,9 +1173,6 @@ class MainWindow(QMainWindow):
         self._update_batch_buttons()
 
     # updates from the server
-
-    def unchecked_repos(self) -> list[str]:
-        return list(self._unchecked.values())
 
     def checks_updates(self, root) -> bool:
         return bool(root) and path_key(root) not in self._unchecked
@@ -1224,6 +1232,7 @@ class MainWindow(QMainWindow):
     def store_update_state(self, state: UpdateState):
         key = path_key(state.root)
         self._update_states[key] = (state, time.monotonic())
+        self.notifier.heard(state)
         if state.status != "failed" and self._waived.get(("apply", key)) == "failed":
             del self._waived["apply", key]
         for tab in self.tabs():
@@ -1244,7 +1253,12 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda: self._show_update_state(key))
             return False
         engine = self.engine
-        job = Job(lambda: check_updates(engine, Path(root), prompts), self)
+        before, everything = found[0] if found else None, self.notifier.wants_everything(root)
+
+        def work():
+            return check_updates(engine, Path(root), prompts, before, everything)
+
+        job = Job(work, self)
         self._update_jobs[key] = job
 
         def finished():
@@ -1316,6 +1330,15 @@ class MainWindow(QMainWindow):
         self.ignored_secrets.add(mark)
         kept = sorted(self.ignored_secrets)[:IGNORED_SECRETS]
         self.save(lambda: self.store.set("ignored_secrets", kept))
+
+    def protection(self, root) -> Protection:
+        """What is looked for before something gets into this repository or out of it."""
+        return Protection(
+            self.option("check_secrets"),
+            frozenset(self.ignored_secrets),
+            self.private_words if self.option("check_words") else (),
+            self.projects.ids(root) if root else frozenset(),
+        )
 
     def ask_about_leaks(self, tab, kind: str, leaks, problem: str) -> bool:
         """Whether to go on although something looks like a secret."""
@@ -1419,17 +1442,34 @@ class MainWindow(QMainWindow):
         if appearance is not None:
             appearance.choose(self.store.get("theme", "system"))
 
+    @property
+    def only_new(self) -> bool:
+        """Whether the lists of problems leave out the warnings that were there before."""
+        return self.store.get("only_new_warnings", True) is not False
+
+    def show_only_new(self, on: bool):
+        """One choice for every list of problems."""
+        self.save(lambda: self.store.set("only_new_warnings", on))
+        for view in (self.build_view, *self.tabs()):
+            view.problems.show_only_new(on)
+            view.name_pages()
+
+    def _code_font(self) -> tuple[float, str]:
+        size = self.store.get("font_size", FONT_SIZES[1])
+        low, _, high = FONT_SIZES
+        return min(high, max(low, size)), code_family(self.store.get("code_font", ""))
+
     def _apply_code_font(self):
-        family = code_family(self.store.get("code_font"))
-        size = self.store.get("font_size", 11)
+        size, family = self._code_font()
         self.build_view.set_code_font(size, family)
         if self.repo_view is not None:
             self.repo_view.set_code_font(size, family)
 
     def apply_view_settings(self, tab):
-        tab.set_code_font(self.store.get("font_size", 11), code_family(self.store.get("code_font")))
+        tab.set_code_font(*self._code_font())
         tab.show_whitespace(self.store.get("show_whitespace", False) is True)
         tab.show_raw_markdown(self.raw_markdown)
+        tab.problems.show_only_new(self.only_new)
         tab.diff.picture.prefer_slider(self.store.get("picture_view", "beside") == "slider")
 
     def switch_raw_text(self):
@@ -1573,6 +1613,7 @@ class MainWindow(QMainWindow):
         return self._job is not None
 
     def repos_changed(self, source=None):
+        self.notifier.repos_changed()
         for tab in self.tabs():
             if tab is source:
                 continue
@@ -1679,6 +1720,9 @@ class MainWindow(QMainWindow):
             tab.resume()
 
     def _repository_written(self, writer, root: str):
+        if writer is not None and writer._applied:
+            self.updater.applied(root)
+        self.programs.written(root)
         self.build_view.repository_written(root)
         self.repos.written(root)
         for tab in self.tabs():
@@ -1811,7 +1855,7 @@ class MainWindow(QMainWindow):
     def _make_repo_view(self):
         view = self.repo_view = RepositoriesView(self)
         self.stack.addWidget(view)
-        size, family = self.store.get("font_size", 11), code_family(self.store.get("code_font"))
+        size, family = self._code_font()
         view.set_code_font(size, family)
         view.changes.show_whitespace(self.store.get("show_whitespace", False) is True)
 
@@ -1911,7 +1955,7 @@ class MainWindow(QMainWindow):
         # only the copy for a test needs Git
         if (self.engine is None and ticket.test) or self.changes_files(root):
             return False
-        owner = ticket.owner
+        owner = ticket.owner if self._index_of(ticket.owner) >= 0 else None
         for tab in self.tabs():
             if tab is owner or not same_root(tab.target(), root):
                 continue
@@ -1983,6 +2027,7 @@ class MainWindow(QMainWindow):
                 )
             elif not failed:
                 self.show_result(f"{name}: {report.summary}")
+        self.notifier.build_finished(ticket, report)
         if self.overview is not None:
             self.overview.build_finished(ticket, report)
         if self._close_when_built and not self.tab_count():
@@ -1993,6 +2038,43 @@ class MainWindow(QMainWindow):
                 self._closing_done = True
                 QTimer.singleShot(0, self.close)
         self.job_finished()
+
+    def _program_changed(self, running):
+        if running.owner in self.tabs() or isinstance(running.owner, Investigation):
+            running.owner.program_changed(running)
+
+    def _programs_changed(self, root: str):
+        for tab in self.tabs():
+            if tab.review and same_root(tab.target(), root):
+                tab._controls()
+
+    def _program_crashed(self, running, report: Report):
+        if running.owner in self.tabs() or isinstance(running.owner, Investigation):
+            running.owner.program_crashed(report)
+
+    def start_program(self):
+        """Try the patch in front, or start the program of the chosen repository."""
+        if self.shows_builds():
+            view = self.build_view
+            if self.programs.active(view.root):
+                view.stop_program()
+            elif view._can_start(view.root):
+                view.run_result()
+        elif (tab := self.shown_tab()) is not None:
+            tab._try_clicked()
+
+    def show_investigator(self, root: str):
+        self.show_builds(root)
+        self.build_view.set_page(PAGE_INVESTIGATOR)
+
+    def show_crash(self, root: str):
+        """Where a crash is shown: at the patch that was tried, or at the builds."""
+        for tab in self.tabs():
+            if tab.shows_crash_of(root):
+                self.select_tab(tab)
+                return
+        self.show_builds(root)
+        self.build_view.show_crash(root)
 
     def open_code(self, path: str | Path, line: int):
         """Open a file of a build or of a commit in the editor."""
@@ -2435,6 +2517,8 @@ class MainWindow(QMainWindow):
         if batch["skipped"]:
             message += ", skipped: " + ", ".join(batch["skipped"][:5])
             tone = "warn"
+        if everything:
+            self.notifier.patches_finished(message, bool(batch["stopped"] or batch["failed"]))
         view = self._overview_of(batch)
         tab = stopped or self.current_tab()
         if view is not None:
@@ -2697,6 +2781,10 @@ class MainWindow(QMainWindow):
             greeting = self._loader is None and self.empty.status.tone not in ("warn", "error")
             if not self.tabs() and (tone == "warn" or greeting):
                 self.empty.show_status(message, tone)
+            if told := self.updater.came_back():
+                self.show_result(told)
+                if (view := self.other_view()) is not None:
+                    view.status.note(told, "ok")
             for tab in self.tabs():
                 tab.engine_ready()
             self.builds.resume()
@@ -2771,9 +2859,6 @@ class MainWindow(QMainWindow):
     def can_accept(self) -> bool:
         return self.tab_count() + len(self._loads) < MAX_TABS
 
-    def enqueue(self, path):
-        self.open_path(path)
-
     def open_paths(self, paths):
         for path in paths or ():
             self.open_path(path)
@@ -2792,7 +2877,16 @@ class MainWindow(QMainWindow):
             return
         path = Path(self._loads.popleft())
         reports = self.option("use_reports")
-        job = Job(lambda: expand(path, reports), self)
+        order = self.review_order
+
+        def work() -> Expanded:
+            opened = expand(path, reports)
+            for source in opened.sources:
+                # the list of files begins in its final order
+                study.quick(source.patch, order)
+            return opened
+
+        job = Job(work, self)
         self._loader = job
         if not self.tabs():
             self.empty.show_status(f"Opening {path.name}…", "busy")
@@ -2829,6 +2923,8 @@ class MainWindow(QMainWindow):
 
     def _opened(self, expanded: Expanded, path: Path):
         """Opens one patch per step."""
+        if self._result[2] == "warn":
+            self.show_result("")
         first = None
         skipped = 0
         for source in expanded.sources:
@@ -2846,19 +2942,14 @@ class MainWindow(QMainWindow):
             if not known:
                 yield True
         if self._index_of(first) >= 0:
-            for warning in expanded.warnings:
-                first.diagnostics.appendPlainText(warning)
-            note = ""
-            if expanded.warnings:
-                note = expanded.warnings[0]
+            # the state of the patch takes the place of every message in a moment
+            told = list(expanded.warnings)
             if skipped:
-                note = f"{skipped} patches not opened, limit is {MAX_TABS}"
-            if note:
-                first._status(note, "warn")
-            elif len(expanded.sources) > 1 and first.status.tone not in ("warn", "error"):
-                first.diagnostics.appendPlainText(
-                    f"Opened {len(expanded.sources)} patches from {path.name}."
-                )
+                text = "1 patch" if skipped == 1 else f"{skipped} patches"
+                told.insert(0, f"At most {MAX_TABS} can be open at once")
+                self.show_result(f"{text} not opened", "\n".join(told), "warn")
+            elif told:
+                self.show_result("Not everything opened", "\n".join(told), "warn")
         self._update_chrome()
 
     def add_repo(self):
@@ -2957,6 +3048,11 @@ class MainWindow(QMainWindow):
             for key, default in MORE_OPTIONS:
                 self._options[key] = values.get(key, default) is True
             self.avatars.switch(self.option("profile_pictures"))
+            self.notifier.use(Wishes.load(values[NOTIFICATIONS]))
+            self.private_words = words.load(values["private_words"])
+            self.own_rules = rules.load(values["own_rules"])
+            self.review_order = Order.load(values["review_order"])
+            self.moved_code = Moves.load(values["moved_code"])
             if KEYS.use(values["hotkeys"]):
                 self.hotkeys_changed()
             self._apply_theme()
@@ -2966,6 +3062,7 @@ class MainWindow(QMainWindow):
                 self.apply_view_settings(tab)
                 tab.reports_switched()
                 tab.settings_saved(new_git)
+                tab.study.settings_changed()
                 if self.option("use_changed_files") != bundled:
                     tab.refresh_preview()
                 tab._controls()
@@ -3017,6 +3114,8 @@ class MainWindow(QMainWindow):
         self._elsewhere, self._unchecked = kept, unchecked
         setups, places = self.builds.forget(paths), self.projects.forget(paths)
         self.build_view.project_page.forget(paths)
+        self.build_view.investigator.forget(paths)
+        self.notifier.forget(paths)
         self.repos.forget(paths)
         for tab in self.tabs():
             tab.forget_repos(paths)
@@ -3188,6 +3287,10 @@ class MainWindow(QMainWindow):
         self.save(
             lambda: self.store.set("geometry", bytes(self.saveGeometry().toBase64()).decode())
         )
+        if self.notifier.stays and not self._leaving:
+            event.ignore()
+            self._rest_in_tray()
+            return
         self.panels.save()
         self.build_panels.save()
         self.repo_panels.save()
@@ -3201,6 +3304,7 @@ class MainWindow(QMainWindow):
         self._batch = None
         jobs = [job for tab in self.tabs() for job, _, _ in tab.abandon()]
         jobs += self.builds.stop() + self.build_view.close_jobs() + self.repos.close_jobs()
+        jobs += self.programs.close()
         others = (self._loader, self._job, *self._retired, *self._update_jobs.values())
         jobs += [job for job in others if job is not None]
         self._loader = self._job = None
@@ -3209,6 +3313,33 @@ class MainWindow(QMainWindow):
             job.token.cancel()
         for job in jobs:
             job.wait()
+        self.notifier.close()
         self.avatars.close()
         self.writer.finish()
+        self.updater.window_closed()
         event.accept()
+
+    def _session_ends(self, *_):
+        self._leaving = True
+
+    def leave(self):
+        """End the program, also when closing the window would only hide it."""
+        self._leaving = True
+        if not self.close():
+            # something still runs or wants an answer
+            self._leaving = False
+            self.bring_to_front()
+
+    def _rest_in_tray(self):
+        """Hide the window. The next time it begins like after a start."""
+        self.hide()
+        self._closing_done = self._close_warned = self._close_when_built = False
+        if self.overview is not None and self.overview.over:
+            self.close_overview()
+        for tab in self.tabs():
+            self.close_tab(tab, done=True)
+        self._closing_done = self._close_when_built = False
+        self._before = ""
+        self.show_repos()
+        # nobody looks, so only the notifications ask the servers
+        self.repos.rest()

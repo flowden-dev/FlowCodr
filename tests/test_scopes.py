@@ -14,7 +14,7 @@ from flowcodr.projects import NONE, PALETTE, Project, Projects, Scope, distance,
 from flowcodr.repolist import OWN_COLORS, Row, Section, arranged, by_project, letter, own_color
 from flowcodr.scopes import ALL, ProjectDialog, ProjectPopup, Swatches, edit_project
 from flowcodr.storage import HistoryEntry, Store
-from flowcodr.theme import DARK, PROJECT_COLORS, contrast, mixed
+from flowcodr.theme import DARK, LIGHT, PROJECT_COLORS, contrast, mixed, project_shade
 
 LEFT = Qt.MouseButton.LeftButton
 
@@ -43,13 +43,14 @@ def host(tmp_path):
 
 def test_colors_are_given_in_order_and_never_look_alike():
     used = []
-    for _ in range(12):
+    for _ in range(len(PALETTE)):
         used.append(free_color(used))
-    assert used[:3] == ["#5b9dff", "#b48bf2", "#ff8fc7"]
-    assert min(distance(a, b) for a, b in combinations(used, 2)) >= 0.05
+    assert set(used) == set(PALETTE) and used[:3] == list(PALETTE[:3])
+    # the old palette had pairs at half of this distance, and they looked the same
+    assert min(distance(a, b) for a, b in combinations(used, 2)) >= 0.08
     # one that is free again comes back, and an own color keeps those like it away
     assert free_color(used[1:3]) == used[0]
-    assert free_color(["#5c9eff"]) == "#b48bf2"
+    assert free_color(["#4d8eff"]) == PALETTE[1]
     # there are always more, and a broken setting does no harm
     many = []
     for _ in range(60):
@@ -58,11 +59,44 @@ def test_colors_are_given_in_order_and_never_look_alike():
 
 
 def test_colors_can_be_read_in_both_themes():
-    for dark, light in PROJECT_COLORS.items():
-        assert contrast(dark, mixed(dark, DARK["PANEL"], 0.12)) >= 4.4
-        assert contrast(light, mixed(light, "#f3f3f5", 0.12)) >= 4.5
-        for meaning in ("SIGNAL", "AMBER", "REMOVED", "ADDED"):
-            assert distance(dark, DARK[meaning]) > 0.07
+    # any color may be chosen, so the darkest and the lightest ones have to work too
+    for color in (*PROJECT_COLORS, "#000000", "#ffffff", "#200008", "#0000ff", "#ffff00"):
+        for ground in (DARK["PANEL"], LIGHT["PANEL"]):
+            seen = project_shade(color, ground)
+            assert contrast(seen, mixed(seen, ground, 0.12)) >= 4.5, (color, ground)
+    # one that can be read already stays what the user chose
+    assert project_shade("#ff8a34", DARK["PANEL"]) == "#ff8a34"
+
+
+def test_an_own_color_has_the_last_place(qtbot):
+    swatches = Swatches("#123456", {"#ff8a34": "Game"})
+    qtbot.addWidget(swatches)
+    assert swatches.colors == [*PALETTE, "#123456"]
+    swatches.choose("#654321")
+    assert swatches.colors == [*PALETTE, "#654321"] and swatches.color == "#654321"
+    swatches.choose(PALETTE[3])
+    assert swatches.colors[-1] == "#654321"
+    swatches.grab()
+
+
+def test_a_project_gets_a_color_from_the_picker(qtbot, start, teams, monkeypatch):  # noqa: F811
+    window = start(teams[:1])
+    dialog = ProjectDialog(window)
+    qtbot.addWidget(dialog)
+    asked = []
+    answers = ["", "#0a141e"]
+    monkeypatch.setattr(
+        "flowcodr.scopes.choose_color",
+        lambda parent, color: (asked.append(color), answers.pop(0))[1],
+    )
+    before = dialog.swatches.color
+    dialog.custom_button.click()
+    # closing the picker changes nothing
+    assert dialog.swatches.color == before and asked == [before]
+    dialog.custom_button.click()
+    assert dialog.swatches.color == "#0a141e"
+    project = window.projects.create("Own", dialog.swatches.color)
+    assert Projects(window).get(project.id).color == "#0a141e"
 
 
 def test_projects_are_kept(host):

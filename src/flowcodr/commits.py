@@ -17,6 +17,7 @@ from . import cancel
 from .comparison import Comparison
 from .engine import MAX_FILE_BYTES, MAX_INDEX_OUTPUT, Engine, FileState, history_mark
 from .git import GitError
+from .gitfiles import common_folder, git_folder, head_of
 from .patch import PatchError
 from .updates import LINK, clean_detail
 
@@ -118,6 +119,8 @@ class Look:
     # there are older commits that were not read
     more: bool = False
     seen: Seen = field(default=NOTHING_SEEN, compare=False)
+    # the number of the watcher before it was read
+    number: int | None = field(default=None, compare=False)
 
     @property
     def tips(self) -> tuple[str, ...]:
@@ -133,19 +136,6 @@ class Look:
         return Commit(self.root, WORK, "", "", when, when, text, (self.head,))
 
 
-def git_folder(root: Path) -> Path | None:
-    """The folder with the data of Git, also of a worktree or a submodule. Starts no Git."""
-    place = root / ".git"
-    try:
-        if place.is_dir():
-            return place
-        text = place.read_text(encoding="utf-8", errors="surrogateescape")
-    except OSError:
-        return None
-    target = text.partition("gitdir:")[2].strip()
-    return (root / target).resolve() if target else None
-
-
 def mark_of(root: Path, branch: str, upstream: str) -> tuple:
     """Changes with every commit, fetch and switch of the branch."""
     folder = git_folder(root)
@@ -156,35 +146,6 @@ def mark_of(root: Path, branch: str, upstream: str) -> tuple:
     except OSError:
         tags = 0
     return *history_mark(folder, branch, upstream), tags
-
-
-def common_folder(folder: Path) -> Path:
-    """Where a worktree shares its data with the others."""
-    try:
-        return folder / (folder / "commondir").read_text(encoding="utf-8").strip()
-    except OSError:
-        return folder
-
-
-def head_of(root: Path) -> str:
-    """The commit that is checked out, or nothing. Starts no Git."""
-    folder = git_folder(root)
-    if folder is None:
-        return ""
-    try:
-        text = (folder / "HEAD").read_text(encoding="utf-8").strip()
-        if not text.startswith("ref: "):
-            return text
-        name, common = text[5:].strip(), common_folder(folder)
-        for place in (folder / name, common / name):
-            if place.is_file():
-                return place.read_text(encoding="utf-8").strip()
-        for line in (common / "packed-refs").read_text(encoding="utf-8").splitlines():
-            if line.endswith(f" {name}"):
-                return line.split(" ", 1)[0]
-    except (OSError, ValueError):
-        pass
-    return ""
 
 
 def page_of(root: Path, upstream: str = "") -> str:
@@ -261,6 +222,7 @@ def _look(
         "--no-renames",
         "--ignore-submodules=dirty",
         max_output=MAX_INDEX_OUTPUT,
+        calm=True,
     ).require()
     facts, names = {}, []
     changed = conflicts = 0
@@ -315,9 +277,17 @@ def _look(
         and not before.problem
         and mark
         and (before.mark, before.tip, before.head) == (mark, tip, head)
-        and (before.seen, before.count) == (seen, count)
+        and before.count == count
     ):
-        return Look(**base, commits=before.commits, more=before.more)
+        if before.seen == seen:
+            return Look(**base, commits=before.commits, more=before.more)
+        if seen.tips and {head, tip} <= {"", *seen.tips}:
+            # somebody has seen everything that is here
+            known = tuple(
+                commit if commit.new == commit.incoming else replace(commit, new=commit.incoming)
+                for commit in before.commits
+            )
+            return Look(**base, commits=known, more=before.more)
     cancel.check()
     found = _commits(engine, base)
     return Look(**base, commits=found, more=len(found) >= count)
@@ -404,6 +374,7 @@ def _commits(engine: Engine, base: dict) -> tuple[Commit, ...]:
         *ends,
         "--",
         max_output=MAX_INDEX_OUTPUT,
+        calm=True,
     ).require()
     parts = listing.stdout.decode("utf-8", "replace").split("\0")
     rows = [parts[i : i + len(FIELDS)] for i in range(0, len(parts) - len(FIELDS) + 1, len(FIELDS))]
@@ -646,7 +617,7 @@ def _as_in_git(now: FileState, before: FileState, changed: Changed) -> FileState
     that as a change."""
     old, new = before.content or b"", now.content or b""
     whole = changed.counts is None or changed.counts[0] >= max(1, old.count(b"\n"))
-    if whole or b"\r" in old or new.count(b"\r\n") != new.count(b"\n"):
+    if now.content is None or whole or b"\r" in old or new.count(b"\r\n") != new.count(b"\n"):
         return now
     return FileState(now.path, new.replace(b"\r\n", b"\n"))
 

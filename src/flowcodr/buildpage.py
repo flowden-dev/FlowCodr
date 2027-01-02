@@ -25,8 +25,8 @@ from PySide6.QtWidgets import (
 
 from . import guard, icons
 from .actionbar import ActionBar, BarButton, Field, Figure
-from .builder import reports, setup_for, solutions
-from .buildmodel import Report, Setup, State
+from .builder import program_in, reports, setup_for, solutions
+from .buildmodel import NO_PROJECT, TRY, Report, Setup, State
 from .builds import Ticket
 from .buildsetup import Facts, ModePicker, SetupPage, look_at
 from .buildview import OutputView, ProblemsView
@@ -39,11 +39,12 @@ from .components import (
     mono,
 )
 from .days import ago, exact
-from .desktop import open_with_system
 from .hints import Hint, hint
 from .history import when_text
+from .investigatorpage import InvestigatorPage
 from .jobs import Job
 from .keys import in_menu, named, page_tip
+from .launcher import Running
 from .projectpage import ProjectPage
 from .projects import Scope
 from .repolist import (
@@ -70,12 +71,21 @@ from .solution import Mode
 from .storage import path_key
 from .theme import C
 
-PAGE_OUTPUT, PAGE_PROBLEMS, PAGE_PROJECT, PAGE_SETUP = range(4)
+PAGE_OUTPUT, PAGE_PROBLEMS, PAGE_PROJECT, PAGE_SETUP, PAGE_INVESTIGATOR = range(5)
 # seconds until all builds are compared with their files again. The chosen ones always are
 FRESH = 30.0
 GROUPS = (("kind", "Kind"), ("project", "Project"), ("none", "Nothing"))
 SORTS = (("name", "Name"), ("latest", "Latest build"))
-STUDIO, PYTHON = "Visual Studio", "Python"
+# what a repository is built with: the name of its section and the key that is saved with it
+KINDS = {
+    "native": ("Visual Studio", "studio"),
+    "sharp": (".NET", "sharp"),
+    "python": ("Python", "code"),
+    "own": ("Commands", "own"),
+}
+# nothing is compiled, so there is nothing to clean either
+ONLY_STEPS = ("python", "own")
+MODE_NAMES = {"python": "Steps", "own": "Command"}
 # the numbers in the bar: what they count, their color, tooltip and icon
 FIGURES = (
     ("updates", "Updates", "signal", "Repositories with new commits on the server", "download"),
@@ -97,6 +107,16 @@ def state_words(state: State) -> str:
     if state.steps > 1 and state.step:
         words += f" ({state.step} of {state.steps})"
     return words.strip()
+
+
+def ticket_words(ticket: Ticket) -> str:
+    """The same with what it is for, when it is no plain build."""
+    words, order = state_words(ticket.state), ticket.order
+    if order is not None and order.commit:
+        return f"Investigator: {words}"
+    if not ticket.test:
+        return words
+    return f"{'Try' if order is not None and order.action == TRY else 'Test'}: {words}"
 
 
 def progress_words(state: State) -> str:
@@ -172,6 +192,7 @@ class BuildView(QWidget):
         # the repository to show once the search has found it
         self._wished = ""
         self._facts: dict[str, Facts] = {}
+        self._startable = False
         self._stamps: dict[str, tuple | None] = {}
         self._look: Job | None = None
         self._jobs: set[Job] = set()
@@ -191,6 +212,11 @@ class BuildView(QWidget):
         self._pull_first: dict[str, tuple[str, str, tuple[str, ...]]] = {}
         self._build()
         self.host.repos.changed.connect(self._facts_changed)
+        programs = self.host.programs
+        programs.changed.connect(self._program_changed)
+        programs.printed.connect(self._program_printed)
+        programs.crashed.connect(self._program_crashed)
+        programs.ended.connect(self._program_ended)
         self.host.repos.pulled.connect(self._pulled)
         self.host.repos.dropped.connect(self._pulls_dropped)
         self.builds.changed.connect(self._changed)
@@ -244,6 +270,7 @@ class BuildView(QWidget):
         self.output_page.setFocusProxy(self.output)
         self.problems = ProblemsView()
         self.problems.open_requested.connect(self.host.open_code)
+        self.problems.only_new_picked.connect(self.host.show_only_new)
         self.setup_page = SetupPage(self.builds)
         self.setup_page.edited.connect(self._setup_edited)
         self.setup_page.refresh_wanted.connect(lambda: self._look_at(True))
@@ -251,11 +278,14 @@ class BuildView(QWidget):
         self.project_page = ProjectPage()
         self.project_page.edited.connect(self._controls)
         self.project_page.refresh_wanted.connect(lambda: self._look_at(True))
+        self.investigator = InvestigatorPage(self.host)
+        self.investigator.problems_wanted.connect(self._show_earlier)
         for page, icon_name, name in (
             (self.output_page, "terminal", "Output"),
             (self.problems, "alert", "Problems"),
             (self.project_page, "sliders", "Project"),
             (self.setup_page, "hammer", "Setup"),
+            (self.investigator, "search", "Investigator"),
         ):
             self.pages.addTab(page, icons.icon(icon_name), name)
         self.pages.setCornerWidget(self._build_corner())
@@ -298,7 +328,7 @@ class BuildView(QWidget):
         self.meter.hide()
         self.agent_button = QPushButton(icons.icon("robot", "signal"), " Copy for Claude")
         self.agent_button.setObjectName("batch")
-        hint(self.agent_button, Hint("Copy the errors with their code", "agent"))
+        hint(self.agent_button, Hint("Copy the problems with their code", "agent"))
         self.agent_button.clicked.connect(self.copy_for_agent)
         self.discard_button = QPushButton(icons.icon("undo"), " Discard")
         self.discard_button.clicked.connect(self.project_page.discard)
@@ -337,7 +367,9 @@ class BuildView(QWidget):
     def _build_bar(self) -> QWidget:
         """What can be done with the chosen repositories, and how all of them are doing."""
         bar = self.bar = ActionBar()
-        self.main_button = BarButton("hammer", "Build", lambda: self.build(), main=True)
+        self.main_button = BarButton(
+            "hammer", "Build", lambda: self.build(), main=True, stop=self.stop
+        )
         self.modes = ModePicker("Configurations")
         self.modes.setFixedWidth(176)
         self.modes.edited.connect(self._modes_picked)
@@ -349,11 +381,10 @@ class BuildView(QWidget):
         self.clean_button = BarButton(
             "trash", "Clean", lambda: self.build("Clean"), "Delete the build files"
         )
-        self.stop_button = BarButton("stop", "Stop", self.stop, Hint("Stop", "stop_build"))
-        bar.add(self.main_button, self.modes_field, self.stop_button, self.pull_button)
+        bar.add(self.main_button, self.modes_field, self.pull_button)
         bar.add(self.rebuild_button, self.clean_button)
         bar.add_divider()
-        self.run_button = BarButton("play", "Run", self.run_result)
+        self.run_button = BarButton("play", "Run", self.run_result, stop=self.stop_program)
         self.studio_button = BarButton(
             "studio",
             "Solution",
@@ -485,7 +516,7 @@ class BuildView(QWidget):
             root,
             name,
             button="hammer",
-            kind="code" if plan.python else "studio",
+            kind=KINDS[plan.kind][1],
             favorite=projects.is_favorite(root),
             projects=tuple(projects.of(root)),
             when=report.started if report is not None else 0.0,
@@ -495,8 +526,7 @@ class BuildView(QWidget):
                 usual, state=NEWS, words=(("Pulling", "signal"),), turning=True, ready=False
             )
         if ticket is not None:
-            words = state_words(ticket.state)
-            words = f"Test: {words}" if ticket.test else words
+            words = ticket_words(ticket)
             running = ticket.running
             tone = "signal" if running else "dim"
             return replace(usual, words=((words, tone),), turning=running, ready=False)
@@ -505,7 +535,7 @@ class BuildView(QWidget):
         if self.host.repos.can_pull(root):
             marks.add("updates")
         if report is None:
-            words.append((mode_words(plan.modes) or plan.solution, "dim"))
+            words.append((mode_words(plan.modes) or "Nothing chosen", "dim"))
         elif report.stopped == "cancelled":
             words += [("Cancelled", "dim"), (ago(report.started), "dim")]
         elif report.ok:
@@ -558,7 +588,7 @@ class BuildView(QWidget):
             return top + by_project(rows)
         if self.sidebar.group in ("none", "project"):
             return [*top, (Section(REST, "Others"), rows)]
-        kinds = ((STUDIO, "studio"), (PYTHON, "code"))
+        kinds = KINDS.values()
         return top + [
             (Section(f"kind:{kind}", text), [row for row in rows if row.kind == kind])
             for text, kind in kinds
@@ -615,6 +645,7 @@ class BuildView(QWidget):
             if self.root:
                 self.root = ""
                 self._shown_report = self._program = None
+                self._startable = False
                 self.status.set("Ready")
             return
         keys = {path_key(root): root for root in there}
@@ -746,14 +777,18 @@ class BuildView(QWidget):
 
         def work():
             names = solutions(Path(root))
-            return setup_for(Path(root), names[0], Setup()) if names else None
+            return setup_for(Path(root), names[0], saved) if names else None
 
         def done(found):
             if isinstance(found, Setup) and found.ready:
                 self.builds.save_setup(root, found)
                 self._pick(root)
-            else:
-                self.status.note(f"Nothing to build in {Path(root).name}", "warn")
+                return
+            # there is no solution, but it may have commands of its own
+            self.builds.save_setup(root, replace(saved, solution=NO_PROJECT, hidden=False))
+            self._pick(root)
+            self.pages.setCurrentIndex(PAGE_SETUP)
+            self.setup_page.commands.focus_first()
 
         self.run(work, done)
 
@@ -807,8 +842,8 @@ class BuildView(QWidget):
         add = menu.addAction
         plans = [self.builds.plan(place) for place in roots]
         free = [place for place in roots if self._is_free(place)]
-        python = all(plan.python for plan in plans)
-        word = "Run" if python else "Build"
+        python = all(plan.kind in ONLY_STEPS for plan in plans)
+        word = "Run" if all(plan.only_steps or plan.python for plan in plans) else "Build"
         modes = mode_words(plans[0].modes) if single else ""
         entries = [
             add(
@@ -847,13 +882,15 @@ class BuildView(QWidget):
         if single:
             menu.addSeparator()
             program = self._program_of(root)
-            if not python:
+            if self.host.programs.active(root):
+                add(icons.icon("stop"), "Stop the program", lambda: self.host.programs.stop(root))
+            else:
                 start = add(
                     icons.icon("play"),
                     f"Start {program.name}" if program else "Start the program",
-                    lambda: self._start(program),
+                    lambda: self._start(root),
                 )
-                start.setEnabled(program is not None)
+                start.setEnabled(self._can_start(root))
             add(icons.icon("repo"), "Show in Repositories", lambda: self.host.show_repo(root))
             menu.addSeparator()
             add_places(menu, self.host, root)
@@ -941,7 +978,7 @@ class BuildView(QWidget):
             self._show_lines(ticket.lines, state_words(ticket.state))
             self.problems.say(state_words(ticket.state), "hammer", "signal")
             self._shown_report = None
-            self._name_pages()
+            self.name_pages()
             self._show_state(ticket)
             return
         self.show_report(self.builds.report(self.root))
@@ -949,6 +986,7 @@ class BuildView(QWidget):
     def show_report(self, report: Report | None):
         self._shown_report = report
         self._program = self._program_of(self.root)
+        self._startable = bool(self.root) and self._can_start(self.root)
         if report is None:
             self._show_lines([], "No build yet")
             self.problems.say("No build yet")
@@ -960,7 +998,7 @@ class BuildView(QWidget):
             self._said = self._result_words(report)
             self.status.set(self._said, tone)
         self.status.set_background("")
-        self._name_pages()
+        self.name_pages()
 
     def _result_words(self, report: Report) -> str:
         words = f"{report.summary}, {length(report.seconds)}"
@@ -981,9 +1019,9 @@ class BuildView(QWidget):
         self.quiet_text.setText(otherwise)
         self.output_page.setCurrentIndex(0 if lines else 1)
 
-    def _name_pages(self):
+    def name_pages(self):
         report = self._shown_report
-        count = len(report.problems) if report else 0
+        count = self.problems.count if report else 0
         self.pages.setTabText(PAGE_PROBLEMS, f"Problems  {count}" if count else "Problems")
         for i in range(self.pages.count()):
             name = self.pages.tabText(i).split("  ")[0]
@@ -1031,15 +1069,20 @@ class BuildView(QWidget):
     def _show_facts(self, facts: Facts):
         setup = self.setup()
         self.setup_page.show_setup(self.root, setup, facts)
-        self.pages.setTabVisible(PAGE_PROJECT, not setup.python)
+        solution = facts.solution
+        self.pages.setTabVisible(
+            PAGE_PROJECT, solution is None or solution.native or solution.managed
+        )
         modes = facts.solution.usable if facts.solution else ()
         self.modes.show_modes(modes, setup.modes)
-        self.modes_field.name.setText("Steps" if setup.python else "Configuration")
+        self.modes_field.name.setText(MODE_NAMES.get(setup.kind, "Configuration"))
         self.project_page.show_solution(self.root, facts, setup.modes[0] if setup.modes else "")
+        self.investigator.show_root(self.root, facts)
         self._controls()
 
     def _setup_edited(self, setup: Setup):
         self.builds.save_setup(self.root, setup)
+        self._startable = self._can_start(self.root)
         self._controls()
 
     # actions
@@ -1074,15 +1117,17 @@ class BuildView(QWidget):
         waiting, started = [], False
         for root in roots:
             plan = self.builds.plan(root)
-            if plan.python and action == "Clean":
+            steps = plan.kind in ONLY_STEPS
+            if steps and action == "Clean":
                 continue
             if not (modes or plan.modes):
                 if path_key(root) == path_key(self.root):
                     self.pages.setCurrentIndex(PAGE_SETUP)
-                self.status.set("No configuration chosen", "warn")
+                what = "command" if plan.kind == "own" else "configuration"
+                self.status.set(f"No {what} chosen", "warn")
                 continue
-            # the steps of a Python project always run completely
-            what = "Build" if plan.python else action
+            # the steps of a Python project and own commands always run completely
+            what = "Build" if steps else action
             if (pull or plan.pull) and action != "Clean":
                 self._pull_first[path_key(root)] = root, what, modes
                 waiting.append(root)
@@ -1143,9 +1188,18 @@ class BuildView(QWidget):
         self._controls()
 
     def stop(self):
-        """The chosen builds that run or wait."""
+        """The chosen builds that run or wait. A pull that runs for one goes on without it."""
         for root in self.chosen():
+            self._pull_first.pop(path_key(root), None)
             self.builds.cancel(self.builds.ticket(root))
+        self._update_rows()
+        self._controls()
+
+    def _can_stop(self, roots: list[str]) -> bool:
+        """Something is left that was not told to stop yet."""
+        tickets = [ticket for root in roots if (ticket := self.builds.ticket(root)) is not None]
+        waiting = any(path_key(root) in self._pull_first for root in roots)
+        return waiting or any(not ticket.cancelled for ticket in tickets)
 
     def _modes_picked(self):
         self._setup_edited(replace(self.setup(), modes=self.modes.chosen()))
@@ -1158,16 +1212,67 @@ class BuildView(QWidget):
         report = self.builds.report(root)
         if report is None or report.python:
             return None
-        made = [Path(path) for path in reversed(report.outputs)]
-        found = (path for path in made if path.suffix.casefold() == ".exe" and path.is_file())
-        return next(found, None)
+        return program_in(report.outputs)
 
-    def _start(self, program: Path | None):
-        if program is not None:
-            self.host.launch(lambda: open_with_system(program))
+    def _can_start(self, root: str) -> bool:
+        """A build made a program, or the setup names one."""
+        if not self.host.programs.has_program(root):
+            return False
+        plan = self.builds.plan(root)
+        return bool(plan.start.strip()) or plan.python or self._program_of(root) is not None
+
+    def _start(self, root: str):
+        report = self.builds.report(root)
+
+        def failed(text: str):
+            self.status.set(text, "error")
+
+        self.host.programs.start(root, report.outputs if report else [], failed=failed)
 
     def run_result(self):
-        self._start(self._program_of(self.root))
+        if self.root:
+            self._start(self.root)
+
+    def stop_program(self):
+        self.host.programs.stop(self.root)
+
+    # programs
+
+    def _program_changed(self, root: str):
+        if self.root and path_key(root) == path_key(self.root):
+            self._startable = self._can_start(self.root)
+            running = self.host.programs.of(self.root)
+            if running is not None and self.builds.ticket(self.root) is None:
+                self._show_lines([], running.summary)
+                self.status.set(running.summary, "info")
+            self._controls()
+
+    def _program_printed(self, running: Running, lines: list[str]):
+        if running.tried or not self._is_for(running) or self.builds.ticket(self.root):
+            return
+        self.output.add(lines)
+        self.output_page.setCurrentIndex(0)
+
+    def _program_crashed(self, running: Running, report: Report):
+        if not running.tried and self._is_for(running):
+            self.show_crash(self.root)
+
+    def _program_ended(self, running: Running):
+        if running.tried or not self._is_for(running) or self.builds.ticket(self.root):
+            return
+        if running.crash is None:
+            tone = "error" if running.failed else "info"
+            self.status.set(running.summary, tone)
+
+    def _is_for(self, running: Running) -> bool:
+        return bool(self.root) and path_key(running.root) == path_key(self.root)
+
+    def show_crash(self, root: str):
+        report = self.host.programs.crash(root)
+        if report is not None and path_key(root) == path_key(self.root):
+            self.show_report(report)
+            self.pages.setCurrentIndex(PAGE_PROBLEMS)
+            self._controls()
 
     def review_changes(self):
         """The changed settings go the way of every other change: as a patch."""
@@ -1187,7 +1292,7 @@ class BuildView(QWidget):
 
     def copy_for_agent(self):
         report = self._shown_report
-        if report is None or report.ok:
+        if report is None or (report.ok and not report.fresh):
             return
         self.host.copy_build_problem(self.root, report)
 
@@ -1239,7 +1344,7 @@ class BuildView(QWidget):
                 self._show_lines(ticket.lines, state_words(ticket.state))
                 self.problems.say(state_words(ticket.state), "hammer", "signal")
                 self._shown_report = None
-                self._name_pages()
+                self.name_pages()
                 self._show_state(ticket)
         self._controls()
 
@@ -1250,8 +1355,7 @@ class BuildView(QWidget):
 
     def _show_state(self, ticket: Ticket):
         state = ticket.state
-        what = "Test: " if ticket.test else ""
-        self.status.work(f"{what}{state_words(state)}", progress_words(state))
+        self.status.work(ticket_words(ticket), progress_words(state))
         self.problems.empty_text.setText(state.file or state_words(state))
         self.quiet_text.setText(state_words(state))
         self.meter.set_state(state)
@@ -1265,6 +1369,10 @@ class BuildView(QWidget):
     def _finished(self, ticket: Ticket, report: Report):
         if not self._is_shown(ticket):
             return
+        if ticket.order is not None and ticket.order.commit:
+            # of a search, which shows it itself
+            self._show_last()
+            return
         self.show_report(report)
         # somebody who went on to the settings meanwhile stays there
         if report.stopped != "cancelled" and self.pages.currentIndex() in (
@@ -1277,6 +1385,7 @@ class BuildView(QWidget):
         if self.main_button.working:
             self.main_button.turn(frame)
         self.list.turn(frame)
+        self.investigator.turn(frame)
 
     def _page_changed(self, index: int):
         self._controls()
@@ -1308,13 +1417,15 @@ class BuildView(QWidget):
         ticket = self.builds.ticket(root) if root else None
         free = [place for place in chosen if self._is_free(place)]
         page = self.pages.currentIndex()
-        python = bool(plans) and all(plan.python for plan in plans)
+        python = bool(plans) and all(plan.kind in ONLY_STEPS for plan in plans)
+        runs = bool(plans) and all(plan.only_steps or plan.python for plan in plans)
         report = self._shown_report
         failed = bool(report and not report.ok and report.stopped != "cancelled" and ticket is None)
         # the corner of the pages
         changes = self.project_page.changes()
         reviewing = page == PAGE_PROJECT and bool(changes)
-        self.agent_button.setVisible(failed and page in (PAGE_OUTPUT, PAGE_PROBLEMS))
+        warned = bool(report and report.ok and report.fresh and ticket is None)
+        self.agent_button.setVisible((failed or warned) and page in (PAGE_OUTPUT, PAGE_PROBLEMS))
         self.discard_button.setVisible(reviewing)
         self.review_button.setVisible(reviewing)
         self.review_button.setText(f" Review {changes} {'change' if changes == 1 else 'changes'}")
@@ -1324,16 +1435,20 @@ class BuildView(QWidget):
             ticket is not None and bool(ticket.state.limit) and page in (PAGE_OUTPUT, PAGE_PROBLEMS)
         )
         # the bar
-        verb = "Run" if python else "Build"
+        verb = "Run" if runs else "Build"
         behind = [place for place in chosen if self.host.repos.can_pull(place)]
-        working = len(free) < len(chosen)
-        self.main_button.say(verb, len(chosen) if len(chosen) > 1 else 0)
-        self.main_button.set_working(working and not free)
-        self.main_button.setEnabled(bool(free))
+        # the button that started a build is the one that stops it
+        stops = len(free) < len(chosen)
+        self.main_button.offer_stop(stops)
+        self.main_button.say("Stop" if stops else verb, len(chosen) if len(chosen) > 1 else 0)
+        self.main_button.set_working(stops)
+        self.main_button.setEnabled(self._can_stop(chosen) if stops else bool(free))
         words = mode_words(plans[0].modes) if single and plans else ""
         if len(chosen) > 1:
             words = f"{len(chosen)} repositories"
-        self.main_button.setToolTip(named(f"{verb} {words}".strip(), "build"))
+        self.main_button.setToolTip(
+            named("Stop", "stop_build") if stops else named(f"{verb} {words}".strip(), "build")
+        )
         show = self.bar.show_part
         show(self.modes_field, single)
         show(self.pull_button, bool(behind))
@@ -1345,11 +1460,20 @@ class BuildView(QWidget):
         for button in (self.rebuild_button, self.clean_button):
             show(button, not python)
             button.setEnabled(bool(free))
-        show(self.stop_button, any(self.builds.ticket(place) for place in chosen))
-        program = self._program
-        show(self.run_button, single and not python)
-        self.run_button.setEnabled(program is not None and ticket is None)
-        self.run_button.setToolTip(f"Start {program.name}" if program else "No program built yet")
+        program, plan = self._program, plans[0] if plans else None
+        runs_now = single and self.host.programs.active(root)
+        show(self.run_button, single and (not python or self._startable))
+        self.run_button.offer_stop(runs_now)
+        self.run_button.say("Stop" if runs_now else "Run" if verb != "Run" else "Start")
+        self.run_button.setEnabled(runs_now or (self._startable and ticket is None))
+        name = program.name if program else plan.start if plan and plan.start else ""
+        self.run_button.setToolTip(
+            f"Stop {name}".strip()
+            if runs_now
+            else f"Start {name or 'the program'}"
+            if self._startable
+            else "No program built yet"
+        )
         show(self.studio_button, single and not python)
         show(self.folder_button, single and not python)
         self.folder_button.setEnabled(bool(report and report.outputs))
@@ -1363,7 +1487,7 @@ class BuildView(QWidget):
             self.show_report(self.builds.report(root) if root else None)
 
     def hotkeys_changed(self):
-        self._name_pages()
+        self.name_pages()
         self._controls()
 
     def set_page(self, index: int):
@@ -1408,7 +1532,7 @@ class BuildView(QWidget):
 
     def close_jobs(self) -> list[Job]:
         self.problems.close_jobs()
-        jobs = list(self._jobs)
+        jobs = [*self._jobs, *self.investigator.close_jobs()]
         for job in jobs:
             job.token.cancel()
         return jobs

@@ -73,8 +73,35 @@ def remove_tree(folder: Path) -> bool:
     return True
 
 
+def wait_for(pid: str | None, seconds: int = 60) -> None:
+    """Wait for the end of the FlowCodr that started this setup to update itself."""
+    if not (pid or "").isdigit():
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = wintypes.HANDLE
+    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    # 0x100000 is the right to wait for it
+    handle = kernel.OpenProcess(0x100000, False, int(pid))
+    if not handle:
+        return
+    print("Waiting for FlowCodr to close...")
+    kernel.WaitForSingleObject(handle, seconds * 1000)
+    kernel.CloseHandle(handle)
+
+
+def start(runtime: Path) -> None:
+    subprocess.Popen([str(runtime / "Scripts/pythonw.exe"), "-m", "flowcodr"])
+
+
 def install() -> int:
     runtime = data_directory() / "runtime"
+    updating = os.environ.pop("FLOWCODR_WAIT_FOR", None)
+    wait_for(updating)
     python = runtime / "Scripts/python.exe"
     if not runtime_works(python):
         if runtime.exists() and not remove_tree(runtime):
@@ -84,13 +111,16 @@ def install() -> int:
     print("Installing FlowCodr and its dependencies...")
     result = subprocess.run([str(python), "-m", "pip", "install", "--upgrade", str(ROOT)])
     if result.returncode:
+        if updating:
+            # the earlier version is still there, and the user was in the middle of something
+            start(runtime)
         raise SystemExit(
             "Installation failed. Close FlowCodr if it is open, check the internet "
             "connection, and run setup again."
         )
     subprocess.run([str(python), "-m", "flowcodr", "--install-menu"], check=True)
     retire_legacy()
-    subprocess.Popen([str(runtime / "Scripts/pythonw.exe"), "-m", "flowcodr"])
+    start(runtime)
     print("Installed. Right-click a patch, a ZIP bundle or a folder and choose")
     print("Open with FlowCodr. On Windows 11 it is under Show more options.")
     return 0

@@ -15,6 +15,8 @@ MAX_DEPTH = 5
 MAX_FOUND = 60
 MAX_BYTES = 4 * 1024 * 1024
 SOLUTIONS = (".sln", ".slnx")
+# projects for .NET
+MANAGED = (".csproj", ".fsproj", ".vbproj")
 FOLDER_KIND = "{2150E333-8FDC-42A3-9474-1A3956D46DE8}"
 _SKIPPED = {
     "node_modules",
@@ -42,15 +44,40 @@ class SolutionError(PatchError):
     pass
 
 
+# a mode with one of these in front of its platform builds nothing by itself: a step of a .NET
+# solution with its configuration behind it, or a command of the user
+STEP, COMMAND = "@", "$"
+
+
 @dataclass(frozen=True, order=True)
 class Mode:
-    """A configuration and a platform, such as Release and x64."""
+    """A configuration and a platform, such as Release and x64. Or something else that can be
+    started, such as the tests."""
 
     configuration: str
     platform: str
 
     def __str__(self) -> str:
-        return f"{self.configuration} {self.platform}".strip()
+        if self.command:
+            return self.configuration
+        name = self.platform.removeprefix(STEP)
+        # every project for .NET has this one, so it says nothing
+        if name.casefold().replace(" ", "") == "anycpu":
+            return self.configuration
+        return f"{self.configuration} {name}".strip()
+
+    @property
+    def step(self) -> bool:
+        return self.platform.startswith(STEP)
+
+    @property
+    def command(self) -> bool:
+        return self.platform == COMMAND
+
+    @property
+    def builds(self) -> bool:
+        """A configuration of a solution, and no step or command."""
+        return bool(self.platform) and not self.step and not self.command
 
     @property
     def key(self) -> str:
@@ -71,6 +98,10 @@ class Project:
     @property
     def native(self) -> bool:
         return self.path.suffix.casefold() == ".vcxproj"
+
+    @property
+    def managed(self) -> bool:
+        return self.path.suffix.casefold() in MANAGED
 
 
 @dataclass(frozen=True)
@@ -96,6 +127,14 @@ class Solution:
     @staticmethod
     def _key(project: Project) -> str:
         return project.guid or project.name
+
+    @property
+    def native(self) -> bool:
+        return any(project.native for project in self.projects)
+
+    @property
+    def managed(self) -> bool:
+        return any(project.managed for project in self.projects)
 
     def find_mode(self, key: str) -> Mode | None:
         wanted = Mode.parse(key)
@@ -237,11 +276,18 @@ def _slnx_mode(element, mode: Mode, native: bool) -> Mode | None:
     return Mode(rule("BuildType", mode.configuration), rule("Platform", usual))
 
 
-def _read_project(path: Path) -> Solution:
+def project_file(path: Path):
+    """The settings of a project, whatever language it is for."""
+    from .csproj import SharpProject
     from .vcxproj import ProjectFile
 
+    kind = SharpProject if path.suffix.casefold() in MANAGED else ProjectFile
+    return kind.read(path)
+
+
+def _read_project(path: Path) -> Solution:
     project = Project(path.stem, path)
-    modes = ProjectFile.read(path).modes
+    modes = project_file(path).modes
     plan = {mode: {project.name: mode} for mode in modes}
     return Solution(path, modes, (project,), 0, plan)
 
@@ -266,7 +312,7 @@ def find(root: Path) -> list[Path]:
                         pending.append((Path(entry.path), depth + 1))
                 elif name.endswith(SOLUTIONS):
                     solutions.append(Path(entry.path))
-                elif name.endswith(".vcxproj"):
+                elif name.endswith((".vcxproj", *MANAGED)):
                     projects.append(Path(entry.path))
             except OSError:
                 continue
@@ -291,7 +337,7 @@ def is_own(root: Path, path: Path) -> bool:
 def suggested(solution: Solution) -> Mode:
     """The release build, for the platform Visual Studio had open last or else the one the
     projects say most about."""
-    modes = solution.usable
+    modes = [mode for mode in solution.usable if mode.builds] or list(solution.usable)
     names = [m.configuration.casefold() for m in modes]
     usual = next((name for name in names if name != "debug"), names[0])
     kind = next((k for k in ("release", "relwithdebinfo") if k in names), usual)

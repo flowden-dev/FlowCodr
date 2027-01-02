@@ -231,6 +231,37 @@ def _collapse(text: str) -> str:
     return _OPEN_SPACE.sub("(", _LIST_SPACE.sub(r"\1", text))
 
 
+# a name that C# declares in the middle of something: what stands before it, and behind it
+_SHARP_TYPED = r"(?:[\w.]+(?:<[^;{}()]*>)?(?:\[[\s,]*\])*\??)"
+_SHARP_LOCALS = (
+    (rf"\bforeach\s*\(\s*{_SHARP_TYPED}\s+$", r"\s+in\b"),
+    (rf"\bout\s+{_SHARP_TYPED}\s+$", r"\s*[,)]"),
+    (rf"^\s*(?:await\s+)?using\s*\(?\s*{_SHARP_TYPED}\s+$", r"\s*="),
+    (
+        rf"\b(?:is|case)\s+(?:not\s+)?{_SHARP_TYPED}?\s*(?:\{{[^{{}}]*\}})?\s+$",
+        r"\s*(?:[);:?&|]|when\b|=>)",
+    ),
+    (r"\bvar\s*\([^()]*$", r"\s*[,)]"),
+    (rf"\bfrom\s+(?:{_SHARP_TYPED}\s+)?$", r"\s+in\b"),
+    (r"\blet\s+$", r"\s*=(?!=)"),
+)
+_SHARP_LOCAL_FUNCTION = re.compile(
+    rf"\s*(?:(?:static|async)\s+)*{_SHARP_TYPED}\s+(?P<name>\w+)\([^()]*$"
+)
+_CONSTRAINTS = re.compile(r"\bwhere\s+\w+\s*:.*", re.DOTALL)
+_SHARP_TYPE = re.compile(
+    r"\b(?P<word>record(?:\s+(?:struct|class))?|class|struct|interface|delegate\s+[\w.<>\[\],? ]+?)\s+"
+    r"(?P<name>\w*)(?P<rest>(?:\s*<[^;{}()]*>?)?(?:\s*\([^;{}]*)?)$"
+)
+
+
+def _in_parameters(rest: str) -> bool:
+    """Whether the end of a header is inside of its parentheses, and behind a type."""
+    return rest.count("(") == rest.count(")") + 1 and bool(
+        re.search(r"[(,]\s*[^(,]*[\w>\]?]\s+$", rest)
+    )
+
+
 class CodeFile:
     """One source file, read once: text without comments, scopes and declarations by name."""
 
@@ -410,6 +441,9 @@ class CodeFile:
             head = _ATTRIBUTES.sub(lambda m: _blank(m[0]), head)
         if self.suffix in (".cs", ".rs"):
             head = re.sub(r"^(?:\s*#?\[[^\]]*\])+", lambda m: _blank(m[0]), head)
+        if self.suffix == ".cs" and "where" in head:
+            # a constraint such as `where T : class` names no type
+            head = _CONSTRAINTS.sub(lambda m: _blank(m[0]), head)
         while found := _TEMPLATE.match(head):
             end = self._angle_end(head, found.end() - 1)
             if end < 0:
@@ -463,15 +497,22 @@ class CodeFile:
             if inside or (word and word[1] in _CONTROL):
                 return ("init" if last in "=," or (last.isalnum() and not word) else "block"), None
             return "init", None
-        if inside and not nests:
-            return "block", None
         named = self._c_function(head, paren)
+        if inside and not nests and not (named and self._is_local_function(head, named[1])):
+            return "block", None
         if named is None:
             return "block", None
         name, at, label = named
         if name == "":
             return "init", None
         return "function", Scope("function", name, label, begin + at, begin_text, brace, -1)
+
+    def _is_local_function(self, head: str, at: int) -> bool:
+        """A function within another one, which C# has."""
+        before = head[:at].strip()
+        first = re.match(r"\w*", before)[0]
+        known = first and first not in _NOT_TYPES and first not in _CONTROL
+        return self.suffix == ".cs" and bool(known) and not re.search(r"[=.]\s*$|=", before)
 
     @staticmethod
     def _angle_end(text: str, start: int) -> int:
@@ -528,7 +569,9 @@ class CodeFile:
             return None
         colon = _SINGLE_COLON.search(head)
         if 0 <= paren and not (colon and found.start("word") < colon.start() < paren):
-            if found["word"] != "record":
+            # only types of C# have parameters. Elsewhere it is the name of a function
+            typed = found["word"] == "record" or self.suffix == ".cs"
+            if not typed or not found["rest"][:1].isspace():
                 return None
         rest = found["rest"]
         cut = re.search(
@@ -738,6 +781,10 @@ class CodeFile:
         container = scope.owner or (outer[-1].short if outer else "")
         kind = scope.kind
         body = scope.body
+        if self.suffix == ".cs" and kind == "function":
+            rest = self.masked[scope.at + len(name) : body]
+            # a property with a body, and a record, whose parameters are its properties
+            kind = "field" if not rest.strip() else kind
         if self.family == "python":
             signature = self._trim(self.code[scope.start : body]).rstrip(":")
             doc = self._docstring(body) or self._doc_above(self.line_of(scope.start))
@@ -802,6 +849,20 @@ class CodeFile:
         previous = text[before : before + 1] if before >= 0 else ""
         if previous == "." or text[max(0, before - 1) : before + 1] == "->":
             return None
+        if self.suffix == ".cs":
+            if text[:at].rstrip().endswith("where"):
+                return None
+            special = self._sharp_declaration(name, at, end, scope, inside)
+            if special is not None:
+                return special
+        elif following in (",", "]") and inside is not None:
+            # auto [first, second] = pair
+            bound = re.search(r"\bauto\s*&*\s*\[[^\[\]]*$", text[max(0, at - 200) : at])
+            if bound:
+                stop = text.find(";", end)
+                local = (inside.start, inside.end)
+                start = max(0, at - 200) + bound.start()
+                return self._make(name, "variable", at, start, stop, container, local)
         if scope is not None and scope.kind == "enum" and at >= scope.body:
             alone = not text[line_start:at].strip()
             if (previous in "{," or alone) and following in (",", "=", "}", ""):
@@ -890,7 +951,9 @@ class CodeFile:
             if inside:
                 if begin != at:
                     return None
-                return self._make(name, "variable", at, type_start, stop, container, local)
+                short = self.suffix == ".cs" and re.match(r"\s*=>", text[stop : stop + 40])
+                kind = "function" if short else "variable"
+                return self._make(name, kind, at, type_start, stop, container, local)
             rest = re.compile(r"(?:[^;{}=]|=\s*(?:0|default|delete)\b)*").match(text, stop)
             owner = self._last_name(text[begin : at - 2]) if begin != at else container
             return self._make(name, "function", at, type_start, rest.end(), owner)
@@ -936,6 +999,61 @@ class CodeFile:
             container = self._last_name(text[begin : at - 2])
         return self._make(name, kind, at, type_start, stop, container, local)
 
+    def _sharp_declaration(self, name, at, end, scope, inside) -> Declaration | None:
+        """What only C# has: names that a loop, a pattern or a call declares, and the parameters
+        of records, indexers and delegates."""
+        text, statement = self.masked, self._statement_start(at)
+        # an attribute or a block of another statement does not belong to it
+        head, rest = text[statement:at], text[end : end + 200]
+        following = rest.lstrip()[:1]
+        container = scope.short if scope else ""
+        local = (inside.start, inside.end) if inside else None
+        if inside is not None:
+            # the braces of a pattern are not those of another statement
+            window = text[max(0, at - 300) : at] if text[:at].rstrip()[-1:] == "}" else head[-400:]
+            for pattern, behind in _SHARP_LOCALS:
+                found = re.search(pattern, window)
+                if not found or not re.match(behind, rest):
+                    continue
+                begin = at - len(window) + found.start()
+                begin += len(found[0]) - len(found[0].lstrip())
+                stop = self._variable_end(end) if following == "=" else end
+                if found[0].startswith("foreach"):
+                    stop = _closing(text, text.find("(", begin)) + 1 or end
+                return self._make(name, "variable", at, begin, stop, container, local)
+            function = _SHARP_LOCAL_FUNCTION.match(head)
+            if function and following in (",", ")", "="):
+                close = _closing(text, statement + function.end("name"))
+                if close >= 0 and re.match(r"\s*=>", text[close + 1 : close + 40]):
+                    begin = at - len(re.search(r"[^(,]*$", head)[0].lstrip())
+                    stop = self._variable_end(end)
+                    return self._make(name, "parameter", at, begin, stop, function["name"], local)
+        made = _SHARP_TYPE.search(head)
+        if made and following in (",", ">") and re.fullmatch(r"<[\s\w,]*", made["rest"]):
+            stop = re.compile(r"[;{]|\Z").search(text, end).start()
+            return self._make(name, "type parameter", at, at, end, made["name"], (statement, stop))
+        if made and made["word"].startswith("record") and not made["name"]:
+            stop = re.compile(r"[;{]|\Z").search(text, end).start()
+            return self._make(name, "class", at, statement, stop, container, definition=True)
+        if made and made["rest"] and following in (",", ")", "=") and _in_parameters(made["rest"]):
+            kind = "field" if made["word"].startswith("record") else "parameter"
+            begin = at - len(re.search(r"[^(,]*$", head)[0].lstrip())
+            return self._make(name, kind, at, begin, self._variable_end(end), made["name"])
+        method = re.search(r"(?P<name>\w+)\s*<[\s\w,]*$", head)
+        if method and following in (",", ">") and re.match(r"[\s\w,]*>\s*\(", rest):
+            if inside is None and self._type_before(statement + method.start()) is not None:
+                stop = re.compile(r"[;{]|\Z").search(text, end).start()
+                whole = statement, stop if scope is None else max(stop, scope.end)
+                return self._make(name, "type parameter", at, at, end, method["name"], whole)
+        if (
+            inside is None
+            and following in (",", "]", "=")
+            and re.search(r"\bthis\s*\[[^\[\]]*$", head)
+        ):
+            begin = at - len(re.search(r"[^\[,]*$", head)[0].lstrip())
+            return self._make(name, "parameter", at, begin, end, "this")
+        return None
+
     @staticmethod
     def _last_name(text: str) -> str:
         names = re.findall(r"\w+", re.sub(r"<[^<>]*>", "", text))
@@ -945,6 +1063,8 @@ class CodeFile:
         """The second name in a declaration such as int a, b;"""
         text = self.masked
         head = text[statement:at]
+        loop = re.search(r"\bfor\s*\((?=[^()]*$)", head)
+        head = head[loop.end() :] if loop else head
         if header is not None or head.count("(") != head.count(")") or len(head) > 600:
             return None
         first = re.match(
@@ -1247,6 +1367,18 @@ class CodeFile:
             return self._make(name, kind or "function", at, begin, end, definition=True)
         if re.search(r"(?i)\bdeclare\s+(?:\w+\s*,\s*)*$", head):
             return self._make(name, "variable", at, line, stop)
+        routine = re.search(
+            r"(?is)\bcreate\b.{0,200}?\b(?:procedure|function)\s+(?:\S+\.)?[`\"\[]?(?P<name>\w+)[`\"\]]?"
+            r"\s*\((?P<inside>.*)$",
+            head,
+        )
+        if routine and routine["inside"].count("(") == routine["inside"].count(")"):
+            # behind the start or a comma, perhaps with a direction, and in front of a type
+            first = re.search(r"(?i)(?:^|,)\s*(?:in|out|inout)?\s*[`\"\[@]*$", routine["inside"])
+            kind = re.match(r"[`\"\]]?\s+\w+(?:\s*\([^()]*\))?", text[at + len(name) : stop])
+            if first and kind:
+                end = at + len(name) + kind.end()
+                return self._make(name, "parameter", at, at, end, routine["name"])
         table = re.search(
             r"(?is)\bcreate\s+(?:temporary\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:\S+\.)?[`\"\[]?(\w+)",
             head,

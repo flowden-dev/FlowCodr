@@ -10,13 +10,15 @@ import logging
 import os
 import re
 import tempfile
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
 
+from . import gitfiles
 from .engine import MAX_INDEX_OUTPUT, Engine, _chunks, history_mark
 from .git import GitError
 from .patch import Patch, PatchError
 from .storage import repository_lock
+from .wire import Unfit
 
 CHECK_TIMEOUT = 30
 FETCH_TIMEOUT = 300
@@ -25,6 +27,8 @@ MAX_COMMITS = 30
 QUIET = {"GCM_INTERACTIVE": "never", "SSH_ASKPASS_REQUIRE": "never"}
 NO_UPKEEP = ("-c", "gc.auto=0", "-c", "maintenance.auto=false")
 LINK = "160000"
+# what a check can look at besides the branch itself
+EVERYTHING = ("refs/heads/", "refs/tags/")
 
 
 class UpdateError(PatchError):
@@ -36,6 +40,8 @@ class Incoming:
     short: str
     author: str
     subject: str
+    oid: str = ""
+    email: str = ""
 
 
 @dataclass(frozen=True)
@@ -58,8 +64,15 @@ class UpdateState:
     paths: frozenset[str] = frozenset()
     problem: str = ""
     detail: str = ""
+    # the name of the branch on the server, and the address when the files of Git tell it
+    source: str = ""
+    address: str = field(default="", repr=False)
     git_dir: Path | None = None
     mark: tuple = ()
+    # the address in the commits of the user
+    own: str = field(default="", compare=False, repr=False)
+    # every branch and tag of the server, when somebody wanted to know
+    refs: dict[str, str] | None = field(default=None, compare=False, repr=False)
 
     def unchanged(self) -> bool:
         """No commit, fetch or branch switch happened since the check."""
@@ -151,17 +164,48 @@ def reason(detail: str) -> str:
     return f"{text[:1].upper()}{text[1:].rstrip('.')}."
 
 
-def check(engine: Engine, root: Path, prompts: bool = False) -> UpdateState:
-    """Ask the server whether the current branch has new commits. Changes no ref and no file."""
+def check(
+    engine: Engine,
+    root: Path,
+    prompts: bool = False,
+    before: UpdateState | None = None,
+    everything: bool = False,
+) -> UpdateState:
+    """Ask the server whether the current branch has new commits. Changes no ref and no file.
+
+    With the last answer in `before` nothing is worked out again as long as both sides are where
+    they were. `everything` also brings the other branches and the tags."""
     try:
-        return _check(engine, root, prompts)
+        return _check(engine, root, prompts, before, everything)
     except (PatchError, OSError, ValueError) as exc:
         return UpdateState(root, "failed", problem=reason(str(exc)), detail=clean_detail(str(exc)))
 
 
-def _check(engine: Engine, root: Path, prompts: bool) -> UpdateState:
+def _from_files(root: Path) -> UpdateState | None:
+    """What has to be known before the server is asked, without starting Git."""
+    found = gitfiles.standing(root)
+    if found is None:
+        return None
+    if found.upstream is None:
+        return UpdateState(root, "untracked", found.branch)
+    return UpdateState(
+        root,
+        "failed",
+        found.branch,
+        found.upstream.short,
+        found.upstream.tracking,
+        found.upstream.remote,
+        found.head,
+        git_dir=found.git_dir,
+        mark=history_mark(found.git_dir, found.branch, ""),
+        source=found.upstream.ref,
+        address=found.upstream.url,
+    )
+
+
+def _from_git(engine: Engine, root: Path) -> UpdateState:
+    """The same, for everything the files do not tell plainly."""
     git = engine.git
-    quiet = {} if prompts else QUIET
     head_ref = git.run(root, "symbolic-ref", "--quiet", "HEAD").stdout.decode().strip()
     if not head_ref.startswith("refs/heads/"):
         return UpdateState(root, "untracked")
@@ -176,7 +220,7 @@ def _check(engine: Engine, root: Path, prompts: bool) -> UpdateState:
     tracking, upstream, remote, remote_ref = parts
     located = git.run(root, "rev-parse", "--absolute-git-dir").require().stdout
     git_dir = Path(os.fsdecode(located.rstrip(b"\r\n")))
-    base = UpdateState(
+    return UpdateState(
         root,
         "failed",
         branch,
@@ -185,7 +229,31 @@ def _check(engine: Engine, root: Path, prompts: bool) -> UpdateState:
         remote,
         git_dir=git_dir,
         mark=history_mark(git_dir, branch, ""),
+        source=remote_ref,
     )
+
+
+def _still(before: UpdateState | None, now: UpdateState) -> bool:
+    """Whether the last answer is still right, because neither side moved."""
+    if before is None or before.status not in ("current", "behind", "diverged"):
+        return False
+
+    def sides(state: UpdateState) -> tuple:
+        return state.branch, state.tracking, state.remote, state.head, state.tip
+
+    return sides(before) == sides(now)
+
+
+def _check(
+    engine: Engine, root: Path, prompts: bool, before: UpdateState | None, everything: bool
+) -> UpdateState:
+    git = engine.git
+    quiet = {} if prompts else QUIET
+    base = _from_files(root) or _from_git(engine, root)
+    if base.status == "untracked":
+        return base
+    upstream, remote, remote_ref = base.upstream, base.remote, base.source
+    tracking = base.tracking
 
     def network(*args, timeout):
         result = git.run(
@@ -199,37 +267,54 @@ def _check(engine: Engine, root: Path, prompts: bool) -> UpdateState:
         )
         return result.require()
 
-    def known(oid: str) -> bool:
-        if git.run(root, "cat-file", "-e", f"{oid}^{{commit}}").code:
-            return False
-        return git.run(root, "rev-list", "--count", f"HEAD...{oid}", "--").code == 0
+    def counted(oid: str) -> tuple[int, int] | None:
+        """Own commits and those of the server, or nothing while they are not here yet."""
+        result = git.run(root, "rev-list", "--left-right", "--count", f"HEAD...{oid}", "--")
+        numbers = result.stdout.split()
+        return (int(numbers[0]), int(numbers[1])) if not result.code and len(numbers) == 2 else None
 
     def failed(detail: str, problem: str = "") -> UpdateState:
         return replace(base, problem=problem or reason(detail), detail=clean_detail(detail))
 
+    def listed() -> dict[str, str]:
+        wanted = EVERYTHING if everything else (remote_ref,)
+        if base.address and engine.wire is not None:
+            try:
+                return engine.wire.refs(base.address, *wanted)
+            except Unfit:
+                pass
+        # a name alone would also match the end of longer ones
+        names = tuple(f"{name}*" if name.endswith("/") else name for name in wanted)
+        answer = network("ls-remote", "--", remote, *names, timeout=CHECK_TIMEOUT)
+        rows = (line.split(b"\t", 1) for line in answer.stdout.splitlines())
+        return {
+            os.fsdecode(row[1]): row[0].decode()
+            for row in rows
+            if len(row) == 2 and not row[1].endswith(b"^{}")
+        }
+
     try:
-        head = git.run(root, "rev-parse", "--verify", "HEAD").require().stdout.decode().strip()
-        base = replace(base, head=head)
+        head = base.head
+        if not head:
+            head = git.run(root, "rev-parse", "--verify", "HEAD").require().stdout.decode().strip()
+            base = replace(base, head=head)
         for attempt in range(2):
             if remote == ".":
                 found = git.run(root, "rev-parse", "--verify", "--quiet", tracking)
                 tip = found.stdout.decode().strip()
             else:
-                listed = network("ls-remote", "--", remote, remote_ref, timeout=CHECK_TIMEOUT)
-                rows = (line.split(b"\t", 1) for line in listed.stdout.splitlines())
-                tip = next(
-                    (
-                        row[0].decode()
-                        for row in rows
-                        if len(row) == 2 and row[1] == os.fsencode(remote_ref)
-                    ),
-                    "",
-                )
+                refs = listed()
+                tip = refs.get(remote_ref, "")
+                if everything:
+                    base = replace(base, refs=refs)
             if not tip:
                 return failed("", f"{upstream} no longer exists on the server.")
             if tip == head:
                 return replace(base, status="current", tip=tip)
-            if known(tip):
+            if _still(before, replace(base, tip=tip)):
+                return replace(before, mark=base.mark, refs=base.refs)
+            counts = counted(tip)
+            if counts is not None:
                 break
             if remote == "." or attempt:
                 return failed("", f"The new commits of {upstream} could not be read.")
@@ -245,24 +330,28 @@ def _check(engine: Engine, root: Path, prompts: bool) -> UpdateState:
                 remote_ref,
                 timeout=FETCH_TIMEOUT,
             )
-            if known(tip):
+            counts = counted(tip)
+            if counts is not None:
                 break
-        counts = git.run(root, "rev-list", "--left-right", "--count", f"HEAD...{tip}", "--")
-        ahead, behind = (int(value) for value in counts.require().stdout.split())
+        if counts is None:
+            return failed("", f"The new commits of {upstream} could not be read.")
+        ahead, behind = counts
         if not behind:
             return replace(base, status="current", tip=tip, ahead=ahead)
         entries = git.run(
             root,
             "log",
             f"--max-count={MAX_COMMITS}",
-            "--format=%h%x00%an%x00%s",
+            "--format=%h%x00%aN%x00%H%x00%aE%x00%s",
             f"HEAD..{tip}",
             "--",
         ).require()
+        rows = (
+            line.split("\0", 4) for line in entries.stdout.decode("utf-8", "replace").split("\n")
+        )
         commits = tuple(
-            Incoming(*line.split("\0", 2))
-            for line in entries.stdout.decode("utf-8", "replace").splitlines()
-            if line.count("\0") >= 2
+            Incoming(short, author, subject, oid, email)
+            for short, author, oid, email, subject in (row for row in rows if len(row) == 5)
         )
         span = f"HEAD...{tip}" if ahead else f"HEAD..{tip}"
         names = git.run(
@@ -287,6 +376,7 @@ def _check(engine: Engine, root: Path, prompts: bool) -> UpdateState:
             behind=behind,
             commits=commits,
             paths=paths,
+            own=engine.wire.own_email(root) if engine.wire is not None else "",
         )
     except (GitError, OSError, ValueError) as exc:
         return failed(str(exc))

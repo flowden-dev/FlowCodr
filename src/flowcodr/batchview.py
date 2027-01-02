@@ -612,7 +612,7 @@ class BatchView(QWidget):
 
     def _read_builds(self):
         builds = self.host.builds
-        for root, modes in builds.due.values():
+        for root, modes, _ in builds.due.values():
             self._watch(root, "waiting", modes)
         for ticket in builds.waiting:
             if not ticket.test:

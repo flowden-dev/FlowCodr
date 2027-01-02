@@ -17,7 +17,8 @@ from .keys import in_menu
 def solution_of(host, root: str) -> Path | None:
     """The Visual Studio solution of a repository, if it is built from one."""
     plan = host.builds.plan(root)
-    return Path(root) / plan.solution if plan.solution and not plan.python else None
+    opens = bool(plan.solution) and plan.kind in ("native", "sharp")
+    return Path(root) / plan.solution if opens else None
 
 
 def show_folder(root: str):
@@ -44,12 +45,19 @@ def show_page(host, root: str):
         QDesktopServices.openUrl(QUrl(page))
 
 
+def service_of(page: str) -> str:
+    """The name of a well-known server, nothing for any other one."""
+    host = QUrl(page).host().casefold().removeprefix("www.")
+    known = {"github.com": "GitHub", "gitlab.com": "GitLab", "bitbucket.org": "Bitbucket"}
+    return known.get(host, "")
+
+
 def show_history(host, root: str):
     """The patches that were applied to a repository."""
     host.show_history_of(root)
 
 
-def add_places(menu: QMenu, host, root: str):
+def add_places(menu: QMenu, host, root: str, history: bool = True):
     there = Path(root).is_dir()
     add = menu.addAction
     entries = [
@@ -62,7 +70,9 @@ def add_places(menu: QMenu, host, root: str):
         )
     for entry in entries:
         entry.setEnabled(there)
-    add(icons.icon("history"), "Applied patches", lambda: show_history(host, root))
+    if history:
+        add(icons.icon("history"), "Applied patches", lambda: show_history(host, root))
     if page_of(host, root):
-        add(icons.icon("globe"), "Open in browser", lambda: show_page(host, root))
+        where = f"Open on {service}" if (service := service_of(page_of(host, root))) else ""
+        add(icons.icon("external"), where or "Open in browser", lambda: show_page(host, root))
     add(icons.icon("copy"), "Copy path", lambda: QApplication.clipboard().setText(root))

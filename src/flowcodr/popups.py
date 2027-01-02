@@ -85,7 +85,7 @@ class RemarkPopup(Panel):
     saved = Signal(str)
     deleted = Signal()
 
-    def __init__(self, parent, title: str, text: str = ""):
+    def __init__(self, parent, title: str, text: str = "", proposed: str = ""):
         super().__init__(parent)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self._original = text
@@ -109,7 +109,7 @@ class RemarkPopup(Panel):
         layout.addLayout(head)
         # not before it has a parent: it would open as a window of its own and close this one
         self.delete_button.setVisible(bool(text))
-        self.editor = QPlainTextEdit(text)
+        self.editor = QPlainTextEdit(text or proposed)
         self.editor.setObjectName("commitEditor")
         self.editor.setPlaceholderText("Ask a question or say what to change")
         self.editor.installEventFilter(self)

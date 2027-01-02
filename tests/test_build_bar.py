@@ -182,13 +182,15 @@ def test_the_menu_of_a_repository(qtbot, place, monkeypatch):  # noqa: F811
     ready(qtbot, window)
     assert (alpha / "build/Debug/app.exe").is_file() and not built(alpha)
     started = []
-    monkeypatch.setattr("flowcodr.buildpage.open_with_system", started.append)
+    monkeypatch.setattr(
+        "flowcodr.runs.Launcher.start", lambda _, launch, owner: started.append(launch)
+    )
     found = entries(view, [alpha])
     program = next(text for text in found if text.startswith("Start "))
     assert program.endswith(".exe") and found[program].isEnabled()
     found[program].trigger()
     qtbot.waitUntil(lambda: bool(started), timeout=WAIT)
-    assert started[0].is_file() and started[0].suffix == ".exe"
+    assert Path(started[0].command[0]).is_file() and program == f"Start {started[0].name}.exe"
     several = entries(view, [alpha, beta])
     assert "Build only" not in several and "Open folder" not in several
     several["Rebuild"].trigger()
@@ -252,7 +254,7 @@ def test_new_commits_before_a_build(qtbot, place):  # noqa: F811
     assert words(view, repo).startswith("1 behind") and view.figures["updates"].number == 1
     assert view.pull_button.isVisible() and view.pull_button.count == 1
     qtbot.mouseClick(view.pull_button, LEFT)
-    assert not view.main_button.isEnabled() and "Pulling" in words(view, repo)
+    assert view.main_button.stops and "Pulling" in words(view, repo)
     ready(qtbot, window)
     assert "return 9" in (repo / SESSION).read_text() and built(repo)
     assert "Build succeeded" in view.status.label.text() and not view.figures["updates"].number
@@ -303,10 +305,10 @@ def test_a_stopped_pull_builds_nothing(qtbot, place, monkeypatch):  # noqa: F811
     team_pushes(mate)
     monkeypatch.setattr(window, "patches_running", lambda root: True)
     view.pull_and_build()
-    assert window.repos.pulling(repo) == "waiting" and not view.main_button.isEnabled()
+    assert window.repos.pulling(repo) == "waiting" and view.main_button.stops
     window.repos.cancel_waiting()
     ready(qtbot, window)
-    assert not built(repo) and view.main_button.isEnabled() and not view.status.working
+    assert not built(repo) and not view.main_button.stops and not view.status.working
 
 
 def test_places(tmp_path, repo, monkeypatch):

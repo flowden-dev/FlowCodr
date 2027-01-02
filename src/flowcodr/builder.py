@@ -20,18 +20,23 @@ from dataclasses import dataclass, replace
 from itertools import islice
 from pathlib import Path
 
-from . import buildlog, cancel, guard, hazards, pythonproject, testcopy
+from . import buildlog, cancel, dotnet, guard, hazards, pythonproject, testcopy
+from .baseline import Baseline, Cause, Seen
 from .buildlog import Problem, Reader
-from .buildmodel import Options, Order, Report, Setup, State
+from .buildmodel import NO_PROJECT, TRY, Options, Order, Report, Setup, State
 from .commits import head_of
+from .dotnet import DotnetReader, Sdk
+from .pastcopy import PastCopy
 from .patch import PatchError
-from .solution import Mode, Solution, find, is_own, read, suggested
+from .solution import STEP, Mode, Solution, find, is_own, read, suggested
 from .toolchain import Studio, ToolError, choose, installed
 from .util import atomic_write
 from .vcxproj import ProjectFile
 
 KEPT_REPORTS = 15
 MAX_LOG = 64 * guard.MB
+# the commands after a build of projects for .NET
+NO_EVENT = ("-p:PostBuildEvent=",)
 LEAST_SPACE = guard.GB
 WATCH = 0.25
 # this many looks in a row with too little memory end a build
@@ -61,7 +66,7 @@ def proposed(root: Path) -> Setup:
         except PatchError as exc:
             logging.getLogger("flowcodr").info("Solution: %s", exc)
             continue
-        if path == marker or any(project.native for project in solution.projects):
+        if path == marker or solution.native or solution.managed:
             return _first_setup(root, path, solution)
     return Setup()
 
@@ -71,6 +76,12 @@ def _first_setup(root: Path, path: Path, solution: Solution) -> Setup:
     if pythonproject.is_python(name):
         return Setup(name, (solution.modes[0].key,))
     release = (suggested(solution).key,)
+    if not solution.native:
+        # the tests of a patch say more than a build, and build everything as well
+        tests = next(
+            (m.key for m in solution.modes if m.configuration == dotnet.TESTS and m.step), ""
+        )
+        return Setup(name, release, test_modes=(tests,) if tests else release, later_modes=release)
     # the steps around a patch keep the release build when the button gets another one
     return Setup(name, release, test_modes=release, later_modes=release)
 
@@ -78,6 +89,9 @@ def _first_setup(root: Path, path: Path, solution: Solution) -> Setup:
 def setup_for(root: Path, name: str, before: Setup) -> Setup:
     """The setup after another solution was chosen. What is about the old one starts again."""
     path = root / name
+    if name == NO_PROJECT:
+        keys = tuple(mode.key for mode in before.own_modes())
+        return replace(Setup(name, keys[:1]), commands=before.commands)
     try:
         fresh = _first_setup(root, path, open_solution(path))
     except PatchError as exc:
@@ -89,6 +103,8 @@ def setup_for(root: Path, name: str, before: Setup) -> Setup:
         later=before.later,
         quick_test=before.quick_test,
         quick_later=before.quick_later,
+        commands=before.commands,
+        crashes=before.crashes,
     )
 
 
@@ -99,8 +115,33 @@ def solutions(root: Path) -> list[str]:
     return [*names, *([marker.name] if marker else [])]
 
 
-def open_solution(path: Path) -> Solution:
-    return pythonproject.read(path) if pythonproject.is_python(path.name) else read(path)
+def open_solution(path: Path, setup: Setup | None = None) -> Solution:
+    """What can be built and started, with the commands of the user at the end."""
+    if path.is_dir():
+        solution = Solution(path, (), ())
+    elif pythonproject.is_python(path.name):
+        solution = pythonproject.read(path)
+    else:
+        solution = dotnet.with_steps(read(path))
+    own = setup.own_modes() if setup is not None else ()
+    if not own:
+        return solution
+    plan = solution.plan | {mode: {NO_PROJECT: mode} for mode in own}
+    return replace(solution, modes=(*solution.modes, *own), plan=plan)
+
+
+def folder_of(solution: Solution) -> Path:
+    return solution.path if solution.path.is_dir() else solution.path.parent
+
+
+def uses_dotnet(setup: Setup, solution: Solution) -> bool:
+    """Whether the .NET SDK builds a solution, and not a Visual Studio."""
+    if setup.studio == dotnet.CHOSEN:
+        return True
+    if setup.studio or not dotnet.is_modern(solution):
+        return False
+    # with neither of the two, the smaller one is what is missing
+    return dotnet.find() is not None or not installed()
 
 
 def studio_for(solution: Solution, modes, setup: Setup, options: Options) -> tuple[Studio, str]:
@@ -112,6 +153,37 @@ def studio_for(solution: Solution, modes, setup: Setup, options: Options) -> tup
         studios = (*studios, from_program(options.msbuild))
     needed = {setup.toolset} if setup.toolset else needed_toolsets(solution, modes)
     return choose(studios, needed, solution.major, setup.studio)
+
+
+def for_action(solution: Solution, modes: list[Mode], action: str) -> list[Mode]:
+    """Tests have nothing to clean and nothing to build again, but what they test has."""
+    if action == "Build":
+        return modes
+    if action == TRY:
+        # one build is enough to start a program, and nobody waits for its tests
+        built = [] if pythonproject.is_python(solution.path.name) else modes
+        return for_action(solution, built, "Clean")[:1]
+    found: list[Mode] = []
+    for mode in modes:
+        name = mode.platform.removeprefix(STEP) if mode.step else ""
+        built = (m for m in solution.modes if m.builds and m.configuration == name)
+        found += [mode] if mode.builds else [m for m in (next(built, None),) if m]
+        if action != "Clean" and not mode.builds:
+            found.append(mode)
+    return list(dict.fromkeys(found))
+
+
+def can_build(root: Path, setup: Setup) -> bool:
+    """Whether this computer has what a setup needs. Reads the solution, so for a job."""
+    if setup.python or setup.solution in ("", NO_PROJECT):
+        return bool(setup.solution)
+    try:
+        solution = open_solution(root / setup.solution)
+    except PatchError:
+        return False
+    if solution.managed and uses_dotnet(setup, solution):
+        return dotnet.find() is not None
+    return bool(installed())
 
 
 def needed_toolsets(solution: Solution, modes) -> set[str]:
@@ -155,16 +227,9 @@ def _registry_variables() -> dict[str, str]:
     return found
 
 
-def environment(options: Options) -> dict[str, str]:
-    env = dict(os.environ)
-    have = {name.casefold() for name in env}
-    for name, value in _registry_variables().items():
-        if name.casefold() not in have:
-            env[name] = value
-    # some computers define these, and MSBuild would take them for its own
-    for name in list(env):
-        if name.casefold() in ("platform", "configuration", "qt_plugin_path", "qt_qpa_platform"):
-            del env[name]
+def environment(options: Options, more: dict[str, str] | None = None) -> dict[str, str]:
+    """For everything that builds."""
+    env = _usual_environment()
     env.update(
         # messages in English when the language is installed, because Claude reads them
         VSLANG="1033",
@@ -174,7 +239,30 @@ def environment(options: Options) -> dict[str, str]:
         # its own server for debug files, so ending the build never disturbs Visual Studio
         _MSPDBSRV_ENDPOINT_=uuid.uuid4().hex,
         GIT_OPTIONAL_LOCKS="0",
+        **(more or {}),
     )
+    return _with_variables(env, options)
+
+
+def program_environment(options: Options) -> dict[str, str]:
+    """For a program of the user, which sees nothing of the builds."""
+    return _with_variables(_usual_environment(), options)
+
+
+def _usual_environment() -> dict[str, str]:
+    env = dict(os.environ)
+    have = {name.casefold() for name in env}
+    for name, value in _registry_variables().items():
+        if name.casefold() not in have:
+            env[name] = value
+    # some computers define these, and MSBuild would take them for its own
+    for name in list(env):
+        if name.casefold() in ("platform", "configuration", "qt_plugin_path", "qt_qpa_platform"):
+            del env[name]
+    return env
+
+
+def _with_variables(env: dict[str, str], options: Options) -> dict[str, str]:
     for name, sign, value in (entry.partition("=") for entry in options.variables):
         if sign and name.strip():
             for old in [key for key in env if key.casefold() == name.strip().casefold()]:
@@ -200,7 +288,7 @@ def command_for(
     command = [
         str(studio.msbuild),
         str(solution.path),
-        f"-t:{order.action}",
+        f"-t:{'Build' if order.action == TRY else order.action}",
         f"-p:Configuration={_escaped(mode.configuration)}",
         f"-p:Platform={_escaped(mode.platform)}",
         f"-m:{side_by_side}",
@@ -211,11 +299,14 @@ def command_for(
         "-v:minimal",
         "-clp:NoSummary;ForceNoAlign;DisableConsoleColor",
     ]
+    if solution.managed and order.action != "Clean":
+        # the packages of NuGet, in the newer and in the older form
+        command += ["-restore", "-p:RestorePackagesConfig=true", dotnet.compiler_server()]
     if order.setup.toolset:
         command.append(f"-p:PlatformToolset={_escaped(order.setup.toolset)}")
     if order.test:
         # a test must not copy its result anywhere
-        command.append("-p:PostBuildEventUseInBuild=false")
+        command += ["-p:PostBuildEventUseInBuild=false", *(NO_EVENT if solution.managed else ())]
     if not solution.path.suffix.casefold().startswith(".sln"):
         command.append(f"-p:SolutionDir={_escaped(str(solution.path.parent))}{os.sep}")
     if log is not None:
@@ -260,6 +351,8 @@ class Builder:
         self.allowed = guard.Allowance(0, 1, 0)
         self.peak = 0
         self.copy: Path | None = None
+        # the configurations that were built, also the one that failed
+        self.done: list[str] = []
         self._full = b""
         self._decode = buildlog.decoder(_console_encoding())
 
@@ -289,7 +382,7 @@ class Builder:
             report.ok = False
             self.reader.problems.append(Problem("error", str(exc), source="FlowCodr"))
         report.seconds = time.monotonic() - clock
-        report.problems = [self._real(p) for p in self.reader.problems]
+        report.problems = self._compared(report, [self._real(p) for p in self.reader.problems])
         report.lines = [self._back(line) for line in self.reader.lines]
         report.outputs = [self._back(path) for path in self.reader.outputs]
         report.compiled = self.reader.compiled
@@ -312,18 +405,57 @@ class Builder:
             details=tuple(self._back(line) for line in problem.details),
         )
 
+    def _compared(self, report: Report, problems: list[Problem]) -> list[Problem]:
+        """Which warnings are new. A problem with that never costs the result of a build."""
+        order = self.order
+        if order.logs is None or order.action == "Clean" or report.stopped == "cancelled":
+            return problems
+        folder = reports_folder(order.logs, order.root)
+        try:
+            known = Baseline.load(folder)
+            head, modes = report.head if not order.test else "", self.done
+            seen = self._seen(report)
+            cause = Cause.of(order.cause) if order.cause is not None else None
+            result = known.compare(problems, order.root, modes, seen, cause, head, order.test)
+            known.save(folder)
+            return result
+        except (OSError, ValueError) as exc:
+            logging.getLogger("flowcodr").warning("Known warnings: %s", exc)
+            return problems
+
+    def _seen(self, report: Report) -> Seen:
+        """What was compiled, which is less than what was built."""
+        reader = self.reader
+        parts = {name.casefold() for name in reader.sources}
+        for output in map(Path, reader.outputs):
+            try:
+                if output.suffix.casefold() in (".dll", ".exe"):
+                    if output.stat().st_mtime >= report.started - 2:
+                        parts.add(f"project:{output.stem.casefold()}")
+            except OSError:
+                continue
+        whole = len(reader.known) > 0 and len(reader.sources) >= 0.95 * len(reader.known)
+        # these always look at everything again
+        again = report.python or all(Mode.parse(key).command for key in self.done)
+        full = report.ok and (self.order.action == "Rebuild" or whole or again)
+        return Seen(frozenset(parts), full)
+
     def _build(self, report: Report):
         order = self.order
-        solution = open_solution(order.solution)
+        solution = open_solution(order.solution, order.setup)
         modes = []
         for key in order.modes:
             mode = solution.find_mode(key)
             if mode is None:
                 raise BuildError(f"{Mode.parse(key)} is not in {order.solution.name} any more.")
             modes.append(mode)
-        if not modes:
+        modes = for_action(solution, modes, order.action)
+        # a program in Python, or one that only a command makes, needs no build before it starts
+        if not modes and order.action != TRY:
             raise BuildError("No configuration chosen.")
-        studio = self._program(report, solution, modes)
+        # a command of the user needs no compiler
+        works = any(not mode.command for mode in modes)
+        studio = self._program(report, solution, modes) if works else None
         memory = guard.memory()
         self.allowed = guard.allowance(memory, order.options.share, order.options.jobs)
         if not guard.is_enough(self.allowed):
@@ -332,21 +464,36 @@ class Builder:
             )
         if order.test:
             self._update(phase="Copying")
-            mirror = testcopy.Mirror(self.git, order.copies, order.root)
-            mirror.refresh(order.patched)
-            self.copy = mirror.folder
-            solution = open_solution(self.copy / order.solution.relative_to(order.root))
+            self.copy = self._make_copy()
+            solution = open_solution(
+                self.copy / order.solution.relative_to(order.root), order.setup
+            )
             modes = [solution.find_mode(mode.key) or mode for mode in modes]
-        free = shutil.disk_usage(solution.path.parent).free
+        free = shutil.disk_usage(folder_of(solution)).free
         if free < LEAST_SPACE and order.action != "Clean":
             raise BuildError(f"Only {guard.amount(free)} left on the drive.")
         env = self._prepare(solution, studio)
         for step, mode in enumerate(modes, 1):
             self._update(phase="Building", mode=str(mode), step=step, limit=self.allowed.memory)
-            if not self._mode(report, solution, mode, studio, env):
+            if mode.command:
+                fine = self._own(mode, env)
+            elif mode.step:
+                fine = self._step(report, solution, mode, studio, env)
+            else:
+                fine = self._mode(report, solution, mode, studio, env)
+            self.done.append(mode.key)
+            if not fine:
                 report.failed_mode = str(mode)
                 return
         report.ok = True
+
+    def _make_copy(self) -> Path:
+        order = self.order
+        if order.commit:
+            return PastCopy(self.git, order.copies, order.root).checkout(order.commit)
+        mirror = testcopy.Mirror(self.git, order.copies, order.root)
+        mirror.refresh(order.patched)
+        return mirror.folder
 
     def _program(self, report: Report, solution: Solution, modes) -> Studio:
         """What builds the solution."""
@@ -362,7 +509,8 @@ class Builder:
     def _prepare(self, solution: Solution, studio) -> dict[str, str]:
         """The variables for every program of the build."""
         self._learn_names(solution)
-        return environment(self.order.options)
+        more = dotnet.variables() if solution.managed else {}
+        return environment(self.order.options, more)
 
     def _learn_names(self, solution: Solution):
         """The names of all source files, to tell them from other lines."""
@@ -385,10 +533,10 @@ class Builder:
         before, known = len(self.reader.outputs), len(self.reader.problems)
         while True:
             log = self._log_part()
-            command = command_for(order, solution, mode, studio, jobs, log)
+            command = self._command(order, solution, mode, studio, jobs, log)
             self._line(f"> {order.action} {mode} in {solution.path.name} with {studio.name}")
             self._update(jobs=jobs, phase="Building")
-            run = self._start(command, solution.path.parent, env)
+            run = self._start(command, folder_of(solution), env)
             self._collect_log(log)
             # a program that got no more memory may fail with any message
             full = run.peak >= self.allowed.memory * 0.97 or self.reader.ran_out_of_memory()
@@ -407,9 +555,7 @@ class Builder:
             self.reader.forget_errors(known)
         if run.code:
             if not self.reader.errors:
-                self.reader.problems.append(
-                    Problem("error", f"MSBuild ended with code {run.code}.", source="MSBuild")
-                )
+                self._say_end(self.NAME, run.code)
             return False
         if order.action == "Clean" or order.test:
             return True
@@ -417,6 +563,115 @@ class Builder:
             # nothing was compiled, so nothing was named
             self.reader.outputs.append(last)
         return self._afterwards(solution, mode, env, self.reader.outputs[before:])
+
+    NAME = "MSBuild"
+
+    def _command(self, order: Order, solution, mode: Mode, studio, jobs: int, log) -> list[str]:
+        return command_for(order, solution, mode, studio, jobs, log)
+
+    def _say_end(self, name: str, code: int):
+        """A program that failed without a word about the reason. Its last lines may have it."""
+        last = [line for line in self.reader.lines if line.strip()][-20:]
+        text = f"{name} ended with code {code}."
+        self.reader.problems.append(Problem("error", text, source=name, details=tuple(last)))
+
+    def _step(self, report: Report, solution, mode: Mode, studio, env) -> bool:
+        """The tests and other steps of .NET projects."""
+        projects = [dotnet.facts_of(project) for project, _ in solution.built(mode)]
+        sdk = studio if isinstance(studio, Sdk) else dotnet.find()
+        if sdk is not None and all(file is not None and file.modern for file in projects):
+            return self._dotnet_step(report, solution, mode, sdk, env)
+        if mode.configuration != dotnet.TESTS:
+            raise ToolError(f"{mode} needs the .NET SDK.")
+        return self._older_tests(report, solution, mode, studio, env)
+
+    def _dotnet_step(self, report: Report, solution, mode: Mode, sdk: Sdk, env) -> bool:
+        from .desktop import split_command
+
+        reader = self.reader
+        before, known = reader.errors, len(reader.problems)
+        testing = mode.configuration == dotnet.TESTS
+        more = split_command(self.order.setup.arguments) if self.order.setup.arguments else []
+        more = [*(NO_EVENT if self.order.test else ()), *more]
+        with tempfile.TemporaryDirectory(prefix="flowcodr-", ignore_cleanup_errors=True) as place:
+            results = Path(place)
+            jobs = self.allowed.jobs
+            command = dotnet.step_command(
+                sdk, solution, mode, results, jobs, more if testing else []
+            )
+            self._line(f"> {mode} in {solution.path.name} with {sdk.name}")
+            self._update(jobs=jobs, phase="Running")
+            reader.mode = mode
+            run = self._start(command, folder_of(solution), env)
+            reader.mode = None
+            if testing:
+                reader.problems += dotnet.failures(results) or dotnet.told_failures(reader)
+                reader.told = []
+        if run.reason == "memory":
+            report.stopped = "memory"
+            text = f"{mode} need more than {self.allowed.text} of memory"
+            reader.problems.append(Problem("error", text, source="Build guard"))
+            return False
+        if run.code:
+            if reader.errors == before:
+                self._say_end(str(mode), run.code)
+            return False
+        if reader.errors > before:
+            return False
+        if testing and not (reader.passed + reader.failed or len(reader.problems) > known):
+            # it ends without an error when it finds none
+            reader.problems.append(Problem("warning", "No tests found.", source=str(mode)))
+        return self.order.test or self._run_program(mode, env, "")
+
+    def _older_tests(self, report: Report, solution, mode: Mode, studio, env) -> bool:
+        """Tests of the .NET Framework: built first, then run by the program of Visual Studio."""
+        name = mode.platform.removeprefix("@")
+        chosen = [m for m in solution.modes if m.builds and m.configuration == name]
+        if not chosen or not isinstance(studio, Studio):
+            raise ToolError("These tests need a Visual Studio.")
+        runner = dotnet.vstest_in(studio.folder)
+        before = len(self.reader.outputs)
+        quiet = self.order
+        self.order = replace(self.order, test=True)
+        try:
+            if not self._mode(report, solution, chosen[0], studio, env):
+                return False
+        finally:
+            self.order = quiet
+        names = {project.name.casefold() for project, _ in solution.built(mode)}
+        made = [Path(path) for path in self.reader.outputs[before:]]
+        made = [path for path in made if path.stem.casefold() in names] or made
+        with tempfile.TemporaryDirectory(prefix="flowcodr-", ignore_cleanup_errors=True) as place:
+            command = [str(runner), *map(str, made), "/logger:trx", f"/ResultsDirectory:{place}"]
+            self._line(f"> {mode} with {studio.name}")
+            self._update(phase="Running")
+            known, self.reader.mode = self.reader.errors, mode
+            run = self._start(command, folder_of(solution), env)
+            self.reader.mode = None
+            self.reader.problems += dotnet.failures(Path(place))
+        if run.code and self.reader.errors == known:
+            self._say_end(str(mode), run.code)
+        return self.reader.errors == known
+
+    def _own(self, mode: Mode, env) -> bool:
+        """A command of the user, in the folder of the repository or in its test copy."""
+        root = self.copy or self.order.root
+        line = dict(self.order.setup.own_commands()).get(mode.configuration, "")
+        outputs = self.reader.outputs
+        command = own_command(
+            after_command(line, root, mode, outputs[-1] if outputs else ""), root, env
+        )
+        self._line(f"> {subprocess.list2cmdline(command)}")
+        self._update(phase="Running")
+        before = self.reader.errors
+        run = self._start(command, root, env)
+        if run.reason == "memory":
+            text = f"{mode} needs more than {self.allowed.text} of memory"
+            self.reader.problems.append(Problem("error", text, source="Build guard"))
+            return False
+        if run.code and self.reader.errors == before:
+            self._say_end(str(mode), run.code)
+        return run.code == 0
 
     def _blame(self):
         """Name the file that filled the memory, and the code that is likely behind it."""
@@ -618,6 +873,49 @@ class Builder:
             logging.getLogger("flowcodr").warning("Build log: %s", exc)
 
 
+class DotnetBuilder(Builder):
+    """Solutions that need nothing but the .NET SDK."""
+
+    NAME = "dotnet"
+
+    def __init__(self, *arguments, **named):
+        super().__init__(*arguments, **named)
+        # the SDK always writes UTF-8
+        self._decode = buildlog.decoder("utf-8")
+        self.reader = DotnetReader()
+
+    def _program(self, report: Report, solution: Solution, modes) -> Sdk:
+        sdk = dotnet.find()
+        if sdk is None:
+            raise ToolError(
+                "No .NET SDK found. Install it from dot.net, or choose a Visual Studio."
+            )
+        report.studio = sdk.name
+        return sdk
+
+    def _command(self, order: Order, solution, mode: Mode, studio, jobs: int, log) -> list[str]:
+        command = dotnet.build_command(studio, solution, mode, order.action, jobs, log)
+        if order.test:
+            command += NO_EVENT
+        if order.setup.arguments.strip():
+            from .desktop import split_command
+
+            command += dotnet.for_builds(split_command(order.setup.arguments))
+        return command
+
+    def _afterwards(self, solution: Solution, mode: Mode, env, outputs: list[str]) -> bool:
+        """A program goes before the libraries it was built with."""
+        programs = {
+            project.name.casefold()
+            for project, _ in solution.built(mode)
+            if (file := dotnet.facts_of(project)) is not None and file.is_program
+        }
+        outputs = sorted(outputs, key=lambda path: Path(path).stem.casefold() in programs)
+        kept = len(self.reader.outputs) - len(outputs)
+        self.reader.outputs[kept:] = outputs
+        return super()._afterwards(solution, mode, env, outputs)
+
+
 class PythonBuilder(Builder):
     """The steps of a Python project, with the environment of the repository."""
 
@@ -633,6 +931,9 @@ class PythonBuilder(Builder):
 
     def _prepare(self, solution: Solution, studio) -> dict[str, str]:
         env = {k: v for k, v in environment(self.order.options).items() if k not in _OWN_PYTHON}
+        if studio is None:
+            # only commands of the user, which also work without a Python
+            return env
         folder = solution.path.parent
         for name, value in pythonproject.variables(folder, studio).items():
             # Windows does not tell Path and PATH apart, so there must be only one
@@ -644,7 +945,7 @@ class PythonBuilder(Builder):
     def _mode(self, report: Report, solution, mode: Mode, studio: Path, env) -> bool:
         from .desktop import split_command
 
-        folder, reader = solution.path.parent, self.reader
+        folder, reader = folder_of(solution), self.reader
         reader.mode, reader.phase, reader.file = mode, "Running", ""
         before = reader.errors
         with tempfile.TemporaryDirectory(prefix="flowcodr-") as place:
@@ -680,8 +981,36 @@ class PythonBuilder(Builder):
 
 
 def builder_for(order: Order, *arguments) -> Builder:
-    kind = PythonBuilder if pythonproject.is_python(order.solution.name) else Builder
-    return kind(order, *arguments)
+    """What builds an order. Reads its solution, so for a job."""
+    if pythonproject.is_python(order.solution.name):
+        return PythonBuilder(order, *arguments)
+    try:
+        solution = open_solution(order.solution)
+    except PatchError:
+        # the build itself says what is wrong
+        return Builder(order, *arguments)
+    if solution.managed and uses_dotnet(order.setup, solution):
+        return DotnetBuilder(order, *arguments)
+    builder = Builder(order, *arguments)
+    if solution.managed:
+        builder.reader = DotnetReader()
+    return builder
+
+
+def own_command(command: list[str], root: Path, env: dict[str, str]) -> list[str]:
+    """The program behind a command: a file of the repository, or one that is installed. Scripts
+    get the program that runs them, because no command line interpreter is asked."""
+    name, *more = command
+    own = root / name
+    path = next((value for key, value in env.items() if key.casefold() == "path"), None)
+    program = str(own) if own.is_file() else shutil.which(name, path=path) or name
+    kind = Path(program).suffix.casefold()
+    if kind == ".ps1":
+        shell = shutil.which("pwsh", path=path) or "powershell.exe"
+        return [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", program, *more]
+    if kind in (".py", ".pyw"):
+        return [str(pythonproject.interpreter(root)), program, *more]
+    return [program, *more]
 
 
 def after_command(text: str, root: Path, mode: Mode, output: str) -> list[str]:
@@ -701,6 +1030,20 @@ def after_command(text: str, root: Path, mode: Mode, output: str) -> list[str]:
     if not output and re.search(r"\{(?:output|folder)\}", text):
         raise BuildError("The build did not say where its result is.")
     return [re.sub(r"\{(\w+)\}", lambda m: values.get(m[1], m[0]), part) for part in parts]
+
+
+def program_in(outputs: list[str]) -> Path | None:
+    """The program among the results of a build. One for .NET lies beside its library."""
+    for path in map(Path, reversed(outputs)):
+        places = [path] if path.suffix.casefold() == ".exe" else []
+        if path.suffix.casefold() == ".dll":
+            places = [path.with_suffix(".exe")]
+            if sys.platform != "win32":
+                places.append(path.with_suffix(""))
+        for place in places:
+            if place.is_file():
+                return place
+    return None
 
 
 # earlier builds

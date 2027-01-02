@@ -77,7 +77,7 @@ def test_review_marks_toggle_by_keyboard_and_reset_on_check(qtbot, tmp_path, rep
     tab.check()
     ready(qtbot, window)
     assert tab._reviewed == {0}
-    assert tab.files.topLevelItem(1).data(0, Qt.ItemDataRole.UserRole + 1)[5] == "new"
+    assert tab.files.item_of(1).data(0, Qt.ItemDataRole.UserRole + 1)[5] == "new"
 
 
 def test_folder_opens_tabs_in_natural_order_and_ignores_duplicates(qtbot, tmp_path, repo, patch):

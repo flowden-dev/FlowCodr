@@ -1,5 +1,6 @@
 """Builds in the window: a test before a patch is applied, builds after it, and the build view."""
 
+import threading
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 from test_patch_all import answer  # noqa: F401
 
+from flowcodr import testcopy
 from flowcodr.buildmodel import TEST, Setup
 from flowcodr.buildpage import PAGE_OUTPUT, PAGE_PROBLEMS, PAGE_PROJECT, PAGE_SETUP
 from flowcodr.components import ROLE_INFO
@@ -112,7 +114,7 @@ def test_a_patch_is_tested_applied_and_then_built(qtbot, place):
     tab.ack.setChecked(True)
     assert "Test, then apply" in tab.apply_button.toolTip()
     assert tab.apply()
-    qtbot.waitUntil(lambda: tab.stop_button.isVisible(), timeout=WAIT)
+    qtbot.waitUntil(lambda: tab.apply_button.text() == " Stop", timeout=WAIT)
     assert tab.busy() and not tab.test_button.isVisible()
     # nothing is written before the test is through
     assert "return 4" in content(repo) and not built(repo)
@@ -466,7 +468,7 @@ def test_the_build_view(qtbot, place):
     # nothing was built, and the page says so
     assert view.pages.currentIndex() == PAGE_OUTPUT and view.quiet_text.isVisible()
     names = [view.pages.tabText(i) for i in range(view.pages.count())]
-    assert names == ["Output", "Problems", "Project", "Setup"]
+    assert names == ["Output", "Problems", "Project", "Setup", "Investigator"]
     assert view.builds.setup(repo).solution == ""
     qtbot.mouseClick(view.main_button, Qt.MouseButton.LeftButton)
     qtbot.waitUntil(lambda: not window.builds.active(), timeout=WAIT)
@@ -727,3 +729,32 @@ def test_single_modes_and_clean(qtbot, place):
     view.build("Clean")
     qtbot.waitUntil(lambda: not window.builds.active(), timeout=WAIT)
     assert not built(repo) and view.status.label.text().startswith("Build files deleted")
+
+
+def test_a_changed_project_is_noticed_without_a_wait_in_the_window(qtbot, place, monkeypatch):
+    shared = place.folder / "shared"
+    shared.mkdir()
+    (shared / "Common.cpp").write_text("int Common() { return 1; }\n")
+    repo = place.repository("alpha")
+    patch = place.patch(repo, {SESSION: GOOD})
+    readers, real = [], testcopy.leads_outside
+
+    def reads(root, solution):
+        readers.append(threading.current_thread() is threading.main_thread())
+        return real(root, solution)
+
+    monkeypatch.setattr(testcopy, "leads_outside", reads)
+    window = opened(qtbot, place, patch)
+    builds, tab = window.builds, window.current_tab()
+    builds.save_setup(repo, RELEASE)
+    qtbot.waitUntil(lambda: builds.prepared(repo) and builds.settled)
+    assert tab.can_test() and readers == [False]
+    # nothing changed, so nothing is read again
+    builds.prepare(repo)
+    qtbot.waitUntil(lambda: builds.settled)
+    assert readers == [False]
+    project = project_text("app", ["main.cpp", "server\\Session.cpp", "..\\..\\shared\\Common.cpp"])
+    (repo / "app/app.vcxproj").write_bytes(project.encode())
+    builds.prepare(repo)
+    qtbot.waitUntil(lambda: len(readers) == 2 and builds.settled)
+    assert not tab.can_test() and readers == [False, False]

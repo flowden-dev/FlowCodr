@@ -122,6 +122,14 @@ def _from_backup(file: Path) -> HistoryEntry | None:
         return None
 
 
+def _same_kind(value: Any, default: Any) -> bool:
+    if isinstance(default, bool) or isinstance(value, bool):
+        return isinstance(value, bool) and isinstance(default, bool)
+    if isinstance(default, int | float):
+        return isinstance(value, int | float)
+    return isinstance(value, type(default))
+
+
 class Store:
     def __init__(self, folder: Path | None = None):
         self.folder = folder or data_directory()
@@ -246,10 +254,17 @@ class Store:
             self._repo_keys = frozenset(map(path_key, self._repos))
 
     def get(self, key: str, default: Any = None) -> Any:
+        """A saved value of another kind than the default counts as damaged."""
         with self._known:
             self._load()
-            value = self._settings.get(key)
-        return json.loads(value) if value is not None else default
+            saved = self._settings.get(key)
+        if saved is None:
+            return default
+        try:
+            value = json.loads(saved)
+        except ValueError:
+            return default
+        return value if default is None or _same_kind(value, default) else default
 
     def set(self, key: str, value: Any) -> None:
         self.set_many({key: value})

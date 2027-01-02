@@ -8,6 +8,7 @@ from test_update_flow import Team, text
 
 from flowcodr import commits
 from flowcodr.commits import Seen, address_of, comparison, details, look, parse_changes
+from flowcodr.looks import Looks
 from flowcodr.patch import PatchError
 from flowcodr.updates import check
 
@@ -310,3 +311,78 @@ def test_repositories_in_folders(engine, tmp_path, repo):
 def test_folders_that_cannot_be_read(tmp_path):
     assert commits._folders(tmp_path / "nowhere") == []
     assert commits.git_folder(Path("/nowhere")) is None
+
+
+# between two starts
+
+
+def counted(monkeypatch, engine) -> list[str]:
+    asked, real = [], engine.git.run
+
+    def run_(cwd, *args, **options):
+        asked.append(args[0])
+        return real(cwd, *args, **options)
+
+    monkeypatch.setattr(engine.git, "run", run_)
+    return asked
+
+
+def test_only_the_status_is_asked_for_at_the_next_start(engine, team, tmp_path, monkeypatch):
+    kept, root = Looks(tmp_path / "looks"), str(team.repo)
+    assert kept.read(root) is None
+    first = look(engine, root)
+    kept.write(first)
+    asked = counted(monkeypatch, engine)
+    # everything that was there is seen by now
+    seen = Seen((first.head,), 1.0)
+    found = look(engine, root, seen=seen, before=kept.read(root))
+    assert asked == ["status"] and found.commits == first.commits and found.branch == first.branch
+    # a new commit is read again, and is new
+    (team.repo / "x.txt").write_text("x")
+    run(team.repo, "add", ".")
+    run(team.repo, "-c", "user.email=b@b", "commit", "-qm", "Later")
+    later = look(engine, root, seen=seen, before=kept.read(root))
+    assert subjects(later)[0] == "Later" and "log" in asked
+    kept.write(later)
+    kept.forget([root])
+    assert kept.read(root) is None and list((tmp_path / "looks").iterdir()) == []
+
+
+def test_marks_of_new_commits_end_when_they_are_seen(engine, team, tmp_path):
+    kept, root = Looks(tmp_path / "looks"), str(team.repo)
+    old = look(engine, root)
+    team.team_pushes({1: "x"})
+    run(team.repo, "pull", "-q")
+    fresh = look(engine, root, seen=Seen((old.head,), 1.0))
+    assert [c.new for c in fresh.commits][:2] == [True, False]
+    kept.write(fresh)
+    again = look(engine, root, seen=Seen((fresh.head,), 2.0), before=kept.read(root))
+    assert not any(c.new for c in again.commits)
+    # and stay while nobody has looked
+    same = look(engine, root, seen=Seen((old.head,), 1.0), before=kept.read(root))
+    assert same.commits == fresh.commits
+
+
+@pytest.mark.parametrize(
+    "content", ["", "{}", "[1]", '{"version": 0}', '{"version": 1, "root": 5}']
+)
+def test_a_damaged_memory_is_read_again(engine, team, tmp_path, content):
+    kept, root = Looks(tmp_path / "looks"), str(team.repo)
+    kept.write(look(engine, root))
+    (place,) = (tmp_path / "looks").iterdir()
+    place.write_text(content)
+    assert kept.read(root) is None
+
+
+def test_what_is_not_kept(engine, team, tmp_path, monkeypatch):
+    kept, root = Looks(tmp_path / "looks"), str(team.repo)
+    kept.write(look(engine, str(tmp_path / "gone")))
+    kept.write(look(engine, root, count=3))
+    assert not (tmp_path / "looks").exists()
+
+    def full(*_, **__):
+        raise OSError("disk full")
+
+    monkeypatch.setattr("flowcodr.looks.os.replace", full)
+    kept.write(look(engine, root))
+    assert list((tmp_path / "looks").iterdir()) == []

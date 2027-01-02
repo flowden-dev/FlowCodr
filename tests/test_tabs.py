@@ -717,7 +717,7 @@ def test_a_later_patch_waits_from_its_first_step(tmp_path):
 
 
 def test_about_needs_no_close_button(qtbot, tmp_path, repo, patch):
-    from flowcodr.dialogs import AboutDialog, SettingsDialog
+    from flowcodr.dialogs import PAGES, AboutDialog, SettingsDialog
 
     window = make_window(qtbot, tmp_path, repo, patch)
     ready(qtbot, window)
@@ -730,9 +730,9 @@ def test_about_needs_no_close_button(qtbot, tmp_path, repo, patch):
     assert not about.findChildren(QDialogButtonBox)
     settings = SettingsDialog(window, "System")
     qtbot.addWidget(settings)
-    assert settings.pages.count() == 6
+    assert settings.pages.count() == len(PAGES)
     assert settings.categories.currentItem().text() == "System"
-    assert settings.pages.currentIndex() == 5
+    assert settings.pages.currentIndex() == PAGES.index("System")
     assert any(b.toolTip() == "Open folder" for b in settings.findChildren(QToolButton))
     menu = [a.text() for a in window.menu_button.menu().actions()]
     assert "About" in menu

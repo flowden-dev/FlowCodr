@@ -65,7 +65,7 @@ def test_the_review_points_to_the_line(qtbot, tmp_path, repo, leaky):
     assert tab.diff.right.textCursor().blockNumber() == 3
 
 
-def test_apply_asks_when_the_commit_is_made_elsewhere(qtbot, tmp_path, repo, leaky, answers):
+def test_apply_asks_before_anything_is_written(qtbot, tmp_path, repo, leaky, answers):
     seen, plan = answers
     window, tab = opened(qtbot, tmp_path, repo, leaky)
     before = (repo / "hello.cpp").read_bytes()
@@ -84,18 +84,30 @@ def test_apply_asks_when_the_commit_is_made_elsewhere(qtbot, tmp_path, repo, lea
     assert len(seen) == 2
 
 
-def test_nothing_is_committed_or_pushed_without_an_answer(qtbot, tmp_path, repo, leaky, answers):
+def test_one_answer_lasts_until_the_push(qtbot, tmp_path, repo, leaky, answers):
     seen, plan = answers
     options = "commit_after_apply", "push_after_commit"
     window, tab = opened(qtbot, tmp_path, repo, leaky, *options)
     tab.apply()
     qtbot.waitUntil(lambda: bool(seen) and window.idle(), timeout=15000)
-    assert seen[0][0] == "commit" and tab.stage == "applied"
+    assert seen[0][0] == "apply" and tab.stage == "review"
     assert run(repo, "log", "--format=%s").decode().split() == ["base"]
     plan.append(lambda dialog: dialog.accept())
-    tab.commit()
+    tab.ack.setChecked(True)
+    tab.apply()
     qtbot.waitUntil(lambda: tab.stage == "pushed" and window.idle(), timeout=15000)
     assert len(seen) == 2
+
+
+def test_a_secret_in_the_message_is_found_by_the_commit(qtbot, tmp_path, repo, patch, answers):
+    """The patch was fine, so the question comes before the commit."""
+    seen, _ = answers
+    window, tab = opened(qtbot, tmp_path, repo, patch, "commit_after_apply")
+    tab.commit_panel.set_message(f"Use {GITHUB}")
+    tab.apply()
+    qtbot.waitUntil(lambda: bool(seen) and window.idle(), timeout=15000)
+    assert seen[0][:2] == ("commit", 1) and tab.stage == "applied"
+    assert run(repo, "log", "--format=%s").decode().split() == ["base"]
 
 
 def test_push_finds_the_commit_of_another_program(qtbot, tmp_path, repo, patch, answers):
@@ -117,7 +129,7 @@ def test_ignored_findings_are_remembered_without_the_value(qtbot, tmp_path, repo
     def ignore(dialog):
         next(b for b in dialog.findChildren(QPushButton) if b.text() == "Ignore").click()
         QApplication.processEvents()
-        assert dialog.go.text() == "Commit" and dialog.title.text() == "No secrets"
+        assert dialog.go.text() == "Apply" and dialog.title.text() == "Nothing found"
         dialog.go.click()
 
     plan.append(ignore)

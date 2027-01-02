@@ -25,13 +25,14 @@ from PySide6.QtWidgets import (
 
 from . import icons
 from .buildsetup import small_button
+from .colorpicker import choose_color
 from .components import ROLE_INFO, SearchField, rule
 from .keys import in_menu
 from .popups import Panel
 from .projects import MAX_NAME, NONE, PALETTE, Project, Scope
 from .repolist import counted, names_of
 from .storage import path_key
-from .theme import C, shown
+from .theme import C, contrast, project_shade
 
 # stands for all repositories in the list of the projects
 ALL = -1
@@ -47,7 +48,7 @@ def project_icon(color: str, ticked: bool = False) -> QIcon:
         image.fill(Qt.GlobalColor.transparent)
         painter = QPainter(image)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        paint_box(painter, QRectF(1.5, 1.5, 13, 13), shown(color), ticked)
+        paint_box(painter, QRectF(1.5, 1.5, 13, 13), project_shade(color), ticked)
         painter.end()
         icon.addPixmap(image)
     return icon
@@ -130,7 +131,7 @@ class ProjectDelegate(QStyledItemDelegate):
                 place = view.box(rect).toRect().adjusted(-1, -1, 2, 2)
                 icons.icon("check", "signal").paint(painter, place)
         else:
-            color = shown(project.color) if project.color else C.OUTLINE
+            color = project_shade(project.color) if project.color else C.OUTLINE
             paint_box(painter, view.box(rect), color, ticked)
         middle = Qt.AlignmentFlag.AlignVCenter
         painter.setPen(QColor(C.TEXT if project.id else C.DIM))
@@ -296,19 +297,20 @@ class ProjectPopup(Panel):
 
 
 class Swatches(QWidget):
-    """The colors for a project. Those of other projects have a dot."""
+    """The colors for a project. Those of other projects have a dot. An own color has the last
+    place."""
 
     picked = Signal(str)
-    CELL, COLUMNS = 34, 10
+    CELL, COLUMNS = 45, 8
 
     def __init__(self, color: str, taken: dict[str, str]):
         super().__init__()
         self.colors = list(PALETTE)
         if color not in self.colors:
-            self.colors[-1] = color
+            self.colors.append(color)
         self.color, self.taken = color, taken
-        rows = len(self.colors) // self.COLUMNS
-        self.setFixedSize(self.CELL * self.COLUMNS, self.CELL * rows)
+        rows = len(PALETTE) // self.COLUMNS + 1
+        self.setFixedSize(self.CELL * self.COLUMNS, 36 * rows)
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -316,15 +318,17 @@ class Swatches(QWidget):
 
     def _area(self, at: int) -> QRectF:
         row, column = divmod(at, self.COLUMNS)
-        return QRectF(column * self.CELL + 4, row * self.CELL + 4, 26, 26)
+        return QRectF(column * self.CELL + 4, row * 36 + 4, 34, 28)
 
     def at(self, point: QPoint) -> int:
-        column, row = point.x() // self.CELL, point.y() // self.CELL
+        column, row = point.x() // self.CELL, point.y() // 36
         found = row * self.COLUMNS + column
         inside = 0 <= column < self.COLUMNS and 0 <= found < len(self.colors)
         return found if inside else -1
 
     def choose(self, color: str):
+        if color not in self.colors:
+            self.colors = [*PALETTE, color]
         self.color = color
         self.update()
         self.picked.emit(color)
@@ -335,15 +339,17 @@ class Swatches(QWidget):
         for at, color in enumerate(self.colors):
             area = self._area(at)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.setBrush(QColor(shown(color)))
+            painter.setBrush(QColor(color))
             painter.drawRoundedRect(area, 5, 5)
+            # what stands on it can be read on every color
+            ink = "#161618" if contrast(color, "#161618") > 5 else "#ffffff"
             if color == self.color:
-                icons.icon("check", C.CODE).paint(painter, area.toRect().adjusted(5, 5, -5, -5))
+                icons.icon("check", ink).paint(painter, area.toRect().adjusted(8, 6, -8, -6))
                 painter.setPen(QPen(QColor(C.SIGNAL if self.hasFocus() else C.TEXT), 1.5))
                 painter.setBrush(Qt.BrushStyle.NoBrush)
                 painter.drawRoundedRect(area.adjusted(-3, -3, 3, 3), 7, 7)
             elif color in self.taken:
-                painter.setBrush(QColor(C.CODE))
+                painter.setBrush(QColor(ink))
                 painter.drawEllipse(area.center(), 3, 3)
 
     def mousePressEvent(self, event):
@@ -390,7 +396,16 @@ class ProjectDialog(QDialog):
         self.name.textChanged.connect(self._check)
         layout.addWidget(self.name)
         layout.addSpacing(10)
-        layout.addWidget(self._section("Color"))
+        row = QHBoxLayout()
+        row.addWidget(self._section("Color"))
+        row.addStretch()
+        self.custom_button = QPushButton(icons.icon("palette", "signal"), " Custom")
+        self.custom_button.setObjectName("batch")
+        self.custom_button.setAutoDefault(False)
+        self.custom_button.setToolTip("Any color, also as RGB")
+        self.custom_button.clicked.connect(self._choose_color)
+        row.addWidget(self.custom_button)
+        layout.addLayout(row)
         taken = {p.color: p.name for p in projects.all() if project is None or p.id != project.id}
         self.swatches = Swatches(project.color if project else projects.next_color(), taken)
         layout.addWidget(self.swatches)
@@ -441,6 +456,11 @@ class ProjectDialog(QDialog):
         self._check()
         self.name.setFocus()
         self.name.selectAll()
+
+    def _choose_color(self):
+        color = choose_color(self, self.swatches.color)
+        if color:
+            self.swatches.choose(color)
 
     @staticmethod
     def _section(text: str) -> QLabel:

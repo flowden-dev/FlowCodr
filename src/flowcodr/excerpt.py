@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 
@@ -47,6 +47,12 @@ class Excerpt:
     # the rows that begin a file, and those between two places of a file with what is there
     heads: dict[int, int]
     breaks: dict[int, str]
+    # the row below the name and the last row of every file with lines: where its code begins
+    # and ends on the page
+    tops: dict[int, int] = field(default_factory=dict)
+    ends: dict[int, int] = field(default_factory=dict)
+    # why a file has no lines here
+    notes: dict[int, str] = field(default_factory=dict)
 
     def row_of(self, file: int) -> int:
         return next((row for row, index in self.heads.items() if index == file), 0)
@@ -158,6 +164,9 @@ class _Builder:
         self.colors: list[tuple] = []
         self.heads: dict[int, int] = {}
         self.breaks: dict[int, str] = {}
+        self.tops: dict[int, int] = {}
+        self.ends: dict[int, int] = {}
+        self.notes: dict[int, str] = {}
 
     def row(self, text: str = " ", number: int = 0, kind: int = EQUAL) -> int:
         rows = self.rows
@@ -251,7 +260,7 @@ class _Builder:
         found.texts, found.numbers, found.kinds = rows.texts, rows.numbers, rows.kinds
         found.emphasis = rows.emphasis
         plain = Lines(_with_colors(found, self.colors))
-        return Excerpt(plain, self.heads, self.breaks)
+        return Excerpt(plain, self.heads, self.breaks, self.tops, self.ends, self.notes)
 
 
 def _with_colors(rows: Rows, colors: list[tuple]) -> Rows:
@@ -300,12 +309,15 @@ def built(work: Work) -> Excerpt:
     builder, parts, fresh = _Builder(), _assigned(work), dict(work.fresh)
     for index, file in enumerate(work.files):
         builder.heads[builder.row()] = index
+        if index not in fresh and index not in parts:
+            builder.notes[index] = _why_not(file, work.problem)
+            continue
+        builder.tops[index] = builder.row()
         if index in fresh:
             lines = fresh[index].removesuffix(b"\n").split(b"\n")
             hunk = [b"@@ -0,0 +1 @@", *(b"+" + line for line in lines)]
             builder.file(file.path, [hunk])
-        elif index in parts:
-            builder.file(file.path, parts[index])
         else:
-            builder.note(_why_not(file, work.problem))
+            builder.file(file.path, parts[index])
+        builder.ends[index] = builder.row()
     return builder.done()

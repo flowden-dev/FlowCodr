@@ -26,13 +26,18 @@ from .commits import (
     seen_now,
 )
 from .jobs import Job
+from .looks import Looks
 from .storage import path_key
 from .updates import UpdateState
+from .watcher import Watcher
 
 # starting programs costs the window its turn, so a small computer gets fewer at once
 LOOK_LANES = max(2, min(4, (os.cpu_count() or 2) // 2))
 CHECK_LANES = LOOK_LANES + 2
 PULL_LANES = 4
+# so many repositories are read as fast as possible, the rest quietly behind them
+FIRST = 40
+QUIET_LANES = max(1, LOOK_LANES // 2)
 # milliseconds between two looks for commits of other programs
 WATCH = 5_000
 # seconds until the server is asked again: when somebody comes back, and without a reason
@@ -42,6 +47,10 @@ RECHECK = 600.0
 FRESH = 30.0
 # a pull trusts a check for so long
 YOUNG = 60.0
+# a folder that is written all the time, such as by a compiler, is read at most so often
+CALM = 12.0
+# after so long a repository is read again even if nobody told about a change
+TRUST = 1800.0
 log = logging.getLogger("flowcodr")
 
 
@@ -147,6 +156,13 @@ class Repos(QObject):
         # how many commits are wanted of a repository, when it is more than usual
         self._counts: dict[str, int] = {}
         self._watching: Job | None = None
+        self.watcher = Watcher()
+        # how many of the waiting repositories are urgent
+        self._hurry = 0
+        # what was known at the last start
+        self.kept = Looks(window.store.folder / "looks")
+        # when a repository was read the last time
+        self._read_at: dict[str, float] = {}
         self._finding: Job | None = None
         self._timer = QTimer(self)
         self._timer.setInterval(WATCH)
@@ -249,20 +265,37 @@ class Repos(QObject):
         self._end_round()
 
     def refresh(self, asked: bool = False, roots=None):
-        """Read the repositories again, and ask the server where the last answer is old."""
+        """Read the repositories again, and ask the server where the last answer is old. Those
+        without a change since the last time are only read when somebody asked for it."""
         if roots is None:
             self._read_all = time.monotonic()
             roots = self.host.saved_repos()
+            self.watcher.watch(roots)
         roots = list(roots)
         self._round_open = True
-        self.look(roots)
+        if asked:
+            self._hurry = max(self._hurry, len(roots))
+        self.look(roots if asked else [root for root in roots if not self._as_before(root)])
         self.check(roots, asked)
+
+    def _as_before(self, root) -> bool:
+        """Nothing was written in the repository since it was read. Asks nobody and is certain."""
+        found = self.look_of(root)
+        if found is None or found.problem or found.number is None:
+            return False
+        age = time.monotonic() - self._read_at.get(path_key(root), 0.0)
+        return found.number == self.watcher.number(root) and age < TRUST
 
     def look(self, roots):
         if self.host.engine is None:
             return
-        for root in self._in_turn(roots):
-            self._to_look[path_key(root)] = str(root)
+        roots = {path_key(root): str(root) for root in self._in_turn(roots)}
+        if len(roots) <= LOOK_LANES:
+            # somebody waits for these, so they go before a long round
+            self._to_look = {**roots, **self._to_look}
+        else:
+            self._to_look.update(roots)
+        self._hurry = max(self._hurry, min(FIRST, len(roots)))
         self._look_on()
 
     def _in_turn(self, roots) -> list:
@@ -280,11 +313,15 @@ class Repos(QObject):
         self._counts[key] = min(MAX_COMMITS, self._counts.get(key, COMMITS) * 5)
         self.look([root])
 
+    def _lanes(self) -> int:
+        return LOOK_LANES if self._hurry > 0 else QUIET_LANES
+
     def _look_on(self):
-        while self._to_look and len(self._looking) < LOOK_LANES:
+        while self._to_look and len(self._looking) < self._lanes():
             key = next((k for k in self._to_look if k not in self._looking), None)
             if key is None:
                 return
+            self._hurry -= 1
             self._look_at(key, self._to_look.pop(key))
 
     def _look_at(self, key: str, root: str):
@@ -295,11 +332,19 @@ class Repos(QObject):
         news = state is not None and state.status in ("behind", "diverged")
         tip, asked_at = (state.tip, state.head) if news else ("", "")
 
+        # first, so that what changes meanwhile counts as new
+        number = self.watcher.number(root)
+
         def work():
-            return look(engine, root, tip, seen, before, count, asked_at)
+            known = before or self.kept.read(root)
+            found = look(engine, root, tip, seen, known, count, asked_at)
+            if known is None or found.commits is not known.commits:
+                self.kept.write(found)
+            return replace(found, number=number)
 
         job = Job(work, self)
         self._looking[key] = job
+        self._read_at[key] = time.monotonic()
 
         def finished():
             self._looking.pop(key, None)
@@ -322,10 +367,26 @@ class Repos(QObject):
         if key not in self._seen and found.tips:
             # from now on it is known what is new
             self._seen[key] = seen_now(found)
+            found = self._looks[key] = replace(found, seen=self._seen[key])
         if self.active:
             self._shown.add(key)
         if before != found:
             self.changed.emit(root)
+
+    def _differs(self, found: Look) -> bool:
+        """Whether a repository has to be read again. Looks at the disk, so for a job."""
+        root = Path(found.root)
+        if found.missing:
+            return root.is_dir()
+        number = self.watcher.number(root)
+        known = None not in (number, found.number)
+        if known and number == found.number:
+            return False
+        if mark_of(root, found.branch, found.upstream) != found.mark:
+            return True
+        # files without a commit
+        age = time.monotonic() - self._read_at.get(path_key(root), 0.0)
+        return known and age > CALM
 
     def check(self, roots, asked: bool = False):
         """Ask the server. Without `asked` only where the user wants checks and none is young.
@@ -395,18 +456,14 @@ class Repos(QObject):
         """Commits, pulls and pushes of other programs show up by themselves."""
         if self._watching is not None or self.host.engine is None or self.host.isMinimized():
             return
-        known = [f for f in self._looks.values() if f.missing or not f.problem]
+        known = [
+            found
+            for key, found in self._looks.items()
+            if (found.missing or not found.problem) and key not in self._looking
+        ]
 
         def work():
-            return [
-                found.root
-                for found in known
-                if (
-                    Path(found.root).is_dir()
-                    if found.missing
-                    else mark_of(Path(found.root), found.branch, found.upstream) != found.mark
-                )
-            ]
+            return [found.root for found in known if self._differs(found)]
 
         job = self._watching = Job(work, self)
 
@@ -447,10 +504,13 @@ class Repos(QObject):
             self._missed[path_key(root)] = str(root)
 
     def forget(self, paths):
+        kept = self.kept
+        self.host.save_later(lambda: kept.forget(paths))
         for path in paths:
             key = path_key(path)
             for known in (
                 self._looks,
+                self._read_at,
                 self._missed,
                 self._to_look,
                 self._to_check,
@@ -584,11 +644,11 @@ class Repos(QObject):
 
     def _check_push(self, running: Push):
         engine, root = self.host.engine, Path(running.root)
-        if not self.host.option("check_secrets"):
+        wanted = self.host.protection(root)
+        if not wanted:
             self._push_checked(running, "")
             return
-        ignored = frozenset(self.host.ignored_secrets)
-        job = running.job = Job(lambda: engine.leaks_in_push(root, running.branch, ignored), self)
+        job = running.job = Job(lambda: engine.leaks_in_push(root, running.branch, wanted), self)
 
         def finished():
             job.deleteLater()
@@ -665,6 +725,7 @@ class Repos(QObject):
 
     def close_jobs(self) -> list[Job]:
         """The window closes. Pulls are over by now, everything else only reads."""
+        self.watcher.close()
         if self._shown:
             self.mark_seen(now=False)
         self.rest()

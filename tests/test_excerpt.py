@@ -41,8 +41,14 @@ def shown(engine, repo, oid=""):
     for at, (text, kind) in enumerate(zip(rows.text.split("\n"), rows.kinds, strict=True)):
         if at in names:
             texts.append(f"[{names[at]}]")
+            index = result.heads[at]
+            if index in result.notes:
+                texts.append(f"({result.notes[index]})")
         elif at in result.breaks:
             texts.append(f"({result.breaks[at]})")
+        elif at in (*result.tops.values(), *result.ends.values()):
+            # the edges of the frame around the code
+            assert text == " " and not rows.numbers[at]
         else:
             texts.append(signs[kind] + text)
     return texts, result, files
@@ -166,23 +172,17 @@ def test_one_click_shows_what_changed(qtbot, start, teams):  # noqa: F811
     view = window.repo_view
     detail, feed = view.detail, view.detail.feed
     qtbot.waitUntil(lambda: "by the team" in feed.toPlainText(), timeout=WAIT)
-    assert view.pages.currentIndex() == PAGE_COMMITS and detail.files.isVisible()
-    assert len(feed.files) == 2 and "return 2" in feed.toPlainText()
-    # the list of the files leads to the place in the text
-    feed.setMaximumHeight(120)
-    qtbot.wait(20)
-    rect = detail.files.visualItemRect(detail.files.item(1))
-    qtbot.mouseClick(detail.files.viewport(), LEFT, pos=rect.center())
     assert view.pages.currentIndex() == PAGE_COMMITS
-    assert feed.file_of(feed.firstVisibleBlock().blockNumber()) == 1
+    assert len(feed.files) == 2 and "return 2" in feed.toPlainText()
+    assert feed.is_open(0) and feed.is_open(1)
     # what is copied has the names that are only drawn
     feed.selectAll()
     feed.copy()
     copied = QApplication.clipboard().text()
     assert "second.py" in copied and "other.txt" in copied and "+" not in copied.split("\n")[1][:1]
     # Enter opens both versions
-    detail.files.setFocus()
-    qtbot.keyClick(detail.files, Qt.Key.Key_Return)
+    feed.choose(1)
+    qtbot.keyClick(feed, Qt.Key.Key_Return)
     assert view.pages.currentIndex() == PAGE_CHANGES
     # another commit has its own lines, and the ones of the last are gone at once
     qtbot.keyClick(view.changes, Qt.Key.Key_Escape)

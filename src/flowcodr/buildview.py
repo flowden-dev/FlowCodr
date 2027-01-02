@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QRect, QSignalBlocker, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFontMetrics,
@@ -17,6 +18,7 @@ from PySide6.QtGui import (
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
+    QButtonGroup,
     QHBoxLayout,
     QLabel,
     QListWidget,
@@ -33,7 +35,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import buildlog, icons
-from .buildlog import Problem
+from .buildlog import Frame, Problem
 from .buildmodel import Report
 from .components import ROLE_INFO, ElidedLabel, IconLabel, Splitter, mono
 from .diff import MAX_LINES, colors_of, display_text, utf16_length
@@ -93,10 +95,86 @@ class ProblemDelegate(QStyledItemDelegate):
         painter.restore()
 
 
+class CallDelegate(QStyledItemDelegate):
+    """A function, and behind it the place of the call."""
+
+    HEIGHT = 26
+
+    def sizeHint(self, option, index):
+        return QSize(200, self.HEIGHT)
+
+    def paint(self, painter, option, index):
+        call, own = index.data(ROLE_INFO)
+        rect = option.rect
+        painter.save()
+        if option.state & QStyle.StateFlag.State_Selected:
+            painter.fillRect(rect, QColor(C.SIGNAL_SOFT))
+        elif call.line and option.state & QStyle.StateFlag.State_MouseOver:
+            painter.fillRect(rect, QColor(C.ROW))
+        area, middle = rect.adjusted(14, 0, -12, 0), Qt.AlignmentFlag.AlignVCenter
+        font = mono(9)
+        metrics = QFontMetrics(font)
+        painter.setFont(font)
+        place = call.place or call.module
+        room = metrics.horizontalAdvance(place)
+        painter.setPen(QColor(C.DIM if own else C.FAINT))
+        painter.drawText(area, middle | Qt.AlignmentFlag.AlignRight, place)
+        painter.setPen(QColor(C.TEXT if own else C.FAINT))
+        name = metrics.elidedText(
+            call.function or "?", Qt.TextElideMode.ElideRight, max(80, area.width() - room - 20)
+        )
+        painter.drawText(area, middle, name)
+        painter.restore()
+
+
+class CallList(QListWidget):
+    """The calls that led to a crash, the innermost at the top. A click shows its line."""
+
+    SHOWN = 8
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("calls")
+        self.setAccessibleName("Calls")
+        self.setItemDelegate(CallDelegate(self))
+        self.setMouseTracking(True)
+        self.setUniformItemSizes(True)
+        self.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
+    def show_calls(self, problem: Problem, root: str):
+        """Chooses the call that the problem is about."""
+        with QSignalBlocker(self):
+            self.clear()
+            base = root.replace("\\", "/").rstrip("/").casefold() + "/"
+            for call in problem.calls:
+                item = QListWidgetItem()
+                own = call.path.replace("\\", "/").casefold().startswith(base)
+                item.setData(ROLE_INFO, (call, own))
+                item.setToolTip(call.as_text())
+                item.setData(Qt.ItemDataRole.AccessibleTextRole, call.as_text())
+                if not (call.path and call.line):
+                    item.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.addItem(item)
+            places = [(call.path, call.line) for call in problem.calls]
+            if (problem.path, problem.line) in places:
+                self.setCurrentRow(places.index((problem.path, problem.line)))
+        rows = min(self.SHOWN, self.count())
+        # with the space above and below and the line
+        self.setFixedHeight(rows * CallDelegate.HEIGHT + 9)
+        self.setVisible(rows > 0)
+
+    def current(self) -> Frame | None:
+        item = self.currentItem()
+        return item.data(ROLE_INFO)[0] if item is not None and not self.isHidden() else None
+
+
 class ProblemsView(QWidget):
     """Errors and warnings at the left, the code of the selected one at the right."""
 
     open_requested = Signal(str, int)
+    # somebody chose all warnings or only the new ones
+    only_new_picked = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -126,7 +204,7 @@ class ProblemsView(QWidget):
         self.list.setVerticalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
-        self.list.customContextMenuRequested.connect(self._menu)
+        self.list.customContextMenuRequested.connect(lambda at: self._menu(at, self.list))
         self.list.currentItemChanged.connect(self._picked)
         self.list.itemDoubleClicked.connect(lambda *_: self.open_current())
         side = QWidget()
@@ -158,6 +236,13 @@ class ProblemsView(QWidget):
         self.message.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
         self.message.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Maximum)
         right.addWidget(self.message)
+        self.calls = CallList()
+        self.calls.hide()
+        self.calls.currentItemChanged.connect(self._call_picked)
+        self.calls.itemDoubleClicked.connect(self._call_opened)
+        self.calls.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.calls.customContextMenuRequested.connect(lambda at: self._menu(at, self.calls))
+        right.addWidget(self.calls)
         self.code = CodeEditor()
         self.code.setAccessibleName("Code")
         right.addWidget(self.code, 1)
@@ -167,22 +252,84 @@ class ProblemsView(QWidget):
         self.body = Splitter(Qt.Orientation.Horizontal)
         self.body.setHandleWidth(1)
         self.body.setChildrenCollapsible(False)
-        self.body.addWidget(self.list)
+        self.body.addWidget(self._build_left())
         self.body.addWidget(side)
         self.body.setStretchFactor(1, 1)
         self._moved = False
         self.body.splitterMoved.connect(self._splitter_moved)
         self.stack.addWidget(self.body)
         self.problems: list[Problem] = []
+        self.report: Report | None = None
+        self.only_new = True
         # where the text of a file comes from. A test looks at the patched files
         self.loader: Callable[[str], bytes | None] = from_disk
         self._job: Job | None = None
+        # what the code is shown for
+        self._place: Problem | None = None
         self._texts: dict[str, Lines | None] = {}
         self.say("No build yet")
 
+    def _build_left(self) -> QWidget:
+        """The list below the choice of the warnings, which is only there when it matters."""
+        left = QWidget()
+        left.setObjectName("content")
+        column = QVBoxLayout(left)
+        column.setContentsMargins(0, 0, 0, 0)
+        column.setSpacing(0)
+        self.choice = QWidget()
+        self.choice.setObjectName("fileBar")
+        row = QHBoxLayout(self.choice)
+        row.setContentsMargins(12, 6, 8, 6)
+        row.setSpacing(4)
+        name = QLabel("Warnings")
+        name.setObjectName("dim")
+        row.addWidget(name)
+        row.addStretch()
+        group = QButtonGroup(self)
+        self.new_button, self.all_button = QToolButton(), QToolButton()
+        for button, only_new, tip in (
+            (self.new_button, True, "Warnings since the last patch"),
+            (self.all_button, False, "All warnings"),
+        ):
+            button.setObjectName("chip")
+            button.setCheckable(True)
+            button.setToolTip(tip)
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(lambda *_, on=only_new: self.only_new_picked.emit(on))
+            group.addButton(button)
+            row.addWidget(button)
+        column.addWidget(self.choice)
+        self.none = QLabel("No new warnings")
+        self.none.setObjectName("dim")
+        self.none.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        column.addWidget(self.none, 1)
+        column.addWidget(self.list, 1)
+        return left
+
+    @property
+    def count(self) -> int:
+        """How many problems are listed, which leaves out the warnings that nobody asked for."""
+        return len(self._wanted()) if self.report is not None else 0
+
+    def _wanted(self) -> list[Problem]:
+        problems = self.report.problems
+        errors = [p for p in problems if p.kind == "error"]
+        others = [p for p in problems if p.kind != "error" and (p.fresh or not self.only_new)]
+        return [*errors, *others]
+
+    def show_only_new(self, on: bool):
+        if on == self.only_new:
+            return
+        self.only_new = on
+        if self.report is not None:
+            current = self.current()
+            self._fill()
+            if current in self.problems:
+                self.list.setCurrentRow(self.problems.index(current))
+
     def say(self, text: str, icon: str = "hammer", tone: str = "faint"):
         """Nothing to list, only a few words."""
-        self.problems = []
+        self.problems, self.report = [], None
         self.list.clear()
         self.empty_text.setText(text)
         self.empty_icon.show_icon(icon, tone)
@@ -191,9 +338,7 @@ class ProblemsView(QWidget):
     def show_report(self, report: Report, loader: Callable[[str], bytes | None] | None = None):
         self.loader = loader or from_disk
         self._texts.clear()
-        errors = [p for p in report.problems if p.kind == "error"]
-        problems = [*errors, *(p for p in report.problems if p.kind != "error")][:SHOWN]
-        if not problems:
+        if not report.problems:
             if report.stopped == "cancelled":
                 self.say("Cancelled", "x-circle", "faint")
             elif report.ok:
@@ -201,8 +346,19 @@ class ProblemsView(QWidget):
             else:
                 self.say("Failed without a message, see Output", "alert", "warn")
             return
-        self.problems = problems
+        self.report = report
+        self._fill()
+
+    def _fill(self):
+        report = self.report
+        problems = self.problems = self._wanted()[:SHOWN]
+        self.choice.setVisible(report.warnings > 0)
+        self.new_button.setText(f"New  {report.fresh}")
+        self.all_button.setText(f"All  {report.warnings}")
+        (self.new_button if self.only_new else self.all_button).setChecked(True)
         self.list.clear()
+        self.list.setVisible(bool(problems))
+        self.none.setVisible(not problems)
         for problem in problems:
             item = QListWidgetItem()
             item.setData(ROLE_INFO, problem)
@@ -213,6 +369,8 @@ class ProblemsView(QWidget):
         # the cause goes before what follows from it
         cause = buildlog.causes(problems)
         self.list.setCurrentRow(problems.index(cause[0]) if cause else 0)
+        if not problems:
+            self._picked()
 
     def current(self) -> Problem | None:
         item = self.list.currentItem()
@@ -226,18 +384,41 @@ class ProblemsView(QWidget):
 
     def open_current(self):
         problem = self.current()
-        if problem is not None and problem.path:
-            self.open_requested.emit(problem.path, max(1, problem.line))
+        if problem is not None:
+            place = self.calls.current() or problem
+            if place.path:
+                self.open_requested.emit(place.path, max(1, place.line))
+
+    def _call_picked(self, *_):
+        call, problem = self.calls.current(), self.current()
+        if call is not None and problem is not None:
+            self._show_place(replace(problem, path=call.path, line=call.line))
+
+    def _call_opened(self, item):
+        if item.data(ROLE_INFO)[0].line:
+            self.open_current()
 
     def _picked(self, *_):
         problem = self.current()
         if problem is None:
+            self.file.setText("")
+            self.editor_button.hide()
+            self.message.hide()
+            self.calls.hide()
+            self.code.hide()
+            self.rest.show()
             return
+        self.message.setText("\n".join((problem.text, *problem.details)))
+        self._fit_message()
+        self.calls.show_calls(problem, self.report.root if self.report else "")
+        self._show_place(problem)
+
+    def _show_place(self, problem: Problem):
+        """The code of a problem, or of one of the calls that led to it."""
+        self._place = problem
         self.file.setText(problem.where or problem.source)
         self.file.setToolTip(problem.path)
         self.editor_button.setVisible(bool(problem.path))
-        self.message.setText("\n".join((problem.text, *problem.details)))
-        self._fit_message()
         readable = bool(problem.path and problem.line)
         self.code.setVisible(readable)
         self.rest.setVisible(not readable)
@@ -256,6 +437,11 @@ class ProblemsView(QWidget):
     def _splitter_moved(self, *_):
         self._moved = True
         self._fit_message()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        # the list has its width only after this
+        QTimer.singleShot(0, self._fit_message)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -292,7 +478,7 @@ class ProblemsView(QWidget):
                 return
             self._job = None
             self._texts[path] = job.value
-            if self.current() is problem:
+            if self._place is problem and self.current() is not None:
                 self._show_code(problem, job.value)
 
         job.finished.connect(finished)
@@ -313,18 +499,21 @@ class ProblemsView(QWidget):
         color = C.REMOVED_SOFT if problem.kind == "error" else C.AMBER_SOFT
         self.code.show_words([self.code.word_mark(row, begin, utf16_length(text) - begin, color)])
 
-    def _menu(self, point):
+    def _menu(self, point, place: QListWidget):
         problem = self.current()
         if problem is None:
             return
         menu = QMenu(self)
         copy = QApplication.clipboard().setText
         menu.addAction(icons.icon("copy"), "Copy message", lambda: copy(problem.as_text()))
+        if problem.calls:
+            stack = "\n".join(call.as_text() for call in problem.calls)
+            menu.addAction(icons.icon("layers"), "Copy calls", lambda: copy(stack))
         action = menu.addAction(
             icons.icon("code"), in_menu("Open in editor", "editor"), self.open_current
         )
         action.setEnabled(bool(problem.path))
-        menu.exec(self.list.viewport().mapToGlobal(point))
+        menu.exec(place.viewport().mapToGlobal(point))
         menu.deleteLater()
 
     def set_code_font(self, size: int, family: str):

@@ -60,7 +60,7 @@ def find(root: Path) -> Path | None:
     return next((root / name for name in MARKERS if (root / name).is_file()), None)
 
 
-def _settings(folder: Path) -> dict:
+def settings(folder: Path) -> dict:
     try:
         with (folder / "pyproject.toml").open("rb") as stream:
             return tomllib.load(stream)
@@ -72,7 +72,7 @@ def _settings(folder: Path) -> dict:
 def _has_tests(folder: Path) -> bool:
     if (folder / "pytest.ini").is_file():
         return True
-    tool = _settings(folder).get("tool")
+    tool = settings(folder).get("tool")
     if isinstance(tool, dict) and "pytest" in tool:
         return True
     for place in (folder / "tests", folder / "test", folder):
@@ -88,7 +88,7 @@ def read(path: Path) -> Solution:
     folder = path.parent
     if not path.is_file():
         raise PythonError(f"{path.name} does not exist.")
-    tool = _settings(folder).get("tool")
+    tool = settings(folder).get("tool")
     linted = isinstance(tool, dict) and "ruff" in tool
     linted = linted or any((folder / name).is_file() for name in ("ruff.toml", ".ruff.toml"))
     modes = [TESTS] if _has_tests(folder) else []

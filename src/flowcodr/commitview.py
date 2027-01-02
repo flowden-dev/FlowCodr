@@ -16,7 +16,6 @@ from PySide6.QtCore import (
     QPoint,
     QRect,
     QRectF,
-    QSignalBlocker,
     QSize,
     Qt,
     QTimer,
@@ -56,9 +55,6 @@ from .commits import WORK, Changed, Commit, Details
 from .components import (
     ROLE_INFO,
     ElidedLabel,
-    FileList,
-    FileRow,
-    FileRowDelegate,
     ProjectDots,
     mono,
     paint_day,
@@ -70,7 +66,7 @@ from .hints import Hint, hint, pressed
 from .jobs import Job
 from .popups import tool_button
 from .sidepanel import PanelHeader
-from .theme import C, shown
+from .theme import C, project_shade, shown
 from .widgets import DiffView, prepared
 
 # rows of a list with many repositories. Older ones are in the list of their repository
@@ -78,8 +74,6 @@ SHOWN = 2000
 # the colors of the people, readable in both themes. Red and green mean something else
 PEOPLE = ("#3fdcf5", "#c792ea", "#ffd166", "#8fc7ff", "#ff8f6b")
 # after so many characters a message is only in the repository
-# names of files above the changed lines before they scroll
-FILES_SHOWN = 6
 MAX_MESSAGE = 20_000
 
 
@@ -387,7 +381,7 @@ class CommitDelegate(QStyledItemDelegate):
             if color := self.colors.get(row.root):
                 end = right - self.small_metrics.horizontalAdvance(name) - 9
                 painter.setPen(Qt.PenStyle.NoPen)
-                painter.setBrush(QColor(shown(color)))
+                painter.setBrush(QColor(project_shade(color)))
                 painter.drawEllipse(QRectF(end - 7, y - 3, 7, 7))
             right -= beside
         # one that is not pulled has its arrow
@@ -566,6 +560,17 @@ class CommitList(QListView):
         self.setFocus()
         return True
 
+    def show_commit(self, oid: str) -> bool:
+        """Choose a commit by its ID, if it is on the list."""
+        rows = self.rows()
+        at = next((i for i, r in enumerate(rows) if getattr(r, "oid", "") == oid), None)
+        if at is None:
+            return False
+        self.touched = True
+        self.setCurrentIndex(self.model().index(at))
+        self.scrollTo(self.currentIndex(), QAbstractItemView.ScrollHint.PositionAtCenter)
+        return True
+
     def currentChanged(self, current, previous):
         super().currentChanged(current, previous)
         row = current.data(ROLE_INFO)
@@ -636,7 +641,7 @@ class CommitDetail(QWidget):
         self.dots = ProjectDots()
         row.addWidget(self.dots)
         row.addWidget(self.place, 1)
-        self.web_button = tool_button("globe", "Open in browser", self._open_page)
+        self.web_button = tool_button("external", "Open in browser", self._open_page)
         self.web_button.setFixedSize(24, 26)
         row.addWidget(self.web_button)
         column.addWidget(head)
@@ -699,7 +704,7 @@ class CommitDetail(QWidget):
         column.addWidget(self.line)
         self.totals = QWidget()
         sums = QHBoxLayout(self.totals)
-        sums.setContentsMargins(16, 10, 16, 8)
+        sums.setContentsMargins(16, 8, 10, 6)
         sums.setSpacing(12)
         self.summary = QLabel()
         self.summary.setObjectName("patchMeta")
@@ -707,20 +712,20 @@ class CommitDetail(QWidget):
         sums.addWidget(self.summary)
         sums.addWidget(self.balance)
         sums.addStretch(1)
+        self.fold_button = tool_button("unfold", "Show all changes", self._fold)
+        self.fold_button.setFixedSize(26, 24)
+        sums.addWidget(self.fold_button)
         column.addWidget(self.totals)
-        self.files = FileList()
-        self.files.setObjectName("historyFiles")
-        self.files.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        self.files.itemClicked.connect(lambda _: self._to_file())
-        self.files.itemActivated.connect(lambda _: self._pick(True))
-        self.files.currentRowChanged.connect(self._file_changed)
-        column.addWidget(self.files)
-        self.files_line = rule()
-        column.addWidget(self.files_line)
         self.feed = ChangeFeed()
         self.feed.open_wanted.connect(self._open_file)
-        self.feed.reached.connect(self._reached)
-        column.addWidget(self.feed, 1)
+        self.feed.chosen.connect(lambda _: self._pick(False))
+        self.feed.folded.connect(self._name_fold)
+        # the frames around the code have the same distance to both edges
+        self.feed_row = QHBoxLayout()
+        self.feed_row.setContentsMargins(12, 0, 12, 0)
+        self.feed_row.addWidget(self.feed)
+        self.feed.verticalScrollBar().rangeChanged.connect(self._make_room)
+        column.addLayout(self.feed_row, 1)
         self.setMinimumWidth(280)
         # the buttons and files of the last commit stay while the next one is read in a moment
         self._late = QTimer(self)
@@ -728,6 +733,8 @@ class CommitDetail(QWidget):
         self._late.setInterval(150)
         self._late.timeout.connect(self._show_files)
         self._reading: Job | None = None
+        # a file to choose as soon as the lines are there
+        self._wanted_file = -1
         self.show_commit(None)
 
     def show_commit(self, commit: Commit | None):
@@ -741,13 +748,12 @@ class CommitDetail(QWidget):
             return
         self.stop()
         self.details = None
+        self._wanted_file = -1
         for part in (self.message, self.line, self.totals):
             part.setVisible(commit is not None)
         self.web_button.setVisible(False)
         self.show_place()
         if commit is None:
-            self.files.show_rows(())
-            self._place_files()
             self.feed.clear_changes()
             return
         work = commit.oid == WORK
@@ -820,7 +826,10 @@ class CommitDetail(QWidget):
                 logging.getLogger("flowcodr").warning("Lines of %s: %s", commit.oid, job.error)
                 self.feed.clear_changes()
                 return
-            self.feed.show_changes(job.value, files)
+            self.feed.show_changes(job.value, files, not self.closed)
+            wanted, self._wanted_file = self._wanted_file, -1
+            if wanted >= 0:
+                self.feed.choose(wanted)
 
         job.finished.connect(finished)
         job.start()
@@ -886,8 +895,6 @@ class CommitDetail(QWidget):
         self.balance.show_counts(0, 0)
         if found is None:
             self.summary.setText(problem)
-            self.files.show_rows(())
-            self._place_files()
             self.feed.clear_changes()
             return
         files = found.files
@@ -899,56 +906,62 @@ class CommitDetail(QWidget):
             if number:
                 count += f'&nbsp;&nbsp;&nbsp;<span style="color:{color}">{sign}{number:,}</span>'
         self.summary.setText(count)
-        self.files.blockSignals(True)
-        self.files.show_rows(
-            tuple(FileRow(file.path, file.kind, file.counts, file.binary) for file in files)
-        )
-        self.files.blockSignals(False)
-        self._place_files()
+        self.fold_button.hide()
 
-    def _place_files(self):
-        """The names lead to the places below. A single file has its name there already."""
-        count = self.files.count()
-        self.totals.setVisible(self.commit is not None and count != 1)
-        self.files.setVisible(count > 1)
-        self.files_line.setVisible(count > 1)
-        rows = min(count, FILES_SHOWN, max(3, self.height() // 4 // FileRowDelegate.HEIGHT))
-        self.files.setFixedHeight(rows * FileRowDelegate.HEIGHT + 4)
+    def _make_room(self, *_):
+        """The scroll bar stands in the distance to the edge, so the frames keep their width."""
+        bar = self.feed.verticalScrollBar()
+        right = 2 if bar.maximum() > 0 else 12
+        if self.feed_row.contentsMargins().right() != right:
+            self.feed_row.setContentsMargins(12, 0, right, 0)
 
-    def _file_changed(self, _):
-        self._to_file()
-        self._pick(False)
+    @property
+    def closed(self) -> bool:
+        """The user wants to see the names only."""
+        return self.host.store.get("commit_lines", True) is False
 
-    def _to_file(self):
-        row = self.files.currentRow()
-        if row >= 0:
-            self.feed.show_file(row)
+    def _fold(self):
+        """Show the lines of all files, or none of them. The choice is kept."""
+        wanted = not self.feed.all_open()
+        self.feed.open_all(wanted)
+        self.host.save_later(lambda: self.host.store.set("commit_lines", wanted))
+
+    def _name_fold(self):
+        everything = self.feed.all_open()
+        self.fold_button.setVisible(bool(self.feed.excerpt.tops))
+        self.fold_button.setIcon(icons.icon("fold" if everything else "unfold"))
+        name = "Hide all changes" if everything else "Show all changes"
+        self.fold_button.setToolTip(name)
+        self.fold_button.setAccessibleName(name)
 
     def _open_file(self, index: int):
-        """A click on the name of a file in the lines."""
-        with QSignalBlocker(self.files):
-            self.files.setCurrentRow(index)
+        """Both versions of a file beside each other."""
+        self.feed.choose(index, scroll=False)
         self._pick(True)
 
-    def _reached(self, index: int):
-        """The list goes along while somebody reads."""
-        if index >= 0 and self.files.currentRow() >= 0 and not self.files.hasFocus():
-            with QSignalBlocker(self.files):
-                self.files.setCurrentRow(index)
+    def current_file(self) -> int:
+        """The file that is chosen, or the one that will be once the lines are there."""
+        return self.feed.current_file() if self.feed.files else self._wanted_file
+
+    def choose_file(self, index: int):
+        if self.feed.files:
+            self.feed.choose(index)
+        else:
+            self._wanted_file = index
 
     def _pick(self, chosen: bool):
-        row = self.files.currentRow()
+        row = self.feed.current_file()
         if self.details is not None and 0 <= row < len(self.details.files):
             self.file_picked.emit(row, chosen)
 
     def step(self, direction: int) -> str:
         """The next or previous file. Tells when it started over."""
-        total = min(self.files.count(), len(self.details.files) if self.details else 0)
+        total = self.feed.count()
         if not total:
             return "none"
-        row = self.files.currentRow()
+        row = self.feed.current_file()
         wanted = (row + direction) % total if row >= 0 else 0
-        self.files.setCurrentRow(wanted)
+        self.feed.choose(wanted)
         if total == 1:
             return "only"
         return "" if row < 0 or 0 <= row + direction < total else "wrap"
@@ -959,7 +972,6 @@ class CommitDetail(QWidget):
         wide = self.width() or 300
         needed = page.layout().heightForWidth(wide)
         self.message.setFixedHeight(max(80, min(needed + 2, self.height() * 2 // 5)))
-        self._place_files()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -1174,7 +1186,7 @@ def commit_menu(parent, commit: Commit, details: Details | None, point: QPoint):
     if details is not None and details.commit.oid == commit.oid and details.address:
         address = details.address
         menu.addAction(
-            icons.icon("globe"),
+            icons.icon("external"),
             "Open in browser",
             lambda: QDesktopServices.openUrl(QUrl(address)),
         )
